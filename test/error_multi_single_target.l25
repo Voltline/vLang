@@ -1,0 +1,8 @@
+// 应当报错
+func f() -> (int, error) {
+    return 1, nil;
+}
+
+main {
+    let a = f();
+}

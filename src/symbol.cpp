@@ -21,14 +21,7 @@ SymbolInfo::SymbolInfo(const std::string& name, const TypeInfo& type)
     if (kind == SymbolKind::Array) {
         dimensions = type.dims; // 保存维度信息
     }
-    if (kind == SymbolKind::String) {
-        // String 类型，无额外字段需要设置
-    }
-    if (kind == SymbolKind::Vector || kind == SymbolKind::Map
-        || kind == SymbolKind::Channel || kind == SymbolKind::Deque
-        || kind == SymbolKind::Queue) {
-        typeParams = type.typeParams; // 保存泛型参数
-    }
+    typeParams = type.typeParams; // 容器的元素类型 / 函数值的签名
 }
 
 SymbolInfo::SymbolInfo(const std::string& name, const Func& func)
@@ -53,6 +46,8 @@ SymbolInfo* Scope::lookup(const std::string& name)
 {
     auto it{ table.find(name) };
     if (it != table.end()) return &it->second;
+    auto imported{ aliases.find(name) };
+    if (imported != aliases.end()) return imported->second;
     if (parent) return parent->lookup(name);
     return nullptr;
 }
@@ -65,6 +60,11 @@ SymbolInfo* Scope::lookupLocal(const std::string& name) {
 bool Scope::declare(const std::string& name, const SymbolInfo& info)
 {
     return table.emplace(name, info).second;
+}
+
+void Scope::alias(const std::string& name, SymbolInfo* symbol)
+{
+    aliases[name] = symbol;
 }
 
 Scope* Scope::createChild()

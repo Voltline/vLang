@@ -1,0 +1,259 @@
+// 低 GC 阈值下组合使用多返回值、defer、闭包与继承
+class N {
+    let v: int;
+    let next: *N;
+    let s: string;
+    N(v: int, n: *N) {
+        this.v = v;
+        this.next = n;
+        this.s = "n";
+    }
+
+    func val() -> int {
+        return this.v;
+    }
+}
+
+class M extends N {
+    let l: vector<*N>;
+    M(v: int) {
+        super(v, nil);
+        this.l.push(new N(v, nil));
+    }
+
+    override func val() -> int {
+        return this.l[0].v * 2;
+    }
+}
+
+class Box {
+    let f: func(int) -> *N;
+    let g: map<string, func(*N) -> *N>;
+}
+
+class Pt {
+    let a: [2, 3];
+    let s: string;
+    let v: vector<int>;
+}
+
+func mk(n: int) -> (*N, vector<*N>, string, error) {
+    let v: vector<*N>;
+    let head: *N = nil;
+    defer {
+        let junk = new N(1, nil);
+        junk.next = new N(2, junk);
+        churn(3);
+    }
+
+    for (let i = 0; i < n; i += 1) {
+        head = new N(i, head);
+        v.push(head);
+        defer {
+            churn(1);
+        }
+        if (i == 100) {
+            return head, v, "x" + "y", error("mid");
+        }
+    }
+
+    return head, v, "ok", nil;
+}
+
+func churn(n: int) {
+    for (let i = 0; i < n; i += 1) {
+        let t = new N(i, new N(i, nil));
+    }
+}
+
+func wrap(n: int) -> (*N, string, error) {
+    let h, v, s = try mk(n);
+    churn(5);
+    return h, s, nil;
+}
+
+func sumf(fs: vector<func() -> int>) -> int {
+    let t = 0;
+    for (let i = 0; i < fs.len(); i += 1) {
+        t += fs[i]();
+    }
+
+    return t;
+}
+
+func valret(k: int) -> Pt {
+    let p: Pt;
+    p.s = "pt";
+    p.v.push(k);
+    p.a[1, 2] = k;
+    defer {
+        p.s = "changed";
+        p.v.push(99);
+    }
+
+    return p;
+}
+
+func rec(f: func(int) -> int, n: int) -> int {
+    if (n == 0) {
+        return f(0);
+    }
+
+    return rec(func(x: int) -> int {
+        return f(x) + n;
+    }, n - 1);
+}
+
+func ptrdefer() -> *N {
+    let a = new N(5, nil);
+    defer {
+        a = nil;
+        churn(200);
+    }
+
+    return a;
+}
+
+func evalorder(v: vector<int>) -> (int, int) {
+    return v.pop(), v.pop();
+}
+
+func outer() -> int {
+    let p = new N(1, nil);
+    let v: vector<*N>;
+    let t = "s";
+    func inner(k: int) {
+        p = new N(k, p);
+        v.push(p);
+        t = t + "i";
+        churn(20);
+        if (k > 0) {
+            inner(k - 1);
+        }
+    }
+
+    inner(5);
+    let g = func() -> int {
+        p = new N(p.v + 7, p);
+        v.push(p);
+        t = t + "z";
+        churn(30);
+        func deep() {
+            p = new N(p.v + 1, nil);
+            churn(30);
+            t = t + "d";
+            v.push(p);
+        }
+        deep();
+        deep();
+        return p.v + strlen(t) + v.len();
+    };
+    churn(50);
+    output(g(), g());
+    return p.v + v.len() + strlen(t);
+}
+
+main {
+    gc_set_threshold(2048);
+    let r = 0;
+    for (let i = 0; i < 30; i += 1) {
+        let h, v, s, e = mk(60 + i * 3);
+        let c = 0;
+        let q = h;
+        while (q != nil) {
+            c += q.v;
+            q = q.next;
+        }
+        r += c + v.len() + strlen(s);
+        if (e != nil) {
+            r += 1000;
+        }
+    }
+
+    output(r);
+    let wh, ws, we = wrap(50);
+    output(wh.v, ws, we == nil);
+    let wh2, ws2, we2 = wrap(150);
+    output(wh2 == nil, strlen(ws2), we2.message());
+    output(outer());
+    let fs: vector<func() -> int>;
+    for (let i = 0; i < 50; i += 1) {
+        let n = new M(i);
+        fs.push(func() -> int {
+            churn(2);
+            return n.val();
+        });
+    }
+
+    output(sumf(fs));
+    fs[3] = func() -> int {
+        return 1;
+    };
+    output(sumf(fs));
+    let p = valret(3);
+    output(p.s, p.v.len(), p.a[1, 2]);
+    output(rec(func(x: int) -> int {
+        return x;
+    }, 20));
+    output(ptrdefer().v);
+    let b = new Box();
+    b.f = func(k: int) -> *N {
+        return new M(k);
+    };
+    churn(500);
+    output(b.f(4).val());
+    b.g["x"] = func(n: *N) -> *N {
+        return new N(n.v, n);
+    };
+    churn(500);
+    output(b.g["x"](new N(3, nil)).next.v);
+    let v: vector<int>;
+    v.push(1);
+    v.push(2);
+    let x, y = evalorder(v);
+    output(x, y);
+    let a1 = new N(1, nil);
+    let a2 = new N(2, nil);
+    for (let i = 0; i < 101; i += 1) {
+        a1, a2 = a2, a1;
+        churn(3);
+    }
+
+    output(a1.v, a2.v);
+    let sa: vector<string>;
+    sa.push("a");
+    sa.push("b");
+    sa[0], sa[1] = sa[1], sa[0];
+    output(sa[0], sa[1]);
+    a1.v, a1.next = 7, a2;
+    output(a1.v, a1.next.v);
+    let s1 = "l";
+    let s2 = "r";
+    s1, s2 = s2 + "1", s1;
+    output(s1, s2);
+    let ch: channel<func(int) -> int, 4>;
+    for (let i = 0; i < 4; i += 1) {
+        spawn {
+            defer churn(10);
+            let k = new N(i, nil);
+            ch.send(func(z: int) -> int {
+                return z * k.v;
+            });
+        }
+    }
+
+    let t = 0;
+    for (let i = 0; i < 4; i += 1) {
+        let f, ok = ch.recv();
+        churn(40);
+        t += f(10) * ok;
+    }
+
+    output(t);
+    if (fs.len() > 0) {
+        defer churn(10);
+        let e: error = error("abc");
+        churn(300);
+        output(e.message());
+    }
+}

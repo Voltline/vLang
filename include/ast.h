@@ -28,7 +28,6 @@ struct AssignStmt;
 struct IfStmt;
 struct WhileStmt;
 struct ForStmt;
-struct FuncCallStmt;
 struct InputStmt;
 struct OutputStmt;
 struct PrintfStmt;
@@ -37,7 +36,9 @@ struct SpawnStmt;
 struct BreakStmt;
 struct ContinueStmt;
 struct ReturnStmt;
-struct ChannelRecvStmt;
+struct MultiDeclareStmt;
+struct MultiAssignStmt;
+struct DeferStmt;
 struct ForRangeChannelStmt;
 struct Expr;
 struct BoolExpr;
@@ -47,6 +48,11 @@ struct UnaryExpr;
 struct BinaryExpr;
 struct IdentExpr;
 struct FuncCallExpr;
+struct ValueCallExpr;
+struct SuperCallExpr;
+struct LambdaExpr;
+struct TupleExpr;
+struct TryExpr;
 struct StringLiteralExpr;
 struct StrlenExpr;
 struct ReadlnExpr;
@@ -59,7 +65,6 @@ struct MethodNameExpr;
 struct InvokeExpr;
 struct ArgList;
 struct ParamList;
-struct InputArgList;
 struct TypeInfo;
 enum class SymbolKind;
 class Scope;
@@ -70,12 +75,14 @@ enum class CleanupKind {
     Container,   // 释放容器 / channel 的一个引用
     GCRoot,      // GC 根注销（指针变量 / this / 参数）
     ClassValue,  // 按值存放的类实例：注销指针字段的根并释放字段资源
+    Defer,       // 离开作用域时执行的 defer 语句
 };
 
 struct CleanupEntry {
     llvm::Value* addr;       // 变量的 alloca 地址
     CleanupKind kind;
     std::string className;   // 仅用于 ClassValue
+    const DeferStmt* deferred = nullptr; // 仅用于 Defer
 };
 
 // 一条语句求值过程中产生的、尚无变量接管的拥有型临时值
@@ -139,6 +146,15 @@ extern std::unordered_map<std::string, std::unordered_map<std::string, TypeInfo>
 extern std::unordered_map<std::string, std::vector<std::string>> classMethodNames;
 // 构造函数与方法的形参类型，键为 LLVM 函数名
 extern std::unordered_map<std::string, std::vector<TypeInfo>> memberParamTypes;
+// 继承关系：类名 → 父类名；处于继承关系中的类带有虚表指针
+extern std::unordered_map<std::string, std::string> classBases;
+extern std::unordered_map<std::string, std::vector<std::string>> classChildren;
+// 类名 → 方法名 → 实现该方法的 LLVM 函数名（含继承而来的方法）
+extern std::unordered_map<std::string, std::unordered_map<std::string, std::string>> classMethodImpls;
+extern std::unordered_map<std::string, std::vector<size_t>> classCtorArities;
+
+// 正在解析 / 分析的源文件编号，节点创建时记录，供报错定位
+extern int currentFileId;
 TypeInfo evaluateExprType(const Expr* expr);
 
 // AST节点基类
@@ -154,6 +170,7 @@ struct ASTNode
     Scope* scope = nullptr;
     int lineno = 0;
     int column = 0;
+    int fileId = currentFileId;
 
     void reportError(const std::string& msg) const;
 };
@@ -183,11 +200,23 @@ struct ExternFuncDecl: public ASTNode
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
-// 程序节点
+// import 声明：内置模块，或由文件加载的模块
+struct ImportDecl
+{
+    std::string path;          // 以 . 分隔的模块路径
+    int lineno = 0;
+    int column = 0;
+    Program* module = nullptr; // 用户模块；内置模块为空
+};
+
+// 程序节点：一个源文件
 struct Program: public ASTNode
 {
     std::unique_ptr<IdentExpr> name;
-    std::vector<std::string> imports;
+    std::string moduleName;    // 被导入模块的唯一名称，主程序为空
+    std::vector<std::unique_ptr<Program>> modules; // 主程序持有全部被加载的模块
+    std::vector<ImportDecl> imports;
+    bool hasMain = false;
     std::vector<std::unique_ptr<ClassDecl>> classes;
     std::vector<std::unique_ptr<EnumDecl>> enums;
     std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs;
@@ -195,7 +224,7 @@ struct Program: public ASTNode
     std::unique_ptr<StmtList> main_body;
 
     Program(std::unique_ptr<IdentExpr> name,
-            std::vector<std::string> imports,
+            std::vector<ImportDecl> imports,
             std::vector<std::unique_ptr<ClassDecl>> classes,
             std::vector<std::unique_ptr<EnumDecl>> enums,
             std::vector<std::unique_ptr<Func>> functions,
@@ -230,6 +259,7 @@ struct CtorDecl: public ASTNode
     std::unique_ptr<ParamList> params;
     std::unique_ptr<StmtList> body;
     Scope* bodyScope = nullptr;
+    bool implicitSuper = false; // 未显式调用 super(...)，自动调用父类的无参构造函数
 
     CtorDecl(std::unique_ptr<IdentExpr> name, std::unique_ptr<ParamList> params, std::unique_ptr<StmtList> body);
 
@@ -261,6 +291,7 @@ struct MethodDecl: public ASTNode
     std::unique_ptr<Expr> return_value;
     TypeInfo returnType;
     Scope* bodyScope = nullptr;
+    bool isOverride = false;
 
     MethodDecl(std::unique_ptr<IdentExpr> name, std::unique_ptr<ParamList> params, std::unique_ptr<StmtList> body, std::unique_ptr<Expr> return_value, TypeInfo returnType = TypeInfo{ SymbolKind::Int, {} });
 
@@ -308,6 +339,9 @@ struct Func: public Stmt
 
     Func(std::unique_ptr<IdentExpr> name, std::unique_ptr<ParamList> params, std::unique_ptr<StmtList> stmts, std::unique_ptr<Expr> return_value, TypeInfo returnType = TypeInfo{ SymbolKind::Int, {} });
 
+    // 创建函数原型；顶层函数在生成任何函数体之前统一声明，从而可以先使用后定义
+    llvm::Function* declare(CodeGenContext& ctx) const;
+
     void print(int indent = 0) const override;
 
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
@@ -343,7 +377,7 @@ struct AssignStmt: public Stmt
 {
     std::unique_ptr<Expr> name;
     std::unique_ptr<Expr> expr;
-    std::string compoundOp; // "", "+", "-", "*", "/"
+    std::string compoundOp; // 空或 BinaryExpr 的运算符
 
     AssignStmt(std::unique_ptr<Expr> name, std::unique_ptr<Expr> expr, std::string compoundOp = "");
 
@@ -398,19 +432,6 @@ struct ForStmt: public Stmt
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
-// 函数调用语句节点
-struct FuncCallStmt: public Stmt
-{
-    std::unique_ptr<IdentExpr> name;
-    std::unique_ptr<ArgList> args; // Nullable
-
-    FuncCallStmt(std::unique_ptr<IdentExpr> name, std::unique_ptr<ArgList> args);
-
-    void print(int indent = 0) const override;
-
-    llvm::Value* codeGen(CodeGenContext& ctx) const override;
-};
-
 // 表达式语句（将任意 Expr 包装为 Stmt，用于 invoke 等可以作为独立语句使用的表达式）
 struct ExprStmt: public Stmt
 {
@@ -426,8 +447,6 @@ struct InputStmt: public Stmt
     std::vector<std::unique_ptr<Expr>> idents;
 
     InputStmt(std::vector<std::unique_ptr<Expr>> idents);
-
-    InputStmt(std::unique_ptr<InputArgList> args);
 
     void print(int indent = 0) const override;
 
@@ -508,19 +527,43 @@ struct ReturnStmt: public Stmt
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
-// channel recv 双返回值语句: let val, ok = ch.recv();
-struct ChannelRecvStmt: public Stmt
+// 多变量声明: let a, b = f(); / let val, ok = ch.recv();
+// 名称 _ 表示丢弃；同一作用域内已有的同类型变量直接赋值（至少要有一个新变量）
+struct MultiDeclareStmt: public Stmt
 {
-    std::string valName;           // 值变量名
-    std::string okName;            // ok 变量名
-    std::unique_ptr<Expr> channel; // channel 表达式
-    TypeInfo channelTypeInfo;      // channel 的类型信息（用于确定元素类型）
+    std::vector<std::string> names;
+    std::unique_ptr<Expr> expr;
+    std::vector<bool> isNew;       // 语义分析：该名称是否为新变量
+    TypeInfo channelTypeInfo;      // 右侧为 ch.recv() 时的 channel 类型
 
-    ChannelRecvStmt(const std::string& valName, const std::string& okName,
-                    std::unique_ptr<Expr> channel);
+    MultiDeclareStmt(std::vector<std::string> names, std::unique_ptr<Expr> expr);
 
     void print(int indent = 0) const override;
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+// 多变量赋值: a, b = f(); / a, b = b, a;
+struct MultiAssignStmt: public Stmt
+{
+    std::vector<std::unique_ptr<Expr>> targets; // 空指针表示丢弃（_）
+    std::unique_ptr<Expr> expr;
+
+    MultiAssignStmt(std::vector<std::unique_ptr<Expr>> targets, std::unique_ptr<Expr> expr);
+
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+// defer 语句：离开当前花括号时逆序执行
+struct DeferStmt: public Stmt
+{
+    std::unique_ptr<StmtList> body;
+
+    explicit DeferStmt(std::unique_ptr<StmtList> body);
+
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext& ctx) const override; // 登记到当前清理作用域
+    void run(CodeGenContext& ctx) const;                      // 在作用域出口生成语句体
 };
 
 // range-for channel 语句: for val in ch { ... }
@@ -586,8 +629,8 @@ struct SpawnStmt: public Stmt
 // 表达式节点
 struct Expr: public ASTNode {};
 
-// Bool表达式节点
-struct BoolExpr: public ASTNode
+// Bool表达式节点，类型为 bool
+struct BoolExpr: public Expr
 {
     std::string symbol;  // 比较: "==","!=","<","<=",">",">="  逻辑: "&&","||","!"
     // 比较运算时使用
@@ -669,7 +712,7 @@ struct DereferenceExpr: public Expr
 // 二元运算符节点
 struct BinaryExpr: public Expr 
 {
-    char op;
+    char op; // + - * / % & | ^，'l' 为 <<，'r' 为 >>
     std::unique_ptr<Expr> lhs, rhs;
     BinaryExpr(char op, std::unique_ptr<Expr> lhs, std::unique_ptr<Expr> rhs);
 
@@ -681,9 +724,9 @@ struct BinaryExpr: public Expr
 // 数组下标访问运算节点
 struct ArraySubscriptExpr: public Expr
 {
-    std::unique_ptr<IdentExpr> array;
+    std::unique_ptr<Expr> array;
     std::vector<std::unique_ptr<Expr>> subscript;
-    ArraySubscriptExpr(std::unique_ptr<IdentExpr> array, std::vector<std::unique_ptr<Expr>> subscript);
+    ArraySubscriptExpr(std::unique_ptr<Expr> array, std::vector<std::unique_ptr<Expr>> subscript);
 
     void print(int indent = 0) const override;
 
@@ -696,6 +739,7 @@ struct MemberAccessExpr: public Expr
 {
     std::unique_ptr<Expr> target;
     std::unique_ptr<IdentExpr> member;
+    SymbolInfo* symbol = nullptr; // target 为模块名时，指向模块中的函数或枚举值
 
     MemberAccessExpr(std::unique_ptr<Expr> target, std::unique_ptr<IdentExpr> member);
 
@@ -711,6 +755,8 @@ struct MethodCallExpr: public Expr
     std::unique_ptr<Expr> target;
     std::unique_ptr<IdentExpr> method;
     std::unique_ptr<ArgList> args; // Nullable
+    SymbolInfo* function = nullptr; // target 为模块名时，指向被调用的函数
+    std::unique_ptr<Expr> fieldCallee; // 调用存放在字段中的函数值时，指向该字段（此时 target 为空）
 
     MethodCallExpr(std::unique_ptr<Expr> target, std::unique_ptr<IdentExpr> method, std::unique_ptr<ArgList> args);
 
@@ -772,13 +818,84 @@ struct FuncCallExpr: public Expr
 
     FuncCallExpr(std::unique_ptr<IdentExpr> name, std::unique_ptr<ArgList> args);
 
-    FuncCallExpr(std::unique_ptr<FuncCallStmt> funcCallStmt);
+    void print(int indent = 0) const override;
+
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+// 调用函数值: handlers[i](x)、f(1)(2)
+struct ValueCallExpr: public Expr
+{
+    std::unique_ptr<Expr> callee;
+    std::unique_ptr<ArgList> args; // Nullable
+
+    ValueCallExpr(std::unique_ptr<Expr> callee, std::unique_ptr<ArgList> args);
 
     void print(int indent = 0) const override;
 
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
- 
+
+// super(...) 调用父类构造函数；super.method(...) 调用父类的方法实现
+struct SuperCallExpr: public Expr
+{
+    std::string method;            // 空表示构造函数
+    std::unique_ptr<ArgList> args; // Nullable
+    std::unique_ptr<IdentExpr> self;
+    std::string baseClass;         // 语义分析填写
+    TypeInfo returnType;
+
+    SuperCallExpr(std::string method, std::unique_ptr<ArgList> args);
+
+    void print(int indent = 0) const override;
+
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+// 匿名函数，按值捕获外层变量
+struct LambdaExpr: public Expr
+{
+    std::unique_ptr<ParamList> params; // Nullable
+    std::unique_ptr<StmtList> body;
+    TypeInfo returnType;
+    Scope* bodyScope = nullptr;
+    std::vector<SymbolInfo*> captures;
+
+    LambdaExpr(std::unique_ptr<ParamList> params, std::unique_ptr<StmtList> body, TypeInfo returnType);
+
+    void print(int indent = 0) const override;
+
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+// 逗号分隔的多个值: return a, b; / x, y = y, x;
+struct TupleExpr: public Expr
+{
+    std::vector<std::unique_ptr<Expr>> elements;
+    TypeInfo type;         // 语义分析填写：return 语句为函数返回类型
+    bool isReturn = false;
+
+    explicit TupleExpr(std::vector<std::unique_ptr<Expr>> elements);
+
+    void print(int indent = 0) const override;
+
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+// try f(): 末位的 error 非 nil 时从当前函数返回它，否则得到其余的值
+struct TryExpr: public Expr
+{
+    std::unique_ptr<Expr> call;
+    TypeInfo callType; // 语义分析填写
+    TypeInfo type;     // 去掉 error 之后的类型
+
+    explicit TryExpr(std::unique_ptr<Expr> call);
+
+    void print(int indent = 0) const override;
+
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
 // 参数列表节点
 struct ArgList: public ASTNode
 {
@@ -803,24 +920,7 @@ struct ParamList: public ASTNode
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
-// 输入函数参数列表节点
-/* 为什么要设计这个节点？
- * Input在原始定义下可以与正常函数共用ParamList
- * 但我扩展的语法中会出现指针和数组类型，这一块在ParamList里会体现，但Input不允许
- * 因此使用一个只包含Ident的节点来表示输入函数专用的参数列表
- */
-struct InputArgList: public ASTNode
-{
-    std::vector<std::unique_ptr<Expr>> idents;
-
-    InputArgList(std::vector<std::unique_ptr<Expr>> idents);
-
-    void print(int indent = 0) const override;
-
-    llvm::Value* codeGen(CodeGenContext& ctx) const override;
-};
-
-extern Program* rootProgram;
+extern Program* rootProgram; // 最近一次解析得到的程序
 
 // 字符串字面量节点
 struct StringLiteralExpr: public Expr

@@ -3,6 +3,7 @@
 #include "errorReporter.h"
 #include <llvm/IR/Type.h>
 #include <llvm/IR/DerivedTypes.h>
+#include <functional>
 
 // ===== TypeInfo 构造函数 =====
 TypeInfo::TypeInfo()
@@ -88,7 +89,7 @@ llvm::Value* ExternFuncDecl::codeGen(CodeGenContext& ctx) const
 
 // ===== 程序节点 =====
 Program::Program(std::unique_ptr<IdentExpr> name,
-                 std::vector<std::string> imports,
+                 std::vector<ImportDecl> imports,
                  std::vector<std::unique_ptr<ClassDecl>> classes,
                  std::vector<std::unique_ptr<EnumDecl>> enums,
                  std::vector<std::unique_ptr<Func>> functions,
@@ -104,7 +105,8 @@ Program::Program(std::unique_ptr<IdentExpr> name,
 
 void Program::print(int indent) const
 {
-    std::cout << std::string(indent, ' ') << "Program(" << *name << ")" << std::endl;
+    for (const auto& module : modules) module->print(indent);
+    std::cout << std::string(indent, ' ') << "Program(" << (moduleName.empty() ? name->ident : moduleName) << ")" << std::endl;
     for (const auto& e : enums) {
         e->print(indent + 2);
     }
@@ -145,21 +147,26 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
     // 声明 GC 运行时函数
     ensureGCRuntimeDeclared(ctx);
 
-    // 外部 C FFI 函数声明
-    for (const auto& ext : externFuncs) {
-        ext->codeGen(ctx);
+    // 先建立全部类型与函数声明，使各文件中的类与函数可以互相引用，再生成代码体
+    std::vector<const Program*> units;
+    for (const auto& module : modules) units.push_back(module.get());
+    units.push_back(this);
+    auto forEachClass = [&](const std::function<void(const ClassDecl&)>& action) {
+        for (auto* unit : units) {
+            for (const auto& cls : unit->classes) action(*cls);
+        }
+    };
+    for (auto* unit : units) {
+        for (const auto& ext : unit->externFuncs) ext->codeGen(ctx);
     }
-
-    // 类定义：先建立全部类型与成员声明，使类之间可以互相引用
-    for (const auto& cls : classes) cls->declareType(ctx);
-    for (const auto& cls : classes) cls->declareMembers(ctx);
-    for (const auto& cls : classes) {
-        cls->codeGen(ctx);
+    forEachClass([&](const ClassDecl& cls) { cls.declareType(ctx); });
+    forEachClass([&](const ClassDecl& cls) { cls.declareMembers(ctx); });
+    for (auto* unit : units) {
+        for (const auto& function : unit->functions) function->declare(ctx);
     }
-
-    // 函数部分
-    for (auto& function: functions) {
-        function->codeGen(ctx);
+    forEachClass([&](const ClassDecl& cls) { cls.codeGen(ctx); });
+    for (auto* unit : units) {
+        for (const auto& function : unit->functions) function->codeGen(ctx);
     }
 
     // C 入口 main(int argc, char** argv)
@@ -212,6 +219,9 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
     } else if (main_body) {
         main_body->codeGen(ctx);
     }
+
+    // main 块的 defer 先于等待 spawn 执行：其中可能包含让工作线程结束的操作（如关闭 channel）
+    emitDefers(ctx);
 
     // 线程池关闭（等待所有 spawn 完成）—— 必须在 RAII 清理之前，
     // 否则 channel 等资源会在工作线程仍在使用时被销毁
@@ -292,23 +302,6 @@ void ParamList::print(int indent) const
 }
 
 llvm::Value* ParamList::codeGen(CodeGenContext& ctx) const 
-{
-    return nullptr;
-}
-
-// ===== 输入函数参数列表节点 =====
-InputArgList::InputArgList(std::vector<std::unique_ptr<Expr>> idents)
-    : idents(std::move(idents)) {}
-
-void InputArgList::print(int indent) const
-{
-    std::cout << std::string(indent, ' ') << "Input Args" << std::endl;
-    for (const auto& ident: idents) {
-        ident->print(indent + 2);
-    }
-}
-
-llvm::Value* InputArgList::codeGen(CodeGenContext& ctx) const
 {
     return nullptr;
 }

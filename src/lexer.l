@@ -6,6 +6,7 @@
 #include "parser.tab.hpp"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <iostream>
 int yycolumn = 1;
@@ -19,6 +20,19 @@ void updateLocationAndColumn()
     yylloc.last_column = yycolumn + yyleng - 1;
     yycolumn += yyleng;
 }
+
+// 类型参数的嵌套深度：其中的 >> 是两个右尖括号而不是移位
+static int genericDepth = 0;
+static bool genericPending = false;
+
+static int genericKeyword(int token)
+{
+    updateLocationAndColumn();
+    genericPending = true;
+    return token;
+}
+
+bool usesBuiltinError = false;
 %}
 
 letter [a-zA-Z_]
@@ -74,12 +88,16 @@ ident {letter}({letter}|[0-9])*
 "fieldname" { updateLocationAndColumn(); return FIELDNAME; }
 "methodname" { updateLocationAndColumn(); return METHODNAME; }
 "invoke"  { updateLocationAndColumn(); return INVOKE; }
-"vector"    { updateLocationAndColumn(); return VECTOR; }
-"map"       { updateLocationAndColumn(); return MAP; }
-"deque"     { updateLocationAndColumn(); return DEQUE; }
-"queue"     { updateLocationAndColumn(); return QUEUE; }
-"channel"   { updateLocationAndColumn(); return CHANNEL; }
+"vector"    { return genericKeyword(VECTOR); }
+"map"       { return genericKeyword(MAP); }
+"deque"     { return genericKeyword(DEQUE); }
+"queue"     { return genericKeyword(QUEUE); }
+"channel"   { return genericKeyword(CHANNEL); }
 "spawn"     { updateLocationAndColumn(); return SPAWN; }
+"defer"     { updateLocationAndColumn(); return DEFER; }
+"try"       { updateLocationAndColumn(); return TRY; }
+"override"  { updateLocationAndColumn(); return OVERRIDE; }
+"super"     { updateLocationAndColumn(); return SUPER; }
 "in"        { updateLocationAndColumn(); return IN; }
 "printf"    { updateLocationAndColumn(); return PRINTF; }
 "scanf"     { updateLocationAndColumn(); return SCANF; }
@@ -111,7 +129,7 @@ ident {letter}({letter}|[0-9])*
                 return STRING_LITERAL;
             }
 
-{ident}     { updateLocationAndColumn(); yylval.ident = new std::string{ yytext }; return IDENT; }
+{ident}     { updateLocationAndColumn(); if (!strcmp(yytext, "error")) usesBuiltinError = true; yylval.ident = new std::string{ yytext }; return IDENT; }
 
 "&&"        { updateLocationAndColumn(); return AND; }
 "||"        { updateLocationAndColumn(); return OR; }
@@ -119,9 +137,22 @@ ident {letter}({letter}|[0-9])*
 "=="        { updateLocationAndColumn(); return EQ; }
 "!="        { updateLocationAndColumn(); return NEQ; }
 "<="        { updateLocationAndColumn(); return LE; }
-">="        { updateLocationAndColumn(); return GE; }
-"<"         { updateLocationAndColumn(); return LT; }
-">"         { updateLocationAndColumn(); return GT; }
+">>="|">="|">>" {
+                if (genericDepth > 0) yyless(1);
+                updateLocationAndColumn();
+                if (genericDepth > 0) { genericDepth--; return GT; }
+                return yyleng == 3 ? SHR_ASSIGN : yytext[1] == '=' ? GE : SHR;
+            }
+"<"         { updateLocationAndColumn(); if (genericPending) { genericDepth++; genericPending = false; } return LT; }
+">"         { updateLocationAndColumn(); if (genericDepth > 0) genericDepth--; return GT; }
+"<<"        { updateLocationAndColumn(); return SHL; }
+"<<="       { updateLocationAndColumn(); return SHL_ASSIGN; }
+"|"         { updateLocationAndColumn(); return PIPE; }
+"^"         { updateLocationAndColumn(); return CARET; }
+"%="        { updateLocationAndColumn(); return MOD_ASSIGN; }
+"&="        { updateLocationAndColumn(); return AND_ASSIGN; }
+"|="        { updateLocationAndColumn(); return OR_ASSIGN; }
+"^="        { updateLocationAndColumn(); return XOR_ASSIGN; }
 "+="        { updateLocationAndColumn(); return PLUS_ASSIGN; }
 "-="        { updateLocationAndColumn(); return MINUS_ASSIGN; }
 "*="        { updateLocationAndColumn(); return STAR_ASSIGN; }
@@ -167,3 +198,24 @@ ident {letter}({letter}|[0-9])*
 %%
 
 int yywrap() { return 1; }
+
+static void resetScanner()
+{
+    yylineno = 1;
+    yycolumn = 1;
+    genericDepth = 0;
+    genericPending = false;
+}
+
+// 从头扫描一个文件 / 一段内建源码；可多次调用以解析多个源文件
+void scanFile(FILE* file)
+{
+    yyrestart(file);
+    resetScanner();
+}
+
+void scanText(const char* text)
+{
+    yy_scan_string(text);
+    resetScanner();
+}

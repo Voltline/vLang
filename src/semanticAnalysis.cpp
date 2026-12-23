@@ -28,6 +28,32 @@ void warnZeroAsNil(const ASTNode& node, const TypeInfo& targetType, const Expr* 
     }
 }
 
+std::vector<TypeInfo> paramTypesOf(const ParamList* params)
+{
+    std::vector<TypeInfo> types;
+    if (params) {
+        for (const auto& param : params->params) types.push_back(param->type);
+    }
+    return types;
+}
+
+// 返回类型的末位是否为 error
+bool endsWithError(const TypeInfo& type)
+{
+    return isErrorType(type) || (isTupleType(type) && isErrorType(type.typeParams.back()));
+}
+
+bool isBuiltinModule(const std::string& path)
+{
+    return path == "std" || path == "net" || path == "os";
+}
+
+std::string lastSegment(const std::string& path)
+{
+    const size_t dot = path.rfind('.');
+    return dot == std::string::npos ? path : path.substr(dot + 1);
+}
+
 } // namespace
 
 /* SemanticAnalyzer 方法定义 */
@@ -35,214 +61,441 @@ void warnZeroAsNil(const ASTNode& node, const TypeInfo& targetType, const Expr* 
 void SemanticAnalyzer::analyze(Program& program)
 {
     rootScope = std::make_unique<Scope>(nullptr);
-    
     currentScope = rootScope.get();
-    analyzeProgram(program);
+    registerBuiltins();
+
+    std::vector<Program*> modules;
+    for (auto& module : program.modules) modules.push_back(module.get());
+    modules.push_back(&program);
+
+    // 先完成全部声明，再分析代码体：函数与类可以先使用后定义，也可以跨文件互相引用
+    for (auto* module : modules) declareModule(*module);
+    for (auto* module : modules) linkImports(*module);
+    registerClasses(modules);
+    for (auto* module : modules) resolveSignatures(*module);
+    for (auto* module : modules) analyzeModule(*module);
+    resolveIndirectCaptures();
+    for (const auto& use : functionUses) {
+        if (!use.function->captures.empty()) {
+            reportError(*use.node, "嵌套函数 " + use.function->name->ident + " 按引用使用了外层变量 "
+                        + use.function->captures[0]->name + "，不能作为值使用；请改用匿名函数 func(...) { ... }（按值捕获）");
+        }
+    }
     currentScope = nullptr;
 }
 
 // Private
-void SemanticAnalyzer::analyzeProgram(Program& program)
-{
-    program.scope = currentScope;
-    // 声明程序名为一个特殊符号
-    SymbolInfo progInfo{ SymbolKind::Program, program.name->ident };
-    declareSymbol(program.name->ident, progInfo);
+static const TypeInfo intType(SymbolKind::Int, {});
+static const TypeInfo floatType(SymbolKind::Float, {});
+static const TypeInfo stringType(SymbolKind::String, {});
+static const TypeInfo voidType = [] {
+    TypeInfo type(SymbolKind::Invalid, {});
+    type.isVoid = true;
+    return type;
+}();
 
-    // ===== 注册内置函数 =====
-    auto registerBuiltin = [&](const std::string& name, const std::string& llvmName,
-                               const std::vector<TypeInfo>& params, TypeInfo retType) {
-        SymbolInfo info(SymbolKind::Function, name);
-        info.kind = SymbolKind::Function;
-        info.llvmName = llvmName;
-        info.paramTypes = params;
-        info.returnType = retType;
-        info.isBuiltin = true;
-        declareSymbol(name, info);
+static void addBuiltin(Scope& scope, const std::string& name, const std::string& llvmName,
+                       const std::vector<TypeInfo>& params, const TypeInfo& returnType)
+{
+    SymbolInfo info(SymbolKind::Function, name);
+    info.llvmName = llvmName;
+    info.paramTypes = params;
+    info.returnType = returnType;
+    info.isBuiltin = true;
+    scope.declare(name, info);
+}
+
+void SemanticAnalyzer::registerBuiltins()
+{
+    auto declareBuiltin = [&](const std::string& name, const std::string& llvmName,
+                              const std::vector<TypeInfo>& params, const TypeInfo& returnType) {
+        addBuiltin(*rootScope, name, llvmName, params, returnType);
+    };
+    // GC 监测函数（统计值为 i64，由代码生成截断）
+    declareBuiltin("gc_stats",     "l25_gc_stats",     {}, voidType);
+    declareBuiltin("gc_count",     "l25_gc_count",     {}, intType);
+    declareBuiltin("gc_bytes",     "l25_gc_bytes",     {}, intType);
+    declareBuiltin("gc_threshold", "l25_gc_threshold", {}, intType);
+    declareBuiltin("gc_set_threshold", "l25_gc_set_threshold", {intType}, voidType);
+    declareBuiltin("gc_total_allocs",     "l25_gc_total_allocs",     {}, intType);
+    declareBuiltin("gc_total_collections","l25_gc_total_collections",{}, intType);
+    declareBuiltin("gc_total_freed",      "l25_gc_total_freed",      {}, intType);
+    declareBuiltin("gc_collect",   "l25_gc_collect",   {}, voidType);
+    declareBuiltin("gc_pause",     "l25_gc_pause",     {}, voidType);
+    declareBuiltin("gc_resume",    "l25_gc_resume",    {}, voidType);
+}
+
+void SemanticAnalyzer::importBuiltinModule(const std::string& name)
+{
+    auto declareBuiltin = [&](const std::string& fnName, const std::string& llvmName,
+                              const std::vector<TypeInfo>& params, const TypeInfo& returnType) {
+        addBuiltin(*moduleScope, fnName, llvmName, params, returnType);
+    };
+    if (name == "std") {
+        declareBuiltin("std.clock_ms", "l25_clock_ms", {}, floatType);
+        declareBuiltin("std.sleep_ms", "l25_sleep_ms", {intType}, voidType);
+        declareBuiltin("std.exit",     "l25_exit",     {intType}, voidType);
+        declareBuiltin("std.rand",     "l25_rand",     {},        intType);
+        declareBuiltin("std.srand",    "l25_srand",    {intType}, voidType);
+    } else if (name == "net") {
+        declareBuiltin("net.tcp_listen",  "l25_net_tcp_listen",  {intType},               intType);
+        declareBuiltin("net.tcp_accept",  "l25_net_tcp_accept",  {intType},               intType);
+        declareBuiltin("net.tcp_connect", "l25_net_tcp_connect", {stringType, intType},    intType);
+        declareBuiltin("net.tcp_send",    "l25_net_tcp_send",    {intType, stringType},    intType);
+        declareBuiltin("net.tcp_recv",    "l25_net_tcp_recv",    {intType, intType},       stringType);
+        declareBuiltin("net.close",       "l25_net_close",       {intType},               voidType);
+        declareBuiltin("net.udp_socket",  "l25_net_udp_socket",  {},                      intType);
+        declareBuiltin("net.udp_bind",    "l25_net_udp_bind",    {intType, intType},       intType);
+        declareBuiltin("net.udp_sendto",  "l25_net_udp_sendto",  {intType, stringType, intType, stringType}, intType);
+        declareBuiltin("net.udp_recvfrom","l25_net_udp_recvfrom",{intType, intType},       stringType);
+    } else if (name == "os") {
+        declareBuiltin("os.argc",        "l25_os_argc",        {},                       intType);
+        declareBuiltin("os.argv",        "l25_os_argv",        {intType},                stringType);
+        declareBuiltin("os.getenv",      "l25_os_getenv",      {stringType},             stringType);
+        declareBuiltin("os.getpid",      "l25_os_getpid",      {},                       intType);
+        declareBuiltin("os.getcwd",      "l25_os_getcwd",      {},                       stringType);
+        declareBuiltin("os.chdir",       "l25_os_chdir",       {stringType},             intType);
+        declareBuiltin("os.read_file",   "l25_os_read_file",   {stringType},             stringType);
+        declareBuiltin("os.write_file",  "l25_os_write_file",  {stringType, stringType}, intType);
+        declareBuiltin("os.append_file", "l25_os_append_file", {stringType, stringType}, intType);
+        declareBuiltin("os.exists",      "l25_os_exists",      {stringType},             intType);
+        declareBuiltin("os.is_dir",      "l25_os_is_dir",      {stringType},             intType);
+        declareBuiltin("os.file_size",   "l25_os_file_size",   {stringType},             intType);
+        declareBuiltin("os.mkdir",       "l25_os_mkdir",       {stringType},             intType);
+        declareBuiltin("os.remove",      "l25_os_remove",      {stringType},             intType);
+        declareBuiltin("os.rename",      "l25_os_rename",      {stringType, stringType}, intType);
+        declareBuiltin("os.list_dir",    "l25_os_list_dir",    {stringType},             stringType);
+        declareBuiltin("os.spawn",       "l25_os_spawn",       {stringType},             intType);
+        declareBuiltin("os.read_stdin",  "l25_os_read_stdin",  {},                       stringType);
+        declareBuiltin("os.stoi",        "l25_os_stoi",        {stringType},             intType);
+        declareBuiltin("os.print",       "l25_os_print",       {stringType},             intType);
+    }
+}
+
+void SemanticAnalyzer::enterModule(Program& module)
+{
+    currentScope = moduleScope = module.scope;
+    currentFileId = module.fileId;
+}
+
+// 登记一个源文件的顶层符号；类型中的类名此时尚未解析
+void SemanticAnalyzer::declareModule(Program& module)
+{
+    // error 属于内建声明，直接放在根作用域
+    const bool isPrelude = module.moduleName == "error";
+    module.scope = isPrelude ? rootScope.get() : rootScope->createChild();
+    enterModule(module);
+    if (!isPrelude) {
+        // 声明程序名为一个特殊符号
+        declareSymbol(module.name->ident, SymbolInfo{ SymbolKind::Program, module.name->ident });
+    }
+    const std::string prefix = module.moduleName.empty() || isPrelude ? "" : module.moduleName + ".";
+    auto isTaken = [&](const ASTNode& node, const std::string& name, const std::string& what) {
+        if (name == "error" && !isPrelude) {
+            reportError(node, "error 是内建类型，不能重新定义");
+            return true;
+        }
+        if (!checkSameScopeSymbolExists(name)) return false;
+        reportError(node, what + "重定义：" + name);
+        return true;
     };
 
-    TypeInfo voidType(SymbolKind::Invalid, {});
-    voidType.isVoid = true;
-    TypeInfo intType(SymbolKind::Int, {}); // GC 统计函数返回 i64，由代码生成截断
-    TypeInfo floatType(SymbolKind::Float, {});
-
-    // ===== import std: 标准库函数 =====
-    bool hasImportStd = false;
-    for (const auto& imp : program.imports) {
-        if (imp == "std") {
-            hasImportStd = true;
-        } else if (imp != "net" && imp != "os") {
-            reportError(program, "未知的模块：" + imp + "（可用：std、net、os）");
-        }
-    }
-
-    if (hasImportStd) {
-        registerBuiltin("std.clock_ms", "l25_clock_ms", {}, floatType);
-        registerBuiltin("std.sleep_ms", "l25_sleep_ms", {intType}, voidType);
-        registerBuiltin("std.exit",     "l25_exit",     {intType}, voidType);
-        registerBuiltin("std.rand",     "l25_rand",     {},        intType);
-        registerBuiltin("std.srand",    "l25_srand",    {intType}, voidType);
-    }
-
-    // ===== import net: 网络库函数 =====
-    TypeInfo stringType(SymbolKind::String, {});
-    bool hasImportNet = false;
-    for (const auto& imp : program.imports) {
-        if (imp == "net") hasImportNet = true;
-    }
-    if (hasImportNet) {
-        registerBuiltin("net.tcp_listen",  "l25_net_tcp_listen",  {intType},               intType);
-        registerBuiltin("net.tcp_accept",  "l25_net_tcp_accept",  {intType},               intType);
-        registerBuiltin("net.tcp_connect", "l25_net_tcp_connect", {stringType, intType},    intType);
-        registerBuiltin("net.tcp_send",    "l25_net_tcp_send",    {intType, stringType},    intType);
-        registerBuiltin("net.tcp_recv",    "l25_net_tcp_recv",    {intType, intType},       stringType);
-        registerBuiltin("net.close",       "l25_net_close",       {intType},               voidType);
-        registerBuiltin("net.udp_socket",  "l25_net_udp_socket",  {},                      intType);
-        registerBuiltin("net.udp_bind",    "l25_net_udp_bind",    {intType, intType},       intType);
-        registerBuiltin("net.udp_sendto",  "l25_net_udp_sendto",  {intType, stringType, intType, stringType}, intType);
-        registerBuiltin("net.udp_recvfrom","l25_net_udp_recvfrom",{intType, intType},       stringType);
-    }
-
-    // ===== import os: 系统与文件系统库函数 =====
-    bool hasImportOs = false;
-    for (const auto& imp : program.imports) {
-        if (imp == "os") hasImportOs = true;
-    }
-    if (hasImportOs) {
-        registerBuiltin("os.argc",        "l25_os_argc",        {},                       intType);
-        registerBuiltin("os.argv",        "l25_os_argv",        {intType},                stringType);
-        registerBuiltin("os.getenv",      "l25_os_getenv",      {stringType},             stringType);
-        registerBuiltin("os.getpid",      "l25_os_getpid",      {},                       intType);
-        registerBuiltin("os.getcwd",      "l25_os_getcwd",      {},                       stringType);
-        registerBuiltin("os.chdir",       "l25_os_chdir",       {stringType},             intType);
-        registerBuiltin("os.read_file",   "l25_os_read_file",   {stringType},             stringType);
-        registerBuiltin("os.write_file",  "l25_os_write_file",  {stringType, stringType}, intType);
-        registerBuiltin("os.append_file", "l25_os_append_file", {stringType, stringType}, intType);
-        registerBuiltin("os.exists",      "l25_os_exists",      {stringType},             intType);
-        registerBuiltin("os.is_dir",      "l25_os_is_dir",      {stringType},             intType);
-        registerBuiltin("os.file_size",   "l25_os_file_size",   {stringType},             intType);
-        registerBuiltin("os.mkdir",       "l25_os_mkdir",       {stringType},             intType);
-        registerBuiltin("os.remove",      "l25_os_remove",      {stringType},             intType);
-        registerBuiltin("os.rename",      "l25_os_rename",      {stringType, stringType}, intType);
-        registerBuiltin("os.list_dir",    "l25_os_list_dir",    {stringType},             stringType);
-        registerBuiltin("os.spawn",       "l25_os_spawn",       {stringType},             intType);
-        registerBuiltin("os.read_stdin",  "l25_os_read_stdin",  {},                       stringType);
-        registerBuiltin("os.stoi",        "l25_os_stoi",        {stringType},             intType);
-        registerBuiltin("os.print",       "l25_os_print",       {stringType},             intType);
-    }
-
-    // ===== 注册 extern func C FFI 函数 =====
-    for (auto& ext : program.externFuncs) {
+    for (auto& ext : module.externFuncs) {
         ext->scope = currentScope;
-        const std::string& fnName = ext->name->ident;
-        if (checkSameScopeSymbolExists(fnName)) {
-            reportError(*ext, "外部函数 " + fnName + " 重定义");
-            continue;
-        }
-        SymbolInfo info(SymbolKind::Function, fnName);
-        info.llvmName = fnName;
-        info.returnType = ext->returnType;
+        const std::string& name = ext->name->ident;
+        if (isTaken(*ext, name, "外部函数")) continue;
+        SymbolInfo info(SymbolKind::Function, name);
+        info.llvmName = name;
         info.isExtern = true;
-        if (ext->params) {
-            for (const auto& p : ext->params->params) {
-                info.paramTypes.push_back(p->type);
-            }
-        }
-        declareSymbol(fnName, info);
+        declareSymbol(name, info);
     }
-
-    // GC 监测函数
-    registerBuiltin("gc_stats",     "l25_gc_stats",     {}, voidType);
-    registerBuiltin("gc_count",     "l25_gc_count",     {}, intType);
-    registerBuiltin("gc_bytes",     "l25_gc_bytes",     {}, intType);
-    registerBuiltin("gc_threshold", "l25_gc_threshold", {}, intType);
-    registerBuiltin("gc_set_threshold", "l25_gc_set_threshold", {intType}, voidType);
-    registerBuiltin("gc_total_allocs",     "l25_gc_total_allocs",     {}, intType);
-    registerBuiltin("gc_total_collections","l25_gc_total_collections",{}, intType);
-    registerBuiltin("gc_total_freed",      "l25_gc_total_freed",      {}, intType);
-    registerBuiltin("gc_collect",   "l25_gc_collect",   {}, voidType);
-    registerBuiltin("gc_pause",     "l25_gc_pause",     {}, voidType);
-    registerBuiltin("gc_resume",    "l25_gc_resume",    {}, voidType);
-
-    // ===== 注册枚举定义 =====
-    for (auto& enumDecl : program.enums) {
+    for (auto& enumDecl : module.enums) {
         enumDecl->scope = currentScope;
         for (size_t i = 0; i < enumDecl->values.size(); i++) {
-            const std::string& valName = enumDecl->values[i];
-            if (checkSameScopeSymbolExists(valName)) {
-                reportError(*enumDecl, "枚举值重定义：" + valName);
-                continue;
-            }
-            SymbolInfo info(SymbolKind::Int, valName);
+            const std::string& name = enumDecl->values[i];
+            if (isTaken(*enumDecl, name, "枚举值")) continue;
+            SymbolInfo info(SymbolKind::Int, name);
             info.isConst = true;
             info.constIntValue = static_cast<int>(i);
-            declareSymbol(valName, info);
+            declareSymbol(name, info);
         }
     }
+    for (auto& cls : module.classes) {
+        const std::string shortName = cls->name->ident;
+        cls->scope = currentScope;
+        if (cls->dtor && cls->dtor->name->ident != shortName) {
+            reportError(*cls->dtor, "析构函数名称必须与类名一致");
+        }
+        if (isTaken(*cls, shortName, "类")) continue;
+        cls->name->ident = prefix + shortName; // 此后使用全局唯一的名称
+        declareSymbol(shortName, SymbolInfo{ SymbolKind::Class, cls->name->ident });
+        classSymbols[cls->name->ident] = currentScope->lookupLocal(shortName);
+        classDecls[cls->name->ident] = cls.get();
+    }
+    for (auto& func : module.functions) {
+        const std::string& name = func->name->ident;
+        func->scope = currentScope;
+        if (isTaken(*func, name, "函数 ")) continue;
+        SymbolInfo info{ name, *func };
+        // C 入口占用 main 这一名称
+        info.llvmName = !module.moduleName.empty() ? prefix + name : name == "main" ? "__vlang_user_main" : name;
+        declareSymbol(name, info);
+        if (name == "main") module.hasMain = true;
+    }
+    if (module.hasMain && !module.moduleName.empty()) {
+        reportError(module, "被导入的文件不能包含 main：" + module.moduleName);
+    }
+}
 
-    // 先注册类符号
-    for (auto& cls : program.classes) {
-        const std::string& className = cls->name->ident;
-        if (checkSameScopeSymbolExists(className)) {
-            reportError(*cls, "类重定义：" + className);
-            continue;
-        }
-        SymbolInfo classInfo{ SymbolKind::Class, className };
-        for (const auto& field : cls->fields) {
-            classInfo.classFields.emplace_back(field->name->ident, field->type);
-        }
-        classInfo.hasDestructor = static_cast<bool>(cls->dtor);
-        for (const auto& method : cls->methods) {
-            std::vector<TypeInfo> params;
-            if (method->params) {
-                for (const auto& param : method->params->params) {
-                    params.push_back(param->type);
-                }
+// 以 "模块名.成员" 的形式引入其他文件的顶层符号
+void SemanticAnalyzer::linkImports(Program& module)
+{
+    enterModule(module);
+    std::map<std::string, std::string> aliases;
+    for (const auto& import : module.imports) {
+        const std::string alias = lastSegment(import.path);
+        auto [it, inserted] = aliases.emplace(alias, import.path);
+        if (!inserted) {
+            if (it->second != import.path) {
+                reportErrorAt("语义分析", import.lineno, import.column,
+                              "导入的模块重名：" + import.path + " 与 " + it->second + " 都以 " + alias + " 访问");
             }
-            classInfo.methodParamTypes[method->name->ident] = params;
-            classInfo.methodReturnTypes[method->name->ident] = method->returnType;
-        }
-        declareSymbol(className, classInfo);
-        classFieldLayouts[className] = classInfo.classFields;
-        classMethodReturnTypes[className] = classInfo.methodReturnTypes;
-        // 按定义顺序记录方法名（供反射使用）
-        std::vector<std::string> methodNames;
-        for (const auto& method : cls->methods) {
-            methodNames.push_back(method->name->ident);
-        }
-        classMethodNames[className] = methodNames;
-        classDecls[className] = cls.get();
-    }
-
-    checkClassLayouts(program);
-    for (auto& cls : program.classes) {
-        analyzeClass(*cls);
-    }
-
-    // 第一步：构建函数的符号表
-    for (auto& func : program.functions) {
-        const std::string& funcName = func->name->ident;
-
-        if (checkSameScopeSymbolExists(funcName)) {
-            reportError(*func, "函数 " + funcName + " 重定义");
             continue;
         }
-        
-        SymbolInfo funcInfo{ funcName, *func };
-        declareSymbol(funcName, funcInfo);
+        if (isBuiltinModule(import.path)) {
+            importBuiltinModule(import.path);
+            continue;
+        }
+        if (!import.module) continue; // 加载时已报告
+        auto expose = [&](const std::string& name) {
+            if (SymbolInfo* symbol = import.module->scope->lookupLocal(name)) moduleScope->alias(alias + "." + name, symbol);
+        };
+        for (const auto& ext : import.module->externFuncs) expose(ext->name->ident);
+        for (const auto& func : import.module->functions) expose(func->name->ident);
+        for (const auto& cls : import.module->classes) expose(lastSegment(cls->name->ident));
+        for (const auto& enumDecl : import.module->enums) {
+            for (const auto& value : enumDecl->values) expose(value);
+        }
+    }
+}
 
-        analyzeFunc(*func);
+SymbolInfo* SemanticAnalyzer::resolveClass(const std::string& name)
+{
+    SymbolInfo* symbol = moduleScope->lookup(name);
+    return symbol && symbol->kind == SymbolKind::Class ? symbol : nullptr;
+}
+
+void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool allowTuple)
+{
+    const int level = type.pointerLevel;
+    if (isTupleType(type)) {
+        for (auto& element : type.typeParams) {
+            resolveType(node, element);
+            if (element.isVoid) reportError(node, "多返回值中不能包含 void");
+        }
+        if (!allowTuple) reportError(node, "多个值只能作为函数的返回类型");
+        type = makeTupleType(std::move(type.typeParams));
+        return;
+    }
+    if (type.kind == SymbolKind::Class && type.className.starts_with("func(")) {
+        for (size_t i = 0; i < type.typeParams.size(); ++i) resolveType(node, type.typeParams[i], i == 0);
+        const std::vector<TypeInfo> params(type.typeParams.begin() + 1, type.typeParams.end());
+        type = makeFuncType(type.typeParams[0], params);
+        type.pointerLevel = level;
+        return;
+    }
+    for (auto& param : type.typeParams) resolveType(node, param);
+    if (type.kind != SymbolKind::Class) return;
+    if (SymbolInfo* cls = resolveClass(type.className)) type.className = cls->className;
+    else reportError(node, "未知的类型：" + type.className);
+}
+
+void SemanticAnalyzer::resolveParams(const ParamList* params)
+{
+    if (!params) return;
+    for (const auto& param : params->params) resolveType(*param, param->type);
+}
+
+// 解析继承关系，并按父类在前的顺序登记全部类
+void SemanticAnalyzer::registerClasses(const std::vector<Program*>& modules)
+{
+    std::vector<ClassDecl*> classes;
+    for (auto* module : modules) {
+        enterModule(*module);
+        for (auto& cls : module->classes) {
+            const std::string& name = cls->name->ident;
+            auto known = classDecls.find(name);
+            if (known == classDecls.end() || known->second != cls.get()) continue; // 重定义
+            classes.push_back(cls.get());
+            if (!cls->baseClass) continue;
+            if (SymbolInfo* base = resolveClass(cls->baseClass->ident)) classBases[name] = base->className;
+            else reportError(*cls->baseClass, "未知的父类：" + cls->baseClass->ident);
+        }
+    }
+    for (auto* cls : classes) {
+        const std::string& name = cls->name->ident;
+        size_t steps = 0;
+        for (auto it = classBases.find(name); it != classBases.end() && steps <= classes.size(); ++steps) {
+            it = classBases.find(it->second);
+        }
+        if (steps > classes.size()) {
+            reportError(*cls, "类 " + name + " 的继承关系形成了环");
+            classBases.erase(name);
+        }
+    }
+    for (auto* cls : classes) {
+        auto base = classBases.find(cls->name->ident);
+        if (base != classBases.end()) classChildren[base->second].push_back(cls->name->ident);
     }
 
-    // 第二步：分析 main 函数体
+    std::map<std::string, bool> done;
+    std::function<void(ClassDecl&)> visit = [&](ClassDecl& cls) {
+        if (std::exchange(done[cls.name->ident], true)) return;
+        auto base = classBases.find(cls.name->ident);
+        if (base != classBases.end()) visit(*classDecls[base->second]);
+        currentScope = moduleScope = cls.scope;
+        registerClass(cls);
+    };
+    for (auto* cls : classes) visit(*cls);
+    checkClassLayouts(classes);
+}
+
+// 登记类的字段布局、方法表与构造函数；父类已登记
+void SemanticAnalyzer::registerClass(ClassDecl& cls)
+{
+    const std::string& name = cls.name->ident;
+    SymbolInfo& info = *classSymbols[name];
+    auto& layout = classFieldLayouts[name];
+    auto& methodNames = classMethodNames[name];
+    auto& impls = classMethodImpls[name];
+
+    auto baseIt = classBases.find(name);
+    const bool hasBase = baseIt != classBases.end();
+    if (hasBase) {
+        const std::string& base = baseIt->second;
+        const SymbolInfo& baseInfo = *classSymbols[base];
+        info.classFields = baseInfo.classFields;
+        info.methodParamTypes = baseInfo.methodParamTypes;
+        info.methodReturnTypes = baseInfo.methodReturnTypes;
+        layout = classFieldLayouts[base];
+        methodNames = classMethodNames[base];
+        impls = classMethodImpls[base];
+    } else if (isPolymorphic(name)) {
+        TypeInfo vtable(SymbolKind::Int, {}, 0, false, vtableFieldName);
+        vtable.intBits = 64;
+        layout.emplace_back(vtableFieldName, vtable);
+    }
+
+    std::vector<std::string> ownFields;
+    for (auto& field : cls.fields) {
+        const std::string& fieldName = field->name->ident;
+        resolveType(*field, field->type);
+        field->name->type = field->type;
+        if (std::any_of(info.classFields.begin(), info.classFields.end(), [&](const auto& f) { return f.first == fieldName; })) {
+            const bool own = std::find(ownFields.begin(), ownFields.end(), fieldName) != ownFields.end();
+            reportError(*field, own ? "字段重定义：" + fieldName : "字段与父类 " + baseIt->second + " 的字段重名：" + fieldName);
+            continue;
+        }
+        ownFields.push_back(fieldName);
+        info.classFields.emplace_back(fieldName, field->type);
+        layout.emplace_back(fieldName, field->type);
+    }
+    info.hasDestructor = static_cast<bool>(cls.dtor);
+
+    std::vector<std::string> ownMethods;
+    for (auto& method : cls.methods) {
+        const std::string& methodName = method->name->ident;
+        resolveParams(method->params.get());
+        resolveType(*method, method->returnType, true);
+        if (std::find(ownMethods.begin(), ownMethods.end(), methodName) != ownMethods.end()) {
+            reportError(*method, "方法重定义：" + methodName);
+            continue;
+        }
+        ownMethods.push_back(methodName);
+        const std::vector<TypeInfo> params = paramTypesOf(method->params.get());
+        const bool inherited = impls.count(methodName);
+        if (inherited) {
+            const TypeInfo mine = makeFuncType(method->returnType, params);
+            const TypeInfo theirs = makeFuncType(info.methodReturnTypes[methodName], info.methodParamTypes[methodName]);
+            if (!method->isOverride) {
+                reportError(*method, "方法 " + methodName + " 重写了父类的方法，需要写作 override func " + methodName);
+            } else if (mine.className != theirs.className) {
+                reportError(*method, "重写的方法 " + methodName + " 签名与父类不一致：父类为 " + theirs.className
+                                     + "，此处为 " + mine.className);
+            }
+        } else {
+            if (method->isOverride) {
+                reportError(*method, hasBase ? "父类 " + baseIt->second + " 中没有可重写的方法：" + methodName
+                                             : "类 " + name + " 没有父类，方法 " + methodName + " 不能使用 override");
+            }
+            methodNames.push_back(methodName);
+        }
+        impls[methodName] = name + "." + methodName;
+        info.methodParamTypes[methodName] = params;
+        info.methodReturnTypes[methodName] = method->returnType;
+    }
+    classMethodReturnTypes[name] = info.methodReturnTypes;
+
+    // 构造函数按参数数量重载
+    auto& arities = classCtorArities[name];
+    for (auto& ctor : cls.ctors) {
+        resolveParams(ctor->params.get());
+        const std::vector<TypeInfo> params = paramTypesOf(ctor->params.get());
+        if (std::find(arities.begin(), arities.end(), params.size()) != arities.end()) {
+            reportError(*ctor, "参数数量相同的构造函数重定义：" + name);
+            continue;
+        }
+        arities.push_back(params.size());
+        memberParamTypes[buildCtorName(name, params.size())] = params;
+    }
+}
+
+// 解析函数签名并更新符号
+void SemanticAnalyzer::resolveSignatures(Program& module)
+{
+    enterModule(module);
+    for (auto& ext : module.externFuncs) {
+        resolveParams(ext->params.get());
+        resolveType(*ext, ext->returnType);
+        if (SymbolInfo* symbol = currentScope->lookupLocal(ext->name->ident); symbol && symbol->isExtern) {
+            symbol->paramTypes = paramTypesOf(ext->params.get());
+            symbol->returnType = ext->returnType;
+        }
+    }
+    for (auto& func : module.functions) {
+        resolveParams(func->params.get());
+        resolveType(*func, func->returnType, true);
+        if (SymbolInfo* symbol = currentScope->lookupLocal(func->name->ident); symbol && symbol->funcDef == func.get()) {
+            symbol->paramTypes = paramTypesOf(func->params.get());
+            symbol->returnType = func->returnType;
+        }
+        if (func->name->ident == "main" && (func->returnType.kind == SymbolKind::Class || isStringType(func->returnType))) {
+            reportError(*func, "main 只能返回整数或 void");
+        }
+    }
+}
+
+void SemanticAnalyzer::analyzeModule(Program& module)
+{
+    enterModule(module);
+    for (auto& cls : module.classes) {
+        auto known = classDecls.find(cls->name->ident);
+        if (known != classDecls.end() && known->second == cls.get()) analyzeClass(*cls);
+    }
+    for (auto& func : module.functions) analyzeFunc(*func);
     enterScope();
-    analyzeStmts(program.main_body.get());
+    analyzeStmts(module.main_body.get());
     exitScope();
-    resolveIndirectCaptures();
+}
+
+const std::vector<TypeInfo>* SemanticAnalyzer::findCtor(const std::string& className, size_t paramCount) const
+{
+    const std::string owner = ctorOwner(className, paramCount);
+    return owner.empty() ? nullptr : &memberParamTypes[buildCtorName(owner, paramCount)];
 }
 
 // 按值内嵌的类字段不能形成环，否则对象大小无限
-void SemanticAnalyzer::checkClassLayouts(Program& program)
+void SemanticAnalyzer::checkClassLayouts(const std::vector<ClassDecl*>& classes)
 {
     std::map<std::string, int> state; // 1 = 正在访问，2 = 已完成
     std::function<bool(const std::string&)> isFinite = [&](const std::string& name) {
@@ -255,7 +508,7 @@ void SemanticAnalyzer::checkClassLayouts(Program& program)
         state[name] = 2;
         return true;
     };
-    for (auto& cls : program.classes) {
+    for (auto* cls : classes) {
         if (!isFinite(cls->name->ident)) {
             reportError(*cls, "类 " + cls->name->ident + " 按值包含自身，请改用指针字段");
             return;
@@ -284,99 +537,109 @@ void SemanticAnalyzer::declareParams(const ParamList* params)
     for (const auto& param : params->params) declareVariable(*param, param->ident, param->type);
 }
 
-void SemanticAnalyzer::analyzeFunc(Func& func)
+void SemanticAnalyzer::analyzeBody(Scope*& bodyScope, std::vector<SymbolInfo*>& captures, bool shared,
+                                   const ParamList* params, const StmtList* body, ReturnKind kind, const TypeInfo& type)
 {
-    func.scope = currentScope;
-    enterScope();
-    func.body_scope = currentScope;
-    captureFrames.push_back({ currentScope, &func.captures, true });
+    bodyScope = enterScope();
+    captureFrames.push_back({ currentScope, &captures, shared });
     const int outerLoopDepth = std::exchange(loopDepth, 0);
-    const ReturnKind outerReturnKind = std::exchange(returnKind, ReturnKind::Value);
-    declareParams(func.params.get());
-    analyzeStmts(func.stmts.get());
-    if (func.return_value) {
-        analyzeExpr(*func.return_value);
-        warnZeroAsNil(func, func.returnType, func.return_value.get());
-    }
+    const ReturnKind outerReturnKind = std::exchange(returnKind, kind);
+    const TypeInfo outerReturnType = std::exchange(returnType, type);
+    declareParams(params);
+    analyzeStmts(body);
+    returnType = outerReturnType;
     returnKind = outerReturnKind;
     loopDepth = outerLoopDepth;
     captureFrames.pop_back();
     exitScope();
 }
 
+void SemanticAnalyzer::analyzeFunc(Func& func)
+{
+    func.scope = currentScope;
+    analyzeBody(func.body_scope, func.captures, true, func.params.get(), func.stmts.get(), ReturnKind::Value, func.returnType);
+}
+
 void SemanticAnalyzer::analyzeSpawn(SpawnStmt& spawn)
 {
+    analyzeBody(spawn.bodyScope, spawn.captures, false, nullptr, spawn.body.get(), ReturnKind::Plain, voidType);
+}
+
+void SemanticAnalyzer::analyzeLambda(LambdaExpr& lambda)
+{
+    resolveParams(lambda.params.get());
+    resolveType(lambda, lambda.returnType, true);
+    analyzeBody(lambda.bodyScope, lambda.captures, true, lambda.params.get(), lambda.body.get(),
+                ReturnKind::Value, lambda.returnType);
+}
+
+// defer 的语句体在作用域出口执行，不能改变控制流
+void SemanticAnalyzer::analyzeDefer(DeferStmt& defer)
+{
     enterScope();
-    spawn.bodyScope = currentScope;
-    captureFrames.push_back({ currentScope, &spawn.captures, false });
     const int outerLoopDepth = std::exchange(loopDepth, 0);
-    const ReturnKind outerReturnKind = std::exchange(returnKind, ReturnKind::Plain);
-    analyzeStmts(spawn.body.get());
+    const ReturnKind outerReturnKind = std::exchange(returnKind, ReturnKind::Defer);
+    analyzeStmts(defer.body.get());
     returnKind = outerReturnKind;
     loopDepth = outerLoopDepth;
-    captureFrames.pop_back();
     exitScope();
 }
 
 void SemanticAnalyzer::analyzeClass(ClassDecl& cls)
 {
-    cls.scope = currentScope;
+    const std::string& name = cls.name->ident;
     currentClass = &cls;
-    enterScope();
-    classScope = currentScope;
-    // 注册字段
-    for (const auto& field : cls.fields) {
-        if (checkSameScopeSymbolExists(field->name->ident)) {
-            reportError(*field, "字段重定义：" + field->name->ident);
-            continue;
-        }
-        declareSymbol(field->name->ident, SymbolInfo{ field->name->ident, field->type });
+    classScope = enterScope();
+    // 字段登记在类作用域中，仅用于提示需要写作 this.x
+    for (const auto& [fieldName, type] : classSymbols[name]->classFields) {
+        declareSymbol(fieldName, SymbolInfo{ fieldName, type });
     }
-
-    // 构造函数按参数数量重载
-    std::vector<size_t> ctorArities;
     for (auto& ctor : cls.ctors) {
-        size_t arity = ctor->params ? ctor->params->params.size() : 0;
-        if (std::find(ctorArities.begin(), ctorArities.end(), arity) != ctorArities.end()) {
-            reportError(*ctor, "参数数量相同的构造函数重定义：" + cls.name->ident);
-            continue;
-        }
-        ctorArities.push_back(arity);
+        analyzeCtorStart(*ctor);
         analyzeMember(*ctor, ctor->bodyScope, ctor->params.get(), ctor->body.get(), nullptr, ReturnKind::Plain);
+        leadingSuper = nullptr;
     }
-
     if (cls.dtor) {
-        if (cls.dtor->name->ident != cls.name->ident) {
-            reportError(*cls.dtor, "析构函数名称必须与类名一致");
-        }
         analyzeMember(*cls.dtor, cls.dtor->bodyScope, nullptr, cls.dtor->body.get(), nullptr, ReturnKind::Plain);
     }
-
-    // 方法
-    std::vector<std::string> methodNames;
     for (auto& method : cls.methods) {
-        const std::string& name = method->name->ident;
-        if (std::find(methodNames.begin(), methodNames.end(), name) != methodNames.end()) {
-            reportError(*method, "方法重定义：" + name);
-            continue;
-        }
-        methodNames.push_back(name);
         analyzeMember(*method, method->bodyScope, method->params.get(), method->body.get(),
-                      method->return_value.get(), ReturnKind::Value);
-        warnZeroAsNil(*method, method->returnType, method->return_value.get());
+                      method->return_value.get(), ReturnKind::Value, method->returnType);
     }
     exitScope();
     classScope = nullptr;
     currentClass = nullptr;
 }
 
+// 子类构造函数以 super(...) 开头；省略时自动调用父类的无参构造函数
+void SemanticAnalyzer::analyzeCtorStart(CtorDecl& ctor)
+{
+    auto base = classBases.find(currentClass->name->ident);
+    if (base == classBases.end()) return;
+    if (!ctor.body->stmts.empty()) {
+        auto* first = dynamic_cast<ExprStmt*>(ctor.body->stmts[0].get());
+        auto* super = first ? dynamic_cast<SuperCallExpr*>(first->expr.get()) : nullptr;
+        if (super && super->method.empty()) {
+            leadingSuper = super;
+            return;
+        }
+    }
+    ctor.implicitSuper = true;
+    std::string owner = base->second;
+    while (classCtorArities[owner].empty() && classBases.count(owner)) owner = classBases[owner];
+    if (!classCtorArities[owner].empty() && !findCtor(owner, 0)) {
+        reportError(ctor, "父类 " + base->second + " 没有无参构造函数，需要在构造函数开头调用 super(...)");
+    }
+}
+
 void SemanticAnalyzer::analyzeMember(ASTNode& member, Scope*& bodyScope, ParamList* params, StmtList* body,
-                                     Expr* returnValue, ReturnKind kind)
+                                     Expr* returnValue, ReturnKind kind, const TypeInfo& type)
 {
     member.scope = currentScope;
     enterScope();
     bodyScope = currentScope;
     returnKind = kind;
+    returnType = type;
     declareSymbol("this", SymbolInfo{ "this", TypeInfo{ SymbolKind::Class, {}, 1, false, currentClass->name->ident } });
     declareParams(params);
     analyzeStmts(body);
@@ -418,12 +681,16 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
     if (auto decl = dynamic_cast<DeclareStmt*>(&stmt)) {
         // 先分析初值再声明：初值中的同名变量指向外层
         TypeInfo& type = decl->name->type;
+        if (!type.isInferred) resolveType(*decl, type);
         if (decl->expr) {
             analyzeExpr(*decl->expr);
             if (type.isInferred) {
                 TypeInfo inferred = evaluateExprType(decl->expr.get());
                 if (inferred.isVoid && inferred.pointerLevel == 0) {
                     reportError(*decl, "不能用无返回值的调用初始化变量：" + decl->name->ident);
+                } else if (isTupleType(inferred)) {
+                    reportError(*decl, "右侧得到 " + std::to_string(inferred.typeParams.size())
+                                       + " 个值，需要写作 let a, b = ...（不需要的位置用 _）");
                 } else if (inferred.kind != SymbolKind::Invalid) {
                     type = inferred;
                 }
@@ -462,8 +729,6 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
         analyzeStmts(forStmt->loop_body.get());
         loopDepth--;
         exitScope();
-    } else if (auto funcCallStmt = dynamic_cast<FuncCallStmt*>(&stmt)) {
-        analyzeCall(*funcCallStmt, funcCallStmt->name->ident, funcCallStmt->args.get());
     } else if (auto inputStmt = dynamic_cast<InputStmt*>(&stmt)) {
         for (auto& target : inputStmt->idents) analyzeTarget(*target, "不允许出现在输入列表的类型");
     } else if (auto outputStmt = dynamic_cast<OutputStmt*>(&stmt)) {
@@ -489,10 +754,17 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
             reportError(*funcDefStmt, "函数 " + funcName + " 重定义");
             return;
         }
+        resolveParams(funcDefStmt->params.get());
+        resolveType(*funcDefStmt, funcDefStmt->returnType, true);
         declareSymbol(funcName, SymbolInfo{ funcName, *funcDefStmt });
         analyzeFunc(*funcDefStmt);
     } else if (auto exprStmt = dynamic_cast<ExprStmt*>(&stmt)) {
-        if (exprStmt->expr) analyzeExpr(*exprStmt->expr);
+        analyzeExpr(*exprStmt->expr);
+        if (!dynamic_cast<NewExpr*>(exprStmt->expr.get()) && endsWithError(evaluateExprType(exprStmt->expr.get()))) {
+            reportWarningAt(*exprStmt, "语义分析", "返回的 error 被忽略；可以用 try 传播，或写作 let _ = ... 明确丢弃");
+        }
+    } else if (auto deferStmt = dynamic_cast<DeferStmt*>(&stmt)) {
+        analyzeDefer(*deferStmt);
     } else if (auto deleteStmt = dynamic_cast<DeleteStmt*>(&stmt)) {
         analyzeExpr(*deleteStmt->target);
     } else if (auto spawnStmt = dynamic_cast<SpawnStmt*>(&stmt)) {
@@ -502,17 +774,11 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
     } else if (dynamic_cast<ContinueStmt*>(&stmt)) {
         if (loopDepth <= 0) reportError(stmt, "continue 语句只能在循环内使用");
     } else if (auto retStmt = dynamic_cast<ReturnStmt*>(&stmt)) {
-        if (returnKind == ReturnKind::None) {
-            reportError(stmt, "return 语句只能在函数内使用");
-        } else if (retStmt->value && returnKind == ReturnKind::Plain) {
-            reportError(stmt, "构造函数、析构函数与 spawn 块不能返回值");
-        }
-        if (retStmt->value) analyzeExpr(*retStmt->value);
-    } else if (auto chanRecv = dynamic_cast<ChannelRecvStmt*>(&stmt)) {
-        // let val, ok = ch.recv();
-        chanRecv->channelTypeInfo = analyzeChannel(*chanRecv->channel, *chanRecv, "recv 双返回值需要 channel 类型");
-        declareVariable(*chanRecv, chanRecv->valName, channelElemType(chanRecv->channelTypeInfo));
-        declareVariable(*chanRecv, chanRecv->okName, TypeInfo{ SymbolKind::Int, {} });
+        analyzeReturn(*retStmt);
+    } else if (auto multiDeclare = dynamic_cast<MultiDeclareStmt*>(&stmt)) {
+        analyzeMultiDeclare(*multiDeclare);
+    } else if (auto multiAssign = dynamic_cast<MultiAssignStmt*>(&stmt)) {
+        analyzeMultiAssign(*multiAssign);
     } else if (auto forRange = dynamic_cast<ForRangeChannelStmt*>(&stmt)) {
         // for val in ch { ... }
         forRange->channelTypeInfo = analyzeChannel(*forRange->channel, *forRange, "for-in 需要 channel 类型");
@@ -525,6 +791,100 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
     } else if (auto selectStmt = dynamic_cast<SelectStmt*>(&stmt)) {
         analyzeSelect(*selectStmt);
     }
+}
+
+void SemanticAnalyzer::analyzeReturn(ReturnStmt& stmt)
+{
+    if (returnKind == ReturnKind::None) {
+        reportError(stmt, "return 语句只能在函数内使用");
+    } else if (returnKind == ReturnKind::Defer) {
+        reportError(stmt, "defer 中不能使用 return");
+    } else if (stmt.value && returnKind == ReturnKind::Plain) {
+        reportError(stmt, "构造函数、析构函数与 spawn 块不能返回值");
+    }
+    if (!stmt.value) return;
+    analyzeExpr(*stmt.value);
+    if (returnKind != ReturnKind::Value) return;
+    warnZeroAsNil(stmt, returnType, stmt.value.get());
+
+    const size_t expected = isTupleType(returnType) ? returnType.typeParams.size() : 1;
+    auto* values = dynamic_cast<TupleExpr*>(stmt.value.get());
+    const TypeInfo type = evaluateExprType(stmt.value.get());
+    const size_t actual = values ? values->elements.size() : isTupleType(type) ? type.typeParams.size() : 1;
+    if (expected != actual) {
+        reportError(stmt, "函数需要返回 " + std::to_string(expected) + " 个值，此处返回了 " + std::to_string(actual) + " 个");
+    } else if (values) {
+        values->type = returnType;
+        values->isReturn = true;
+    }
+}
+
+// 分析产生多个值的右侧表达式，返回其类型；数量不符时报错并返回空类型
+TypeInfo SemanticAnalyzer::analyzeMultiValue(const ASTNode& node, Expr& expr, size_t count)
+{
+    const int errorsBefore = errorCount;
+    analyzeExpr(expr);
+    if (errorCount != errorsBefore) return TypeInfo{};
+    const TypeInfo type = evaluateExprType(&expr);
+    const size_t actual = isTupleType(type) ? type.typeParams.size() : 1;
+    if (actual == count && isTupleType(type)) return type;
+    reportError(node, "左侧有 " + std::to_string(count) + " 个变量，右侧得到 " + std::to_string(actual) + " 个值");
+    return TypeInfo{};
+}
+
+void SemanticAnalyzer::analyzeMultiDeclare(MultiDeclareStmt& stmt)
+{
+    std::vector<TypeInfo> types;
+    auto* call = dynamic_cast<MethodCallExpr*>(stmt.expr.get());
+    if (stmt.names.size() == 1) {
+        analyzeExpr(*stmt.expr); // let _ = f();
+        stmt.isNew.push_back(false);
+        return;
+    }
+    if (call && call->method->ident == "recv" && !call->args && stmt.names.size() == 2) {
+        // let val, ok = ch.recv();
+        const int errorsBefore = errorCount;
+        analyzeExpr(*stmt.expr);
+        const TypeInfo target = call->target ? evaluateExprType(call->target.get()) : TypeInfo{};
+        if (target.kind == SymbolKind::Channel && target.pointerLevel == 0) {
+            stmt.channelTypeInfo = target;
+            types = { channelElemType(target), intType };
+        } else if (errorCount != errorsBefore) {
+            types.resize(2);
+        }
+    }
+    if (types.empty()) types = analyzeMultiValue(stmt, *stmt.expr, stmt.names.size()).typeParams;
+    types.resize(stmt.names.size()); // 右侧有误时仍登记变量（类型未知），避免后续重复报错
+
+    bool anyNew = false;
+    for (size_t i = 0; i < stmt.names.size(); ++i) {
+        const std::string& name = stmt.names[i];
+        SymbolInfo* existing = name == "_" ? nullptr : currentScope->lookupLocal(name);
+        stmt.isNew.push_back(name != "_" && !existing);
+        if (stmt.isNew.back()) {
+            declareSymbol(name, SymbolInfo{ name, types[i] });
+            anyNew = true;
+        } else if (existing) {
+            const TypeInfo type = typeInfoFromSymbol(existing);
+            if (types[i].kind == SymbolKind::Invalid) continue;
+            if (existing->kind == SymbolKind::Function || describeType(type) != describeType(types[i])) {
+                reportError(stmt, "变量重定义：" + name + "（已有类型 " + describeType(type) + "，新值类型 "
+                                  + describeType(types[i]) + "）");
+            }
+            existing->isAssigned = true;
+        }
+    }
+    if (!anyNew) reportError(stmt, "左侧没有新变量，赋值请去掉 let");
+}
+
+void SemanticAnalyzer::analyzeMultiAssign(MultiAssignStmt& stmt)
+{
+    for (auto& target : stmt.targets) {
+        auto* ident = dynamic_cast<IdentExpr*>(target.get());
+        if (ident && ident->ident == "_") target.reset();
+        else analyzeTarget(*target, "赋值目标必须是变量、元素或成员");
+    }
+    analyzeMultiValue(stmt, *stmt.expr, stmt.targets.size());
 }
 
 // select { case val = ch.recv(): { ... } case ch.send(x): { ... } default: { ... } }
@@ -557,7 +917,7 @@ void SemanticAnalyzer::addCapture(const std::vector<CaptureFrame>& frames, Symbo
         }
         auto& captures = *frame->captures;
         if (std::find(captures.begin(), captures.end(), symbol) == captures.end()) captures.push_back(symbol);
-        if (frame->byReference) symbol->escapes = true;
+        if (frame->shared) symbol->escapes = true;
         capturedFrom[symbol] = declScope;
     }
 }
@@ -596,8 +956,24 @@ void SemanticAnalyzer::analyzeIdent(IdentExpr& ident)
         return;
     }
     const SymbolKind kind = ident.symbol->kind;
-    if (kind != SymbolKind::Function && kind != SymbolKind::Program && !ident.symbol->isConst) {
+    if (kind == SymbolKind::Function) {
+        useFunctionAsValue(ident, *ident.symbol);
+    } else if (kind == SymbolKind::Program || (kind == SymbolKind::Class && ident.symbol->className == ident.symbol->name
+                                               && classSymbols.count(ident.symbol->className)
+                                               && classSymbols[ident.symbol->className] == ident.symbol)) {
+        reportError(ident, "不能作为值使用的标识符：" + ident.ident);
+    } else if (!ident.symbol->isConst) {
         addCapture(captureFrames, ident.symbol, declScope);
+    }
+}
+
+void SemanticAnalyzer::useFunctionAsValue(const ASTNode& node, SymbolInfo& function)
+{
+    if (function.isBuiltin || function.isExtern) {
+        reportError(node, (function.isExtern ? "外部函数 " : "内置函数 ") + function.name
+                          + " 不能直接作为值使用，请用匿名函数包装");
+    } else if (function.funcDef) {
+        functionUses.push_back({ &node, function.funcDef });
     }
 }
 
@@ -610,24 +986,61 @@ void SemanticAnalyzer::analyzeArgs(const ASTNode& node, const ArgList* args, con
     }
 }
 
-void SemanticAnalyzer::analyzeCall(const ASTNode& node, const std::string& name, const ArgList* args)
+void SemanticAnalyzer::analyzeCall(FuncCallExpr& call)
 {
+    const std::string& name = call.name->ident;
+    call.name->scope = currentScope;
     SymbolInfo* function = currentScope->lookup(name);
-    analyzeArgs(node, args, function ? &function->paramTypes : nullptr);
+    if (function && function->kind == SymbolKind::Function) {
+        call.name->symbol = function;
+        analyzeFunctionCall(call, *function, name, call.args.get());
+        return;
+    }
     if (!function) {
-        reportError(node, "函数未声明：" + name);
+        analyzeArgs(call, call.args.get(), nullptr);
+        reportError(call, "函数未声明：" + name);
         return;
     }
-    if (function->kind != SymbolKind::Function) {
-        reportError(node, "不是函数，无法调用：" + name);
-        return;
-    }
+    analyzeExpr(*call.name); // 存放函数值的变量
+    analyzeValueCall(call, evaluateExprType(call.name.get()), call.args.get());
+}
+
+void SemanticAnalyzer::analyzeFunctionCall(const ASTNode& node, SymbolInfo& function, const std::string& name, const ArgList* args)
+{
+    analyzeArgs(node, args, &function.paramTypes);
     size_t argCount = args ? args->args.size() : 0;
-    if (argCount != function->paramTypes.size()) {
-        reportError(node, "函数调用参数数量不匹配：" + name + " 调用需要" + std::to_string(function->paramTypes.size())
+    if (argCount != function.paramTypes.size()) {
+        reportError(node, "函数调用参数数量不匹配：" + name + " 调用需要" + std::to_string(function.paramTypes.size())
                           + "个参数，但调用时传入" + std::to_string(argCount) + "个参数");
     }
-    if (function->funcDef) callSites.push_back({ captureFrames, function->funcDef });
+    if (function.funcDef) callSites.push_back({ captureFrames, function.funcDef });
+}
+
+void SemanticAnalyzer::analyzeValueCall(const ASTNode& node, const TypeInfo& type, const ArgList* args)
+{
+    if (!isFuncValueType(type)) {
+        analyzeArgs(node, args, nullptr);
+        if (!hasError) reportError(node, "不是函数，无法调用：" + describeType(type));
+        return;
+    }
+    const std::vector<TypeInfo> params(type.typeParams.begin() + 1, type.typeParams.end());
+    analyzeArgs(node, args, &params);
+    const size_t argCount = args ? args->args.size() : 0;
+    if (argCount != params.size()) {
+        reportError(node, "函数值调用参数数量不匹配：" + type.className + " 需要" + std::to_string(params.size())
+                          + "个参数，但调用时传入" + std::to_string(argCount) + "个参数");
+    }
+}
+
+SymbolInfo* SemanticAnalyzer::moduleMember(const Expr* target, const std::string& member)
+{
+    auto* ident = dynamic_cast<const IdentExpr*>(target);
+    if (!ident) return nullptr;
+    // 同名的局部变量优先
+    SymbolInfo* variable = currentScope->lookup(ident->ident);
+    if (variable && variable->kind != SymbolKind::Program && variable->kind != SymbolKind::Function
+        && findSymbolScope(ident->ident) != moduleScope) return nullptr;
+    return moduleScope->lookup(ident->ident + "." + member);
 }
 
 // 内置类型的方法与参数数量
@@ -653,17 +1066,18 @@ static const std::map<std::string, size_t>* builtinMethods(SymbolKind kind, std:
     }
 }
 
-void SemanticAnalyzer::analyzeMethodCall(const MethodCallExpr& call)
+void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
 {
-    const std::string& name = call.method->ident;
-    // 命名空间限定的函数调用（如 std.rand()）
-    if (auto* ident = dynamic_cast<IdentExpr*>(call.target.get())) {
-        const std::string qualifiedName = ident->ident + "." + name;
-        SymbolInfo* function = currentScope->lookup(qualifiedName);
-        if (function && function->kind == SymbolKind::Function) {
-            analyzeCall(call, qualifiedName, call.args.get());
-            return;
+    const std::string name = call.method->ident;
+    // 模块中的函数（如 std.rand()、utils.trim(s)）
+    if (SymbolInfo* function = moduleMember(call.target.get(), name)) {
+        if (function->kind == SymbolKind::Function) {
+            call.function = function;
+            analyzeFunctionCall(call, *function, static_cast<IdentExpr*>(call.target.get())->ident + "." + name, call.args.get());
+        } else {
+            reportError(call, "不是函数，无法调用：" + name);
         }
+        return;
     }
 
     analyzeExpr(*call.target);
@@ -680,13 +1094,27 @@ void SemanticAnalyzer::analyzeMethodCall(const MethodCallExpr& call)
         return;
     }
 
-    SymbolInfo* cls = targetType.className.empty() ? nullptr : rootScope->lookup(targetType.className);
+    auto known = classSymbols.find(targetType.className);
+    SymbolInfo* cls = known == classSymbols.end() ? nullptr : known->second;
+    if (cls && targetType.pointerLevel <= 1 && !cls->methodParamTypes.count(name)) {
+        // 调用存放在字段中的函数值: this.handler(x)
+        for (const auto& [fieldName, type] : cls->classFields) {
+            if (fieldName != name || !isFuncValueType(type)) continue;
+            auto field = std::make_unique<MemberAccessExpr>(std::move(call.target), std::move(call.method));
+            field->lineno = call.lineno;
+            field->column = call.column;
+            field->scope = currentScope;
+            call.fieldCallee = std::move(field);
+            analyzeValueCall(call, type, call.args.get());
+            return;
+        }
+    }
     auto method = cls ? cls->methodParamTypes.find(name) : decltype(cls->methodParamTypes.find(name)){};
     const bool isObject = targetType.kind == SymbolKind::Class && targetType.pointerLevel <= 1;
     const bool found = isObject && cls && cls->kind == SymbolKind::Class && method != cls->methodParamTypes.end();
     analyzeArgs(call, call.args.get(), found ? &method->second : nullptr);
-    if (!isObject || targetType.className.empty()) {
-        reportError(call, "方法调用目标不是类类型");
+    if (!isObject || targetType.className.empty() || isTupleType(targetType) || isFuncValueType(targetType)) {
+        if (targetType.kind != SymbolKind::Invalid || !hasError) reportError(call, "方法调用目标不是类类型");
     } else if (!cls || cls->kind != SymbolKind::Class) {
         reportError(call, "未知的类：" + targetType.className);
     } else if (!found) {
@@ -701,31 +1129,52 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
     expr.scope = currentScope;
     if (auto ident = dynamic_cast<IdentExpr*>(&expr)) {
         analyzeIdent(*ident);
+    } else if (auto condition = dynamic_cast<BoolExpr*>(&expr)) {
+        analyzeBoolExpr(*condition);
+    } else if (auto tuple = dynamic_cast<TupleExpr*>(&expr)) {
+        std::vector<TypeInfo> types;
+        for (const auto& element : tuple->elements) {
+            analyzeExpr(*element);
+            types.push_back(evaluateExprType(element.get()));
+            if (types.back().isVoid || isTupleType(types.back())) {
+                reportError(*element, "此处需要单个值，实际为 " + describeType(types.back()));
+            }
+        }
+        tuple->type = makeTupleType(std::move(types));
+    } else if (auto tryExpr = dynamic_cast<TryExpr*>(&expr)) {
+        analyzeTry(*tryExpr);
+    } else if (auto lambda = dynamic_cast<LambdaExpr*>(&expr)) {
+        analyzeLambda(*lambda);
+    } else if (auto valueCall = dynamic_cast<ValueCallExpr*>(&expr)) {
+        analyzeExpr(*valueCall->callee);
+        analyzeValueCall(*valueCall, evaluateExprType(valueCall->callee.get()), valueCall->args.get());
+    } else if (auto superCall = dynamic_cast<SuperCallExpr*>(&expr)) {
+        analyzeSuper(*superCall);
     } else if (auto binary = dynamic_cast<const BinaryExpr*>(&expr)) {
         analyzeExpr(*binary->lhs);
         analyzeExpr(*binary->rhs);
     } else if (auto unary = dynamic_cast<const UnaryExpr*>(&expr)) {
         analyzeExpr(*unary->rhs);
-    } else if (auto funcCallExpr = dynamic_cast<const FuncCallExpr*>(&expr)) {
-        analyzeCall(*funcCallExpr, funcCallExpr->name->ident, funcCallExpr->args.get());
+    } else if (auto funcCallExpr = dynamic_cast<FuncCallExpr*>(&expr)) {
+        analyzeCall(*funcCallExpr);
     } else if (auto subscript = dynamic_cast<const ArraySubscriptExpr*>(&expr)) {
-        if (!subscript->array) {
-            reportError(expr, "数组访问表达式非法，缺失数组对象");
-            return;
-        }
         analyzeExpr(*subscript->array);
         for (const auto& index : subscript->subscript) analyzeExpr(*index);
-        const SymbolInfo* array = subscript->array->symbol;
-        if (!array) return;
-        const bool isContainer = array->pointerLevel == 0
-            && (array->kind == SymbolKind::Vector || array->kind == SymbolKind::Map || array->kind == SymbolKind::Deque);
-        const bool isPointer = array->kind == SymbolKind::Pointer && array->pointerLevel > 0;
-        if (array->kind == SymbolKind::Array) {
-            if (array->dimensions.size() != subscript->subscript.size()) {
-                reportError(*subscript, "下标访问与数组维度不匹配：" + subscript->array->ident);
+        auto* ident = dynamic_cast<IdentExpr*>(subscript->array.get());
+        if (ident && !ident->symbol) return;
+        const TypeInfo type = evaluateExprType(subscript->array.get());
+        const std::string name = ident ? "：" + ident->ident : "";
+        const bool isContainer = type.pointerLevel == 0
+            && (type.kind == SymbolKind::Vector || type.kind == SymbolKind::Map || type.kind == SymbolKind::Deque);
+        const bool isPointer = type.kind == SymbolKind::Pointer && type.pointerLevel > 0;
+        if (type.kind == SymbolKind::Array) {
+            if (type.dims.size() != subscript->subscript.size()) {
+                reportError(*subscript, "下标访问与数组维度不匹配" + name);
             }
         } else if (!isContainer && !isPointer) {
-            reportError(*subscript, "尝试访问非数组/非容器变量的下标：" + array->name);
+            if (type.kind != SymbolKind::Invalid) {
+                reportError(*subscript, "只有数组、容器与 new T[n] 可以使用下标，实际为 " + describeType(type) + name);
+            }
         } else if (subscript->subscript.size() != 1) {
             reportError(*subscript, "容器或指针的下标访问只允许一个索引");
         }
@@ -736,45 +1185,12 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         }
     } else if (auto derefExpr = dynamic_cast<const DereferenceExpr*>(&expr)) {
         analyzeExpr(*derefExpr->pointerExpr);
-    } else if (auto member = dynamic_cast<const MemberAccessExpr*>(&expr)) {
-        analyzeExpr(*member->target);
-        TypeInfo targetType = evaluateExprType(member->target.get());
-        if (targetType.kind != SymbolKind::Class || targetType.className.empty() || targetType.pointerLevel > 1) {
-            reportError(*member, "成员访问目标不是类类型");
-            return;
-        }
-        SymbolInfo* cls = rootScope->lookup(targetType.className);
-        if (!cls || cls->kind != SymbolKind::Class) {
-            reportError(*member, "未知的类：" + targetType.className);
-            return;
-        }
-        const std::string& name = member->member->ident;
-        if (std::none_of(cls->classFields.begin(), cls->classFields.end(), [&](const auto& f) { return f.first == name; })) {
-            reportError(*member, "类中不存在成员：" + name);
-        }
-    } else if (auto methodCall = dynamic_cast<const MethodCallExpr*>(&expr)) {
+    } else if (auto member = dynamic_cast<MemberAccessExpr*>(&expr)) {
+        analyzeMemberAccess(*member);
+    } else if (auto methodCall = dynamic_cast<MethodCallExpr*>(&expr)) {
         analyzeMethodCall(*methodCall);
-    } else if (auto newExpr = dynamic_cast<const NewExpr*>(&expr)) {
-        const std::string& className = newExpr->className->ident;
-        size_t argCount = newExpr->args ? newExpr->args->args.size() : 0;
-        const std::vector<TypeInfo>* paramTypes = nullptr;
-        std::vector<TypeInfo> ctorTypes;
-        auto cls = classDecls.find(className);
-        if (cls != classDecls.end()) {
-            for (const auto& ctor : cls->second->ctors) {
-                if ((ctor->params ? ctor->params->params.size() : 0) != argCount) continue;
-                if (ctor->params) {
-                    for (const auto& param : ctor->params->params) ctorTypes.push_back(param->type);
-                }
-                paramTypes = &ctorTypes;
-            }
-        }
-        analyzeArgs(*newExpr, newExpr->args.get(), paramTypes);
-        if (cls == classDecls.end()) {
-            reportError(*newExpr, "未知的类：" + className);
-        } else if (argCount > 0 && !paramTypes) {
-            reportError(*newExpr, "未找到匹配参数数量的构造函数");
-        }
+    } else if (auto newExpr = dynamic_cast<NewExpr*>(&expr)) {
+        analyzeNew(*newExpr);
     } else if (auto newArrExpr = dynamic_cast<const NewArrayExpr*>(&expr)) {
         if (newArrExpr->sizeExpr) analyzeExpr(*newArrExpr->sizeExpr);
         else reportError(*newArrExpr, "new 数组缺少大小表达式");
@@ -798,6 +1214,104 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         analyzeExpr(*invokeExpr->target);
         analyzeExpr(*invokeExpr->methodName);
         analyzeArgs(*invokeExpr, invokeExpr->args.get(), nullptr);
+    }
+}
+
+void SemanticAnalyzer::analyzeMemberAccess(MemberAccessExpr& member)
+{
+    const std::string& name = member.member->ident;
+    // 模块中的枚举值或函数（如 color.RED、utils.trim）
+    if (SymbolInfo* symbol = moduleMember(member.target.get(), name)) {
+        if (symbol->kind == SymbolKind::Class) {
+            reportError(member, "类名不能作为值使用：" + symbol->className);
+            return;
+        }
+        member.symbol = symbol;
+        if (symbol->kind == SymbolKind::Function) useFunctionAsValue(member, *symbol);
+        return;
+    }
+    analyzeExpr(*member.target);
+    TypeInfo targetType = evaluateExprType(member.target.get());
+    if (targetType.kind == SymbolKind::Invalid && hasError) return;
+    if (targetType.kind != SymbolKind::Class || targetType.className.empty() || targetType.pointerLevel > 1
+        || !classSymbols.count(targetType.className)) {
+        reportError(member, "成员访问目标不是类类型");
+        return;
+    }
+    const auto& fields = classSymbols[targetType.className]->classFields;
+    if (std::none_of(fields.begin(), fields.end(), [&](const auto& f) { return f.first == name; })) {
+        reportError(member, "类中不存在成员：" + name);
+    }
+}
+
+void SemanticAnalyzer::analyzeNew(NewExpr& expr)
+{
+    const size_t argCount = expr.args ? expr.args->args.size() : 0;
+    SymbolInfo* cls = resolveClass(expr.className->ident);
+    if (!cls) {
+        analyzeArgs(expr, expr.args.get(), nullptr);
+        reportError(expr, "未知的类：" + expr.className->ident);
+        return;
+    }
+    expr.className->ident = cls->className;
+    const auto* paramTypes = findCtor(cls->className, argCount);
+    analyzeArgs(expr, expr.args.get(), paramTypes);
+    if (argCount > 0 && !paramTypes) reportError(expr, "未找到匹配参数数量的构造函数");
+}
+
+void SemanticAnalyzer::analyzeSuper(SuperCallExpr& call)
+{
+    call.returnType = voidType;
+    auto base = currentClass ? classBases.find(currentClass->name->ident) : classBases.end();
+    if (base == classBases.end()) {
+        analyzeArgs(call, call.args.get(), nullptr);
+        reportError(call, "super 只能在有父类的类中使用");
+        return;
+    }
+    analyzeExpr(*call.self);
+    call.baseClass = base->second;
+    const size_t argCount = call.args ? call.args->args.size() : 0;
+    const std::vector<TypeInfo>* params = nullptr;
+    if (call.method.empty()) {
+        if (&call != leadingSuper) reportError(call, "super(...) 只能作为构造函数的第一条语句");
+        params = findCtor(call.baseClass, argCount);
+        if (!params && argCount > 0) reportError(call, "父类 " + call.baseClass + " 没有匹配参数数量的构造函数");
+        else if (!params && !classCtorArities[call.baseClass].empty()) reportError(call, "父类 " + call.baseClass + " 没有无参构造函数");
+    } else {
+        SymbolInfo* cls = classSymbols[call.baseClass];
+        auto method = cls->methodParamTypes.find(call.method);
+        if (method == cls->methodParamTypes.end()) {
+            reportError(call, "父类 " + call.baseClass + " 中不存在方法：" + call.method);
+        } else {
+            params = &method->second;
+            call.returnType = cls->methodReturnTypes[call.method];
+            if (params->size() != argCount) reportError(call, "方法参数数量不匹配");
+        }
+    }
+    analyzeArgs(call, call.args.get(), params);
+}
+
+void SemanticAnalyzer::analyzeTry(TryExpr& expr)
+{
+    analyzeExpr(*expr.call);
+    expr.callType = evaluateExprType(expr.call.get());
+    if (!endsWithError(expr.callType)) {
+        if (!hasError) reportError(expr, "try 只能用于返回 error 的调用，实际为 " + describeType(expr.callType));
+        return;
+    }
+    std::vector<TypeInfo> rest;
+    if (isTupleType(expr.callType)) rest.assign(expr.callType.typeParams.begin(), expr.callType.typeParams.end() - 1);
+    const TypeInfo error = isTupleType(expr.callType) ? expr.callType.typeParams.back() : expr.callType;
+    expr.type = rest.empty() ? voidType : makeTupleType(std::move(rest));
+
+    if (returnKind != ReturnKind::Value || !endsWithError(returnType)) {
+        reportError(expr, returnKind == ReturnKind::Defer ? "defer 中不能使用 try"
+                                                          : "try 只能在返回 error 的函数内使用，此处请检查 err != nil");
+        return;
+    }
+    const TypeInfo& target = isTupleType(returnType) ? returnType.typeParams.back() : returnType;
+    if (!isSubclassOf(error.className, target.className)) {
+        reportError(expr, "try 得到的 " + describeType(error) + " 不能作为 " + describeType(target) + " 返回");
     }
 }
 

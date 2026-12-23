@@ -1,0 +1,8 @@
+// 应当报错
+func a(x: int) -> int {
+    return x;
+}
+
+main {
+    let f: func(string) -> int = a;
+}

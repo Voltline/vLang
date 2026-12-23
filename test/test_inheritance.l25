@@ -1,0 +1,153 @@
+// 继承、override、super、虚派发与动态反射
+class Animal {
+    let name: string;
+    let tags: vector<string>;
+    Animal(n: string) {
+        this.name = n;
+        this.tags.push("animal");
+    }
+
+    ~Animal() {
+        output("~Animal ", this.name);
+    }
+
+    func hello() -> string {
+        return "I am " + this.name;
+    }
+
+    func greet() -> string {
+        return "<" + this.hello() + ">";
+    }
+
+    func legs() -> int {
+        return 4;
+    }
+}
+
+class Dog extends Animal {
+    let age: int;
+    Dog(n: string) {
+        super(n);
+        this.age = 3;
+        this.tags.push("dog");
+    }
+
+    ~Dog() {
+        output("~Dog ", this.name);
+    }
+
+    override func hello() -> string {
+        return "woof " + super.hello();
+    }
+
+    func fetch() -> int {
+        return this.age;
+    }
+}
+
+class Puppy extends Dog {
+    override func hello() -> string {
+        return "yip " + super.hello();
+    }
+}
+
+class Bird extends Animal {
+    Bird() {
+        super("bird");
+    }
+
+    override func legs() -> int {
+        return 2;
+    }
+}
+
+class NoCtor {
+    let x: int;
+    NoCtor() {
+        this.x = 42;
+    }
+
+    func get() -> int {
+        return this.x;
+    }
+}
+
+class Kid extends NoCtor {
+    let y: int;
+}
+
+class Kid2 extends NoCtor {
+    let y: int;
+    Kid2(v: int) {
+        this.y = v;
+    }
+
+    func s() -> int {
+        return this.x + this.y;
+    }
+}
+
+class IoError extends error {
+    let code: int;
+    IoError(m: string, c: int) {
+        super(m);
+        this.code = c;
+    }
+
+    override func message() -> string {
+        return super.message() + " (io)";
+    }
+}
+
+func open(n: int) -> (int, error) {
+    if (n < 0) {
+        return 0, new IoError("bad fd", 9);
+    }
+
+    return n, nil;
+}
+
+func use(a: *Animal) -> string {
+    return a.greet();
+}
+
+main {
+    let a: *Animal = new Dog("rex");
+    output(a.hello());
+    output(a.greet());
+    output(use(new Puppy("tiny")));
+    output(typename(a), fieldcount(a), methodcount(a), a.tags.len());
+    output(fieldname(a, 2), methodname(a, 0), methodname(a, 3));
+    let zoo: vector<*Animal>;
+    zoo.push(new Bird());
+    zoo.push(a);
+    zoo.push(new Animal("plain"));
+    let total = 0;
+    for (let i = 0; i < zoo.len(); i += 1) {
+        total += zoo[i].legs();
+        output(typename(zoo[i]));
+    }
+
+    output(total);
+    output(new Kid().get(), new Kid2(8).s());
+    let x, err = open(-1);
+    output(err.message(), typename(err));
+    let y, err = open(4);
+    output(y, err == nil);
+    let d: Dog;
+    output(d.legs(), typename(d));
+    d.name = "val";
+    output(d.hello());
+    let p: *Animal = &d;
+    output(p.hello(), typename(p));
+    output(invoke(a, "legs"));
+    let f = a.legs() > 3;
+    output(f);
+    delete a;
+    while (zoo.len() > 0) {
+        zoo.pop();
+    }
+
+    gc_collect();
+    output("end");
+}

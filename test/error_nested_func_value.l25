@@ -1,0 +1,12 @@
+// 应当报错
+func o() {
+    let x = 1;
+    func i() {
+        x += 1;
+    }
+
+    let f = i;
+    f();
+}
+
+main { }

@@ -1,0 +1,11 @@
+// 同目录导入 d，从主程序目录导入 modules.a
+import modules.a;
+import d;
+
+func twice(n: int) -> int {
+    return d.id(n) * 2;
+}
+
+func mk() -> *a.Base {
+    return new a.Base(50);
+}

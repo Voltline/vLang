@@ -5,6 +5,7 @@
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/DataLayout.h>
 #include <algorithm>
+#include <functional>
 
 // ===== 声明语句节点 =====
 DeclareStmt::DeclareStmt(std::unique_ptr<IdentExpr> name, std::unique_ptr<Expr> expr)
@@ -298,32 +299,144 @@ llvm::Value* ReturnStmt::codeGen(CodeGenContext& ctx) const
     return nullptr;
 }
 
-// ===== Channel Recv 双返回值语句 =====
-ChannelRecvStmt::ChannelRecvStmt(const std::string& valName, const std::string& okName,
-                                 std::unique_ptr<Expr> channel)
-    : valName(valName), okName(okName), channel(std::move(channel)) {}
+// ===== 多变量声明 =====
+MultiDeclareStmt::MultiDeclareStmt(std::vector<std::string> names, std::unique_ptr<Expr> expr)
+    : names(std::move(names)), expr(std::move(expr)) {}
 
-void ChannelRecvStmt::print(int indent) const
+void MultiDeclareStmt::print(int indent) const
 {
-    std::cout << std::string(indent, ' ') << "ChannelRecv: " << valName << ", " << okName << std::endl;
-    channel->print(indent + 2);
+    std::cout << std::string(indent, ' ') << "MultiDeclare:";
+    for (const auto& name : names) std::cout << ' ' << name;
+    std::cout << std::endl;
+    expr->print(indent + 2);
 }
 
-llvm::Value* ChannelRecvStmt::codeGen(CodeGenContext& ctx) const
+// 把多值拆成各个元素，每个元素作为独立的临时值，未被接管的在语句结束时释放
+static std::vector<llvm::Value*> splitTuple(llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx)
 {
-    ensureContainerRuntimeDeclared(ctx);
-    llvm::Value* channelPtr = channel->codeGen(ctx);
-    if (!channelPtr) return nullptr;
+    val = takeOwned(val, type, ctx);
+    std::vector<llvm::Value*> values;
+    for (size_t i = 0; i < type.typeParams.size(); ++i) {
+        values.push_back(trackOwned(ctx.builder.CreateExtractValue(val, static_cast<unsigned>(i)), type.typeParams[i], ctx));
+    }
+    return values;
+}
 
-    TypeInfo elem = containerElemType(channelTypeInfo);
-    llvm::AllocaInst* val = createEntryAlloca(ctx, typeInfoToLLVMValueType(elem, ctx.context), valName);
-    llvm::AllocaInst* ok = createEntryAlloca(ctx, ctx.builder.getInt32Ty(), okName);
-    ctx.builder.CreateStore(ctx.builder.CreateCall(ctx.module.getFunction("l25_channel_recv_ok"), { channelPtr, val }), ok);
-    if (elem.pointerLevel > 0) markGCTemps(ctx);
-    bindVariable(val, elem, ctx);
-    scope->lookupLocal(valName)->addr = val;
-    scope->lookupLocal(okName)->addr = ok;
+llvm::Value* MultiDeclareStmt::codeGen(CodeGenContext& ctx) const
+{
+    std::vector<llvm::Value*> values;
+    std::vector<TypeInfo> types;
+    if (channelTypeInfo.kind == SymbolKind::Channel) {
+        // let val, ok = ch.recv();
+        ensureContainerRuntimeDeclared(ctx);
+        llvm::Value* channel = static_cast<const MethodCallExpr*>(expr.get())->target->codeGen(ctx);
+        if (!channel) return nullptr;
+        types = { containerElemType(channelTypeInfo), TypeInfo{ SymbolKind::Int, {} } };
+        llvm::AllocaInst* slot = createEntryAlloca(ctx, typeInfoToLLVMValueType(types[0], ctx.context), "recv.elem");
+        llvm::Value* ok = ctx.builder.CreateCall(ctx.module.getFunction("l25_channel_recv_ok"), { channel, slot });
+        if (types[0].pointerLevel > 0) markGCTemps(ctx);
+        values = { trackOwned(loadValue(slot, types[0], ctx), types[0], ctx), ok };
+    } else {
+        llvm::Value* val = expr->codeGen(ctx);
+        const TypeInfo type = evaluateExprType(expr.get());
+        if (!val || !isTupleType(type)) return nullptr; // let _ = f(); 只丢弃结果
+        if (names.size() == 1) return nullptr;
+        values = splitTuple(val, type, ctx);
+        types = type.typeParams;
+    }
+
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (names[i] == "_") continue;
+        SymbolInfo* symbol = scope->lookupLocal(names[i]);
+        if (!symbol) return nullptr;
+        llvm::Value* val = takeOwned(values[i], types[i], ctx);
+        if (isNew[i]) {
+            symbol->addr = createEntryAlloca(ctx, val->getType(), names[i]);
+            ctx.builder.CreateStore(val, symbol->addr);
+            bindVariable(symbol->addr, types[i], ctx);
+        } else {
+            emitReplace(symbol->addr, val, types[i], symbol->owner, ctx);
+        }
+    }
     return nullptr;
+}
+
+// ===== 多变量赋值 =====
+MultiAssignStmt::MultiAssignStmt(std::vector<std::unique_ptr<Expr>> targets, std::unique_ptr<Expr> expr)
+    : targets(std::move(targets)), expr(std::move(expr)) {}
+
+void MultiAssignStmt::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "MultiAssign" << std::endl;
+    for (const auto& target : targets) {
+        if (target) target->print(indent + 2);
+    }
+    expr->print(indent + 2);
+}
+
+// 把 val 写入左值 target，val 的来源类型为 source
+static bool assignTo(const ASTNode& node, const Expr* target, llvm::Value* val, const TypeInfo& source, CodeGenContext& ctx)
+{
+    const TypeInfo type = evaluateExprType(target);
+    auto own = [&]() -> llvm::Value* {
+        return takeOwned(convertValue(node, source, val, type, ctx), type, ctx);
+    };
+    if (auto* subscript = dynamic_cast<const ArraySubscriptExpr*>(target)) {
+        const TypeInfo baseType = evaluateExprType(subscript->array.get());
+        if (isContainerType(baseType)) {
+            llvm::Value* index = emitIndex(subscript->subscript[0].get(), baseType, ctx);
+            llvm::Value* container = subscript->array->codeGen(ctx);
+            llvm::Value* owned = index && container ? own() : nullptr;
+            if (owned) emitElementStore(container, baseType, index, owned, ctx);
+            return owned != nullptr;
+        }
+    }
+    llvm::Value* owner = nullptr;
+    llvm::Value* addr = emitAddress(target, ctx, &owner);
+    llvm::Value* owned = addr ? own() : nullptr;
+    if (owned) emitReplace(addr, owned, type, owner, ctx);
+    return owned != nullptr;
+}
+
+llvm::Value* MultiAssignStmt::codeGen(CodeGenContext& ctx) const
+{
+    llvm::Value* val = expr->codeGen(ctx);
+    const TypeInfo type = evaluateExprType(expr.get());
+    if (!val || !isTupleType(type)) return nullptr;
+    std::vector<llvm::Value*> values = splitTuple(val, type, ctx);
+    for (size_t i = 0; i < targets.size(); ++i) {
+        // 写入前面的目标可能覆盖后面的值唯一的引用，因此先登记为临时根
+        if (isGCPointerType(type.typeParams[i]) && !llvm::isa<llvm::Constant>(values[i])) {
+            markGCTemps(ctx);
+            ctx.builder.CreateCall(runtimeFn(ctx, "l25_gc_temp_push", ctx.builder.getVoidTy(), { ctx.builder.getPtrTy() }), { values[i] });
+        }
+    }
+    for (size_t i = 0; i < targets.size(); ++i) {
+        if (targets[i] && !assignTo(*this, targets[i].get(), values[i], type.typeParams[i], ctx)) return nullptr;
+    }
+    return nullptr;
+}
+
+// ===== defer =====
+DeferStmt::DeferStmt(std::unique_ptr<StmtList> body) : body(std::move(body)) {}
+
+void DeferStmt::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "Defer" << std::endl;
+    body->print(indent + 2);
+}
+
+llvm::Value* DeferStmt::codeGen(CodeGenContext& ctx) const
+{
+    ctx.cleanupStack.back().push_back({ nullptr, CleanupKind::Defer, "", this });
+    return nullptr;
+}
+
+void DeferStmt::run(CodeGenContext& ctx) const
+{
+    ctx.pushCleanupScope();
+    body->codeGen(ctx);
+    emitScopeCleanup(ctx);
 }
 
 // ===== ForRangeChannel 语句 =====
@@ -389,9 +502,6 @@ llvm::Value* ForRangeChannelStmt::codeGen(CodeGenContext& ctx) const
 // ===== 输入语句节点 =====
 InputStmt::InputStmt(std::vector<std::unique_ptr<Expr>> idents)
     : idents(std::move(idents)) {}
-
-InputStmt::InputStmt(std::unique_ptr<InputArgList> args)
-    : idents(std::move(args->idents)) {}
 
 void InputStmt::print(int indent) const 
 {

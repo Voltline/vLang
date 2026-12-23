@@ -1,0 +1,32 @@
+// program 形式的主程序导入模块
+program demo {
+    import modules.utils;
+    class K {
+        let f: func(int) -> int;
+        let xs: [3];
+        K(n: int) {
+            this.f = func(x: int) -> int {
+                return x * n + this.xs[0];
+            };
+            this.xs[0] = 1;
+        }
+    }
+
+    func t(n: int) -> int {
+        return u(n) + 1;
+    }
+
+    func u(n: int) -> int {
+        return n;
+    }
+
+    main {
+        let k = new K(3);
+        output(k.f(2), t(1), utils.trim("q"));
+        let ks: vector<*K>;
+        ks.push(k);
+        ks[0].xs[2] = 5;
+        ks[0].xs[2] <<= 2;
+        output(ks[0].xs[2], (k.f)(1));
+    }
+}

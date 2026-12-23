@@ -3,6 +3,7 @@
 #include "errorReporter.h"
 #include <llvm/IR/Type.h>
 #include <llvm/IR/DerivedTypes.h>
+#include <functional>
 
 // 当前正在代码生成的类名（仅本文件使用）
 static std::string currentClassNameCodegen;
@@ -37,7 +38,8 @@ static void declareMember(const ASTNode& node, const std::string& llvmName, cons
 
 static llvm::Function* defineMember(const ASTNode& node, const std::string& llvmName, const ParamList* params,
                                     const TypeInfo& returnType, Scope* bodyScope, const StmtList* body,
-                                    const Expr* returnValue, CodeGenContext& ctx)
+                                    const Expr* returnValue, CodeGenContext& ctx,
+                                    const std::function<void(llvm::Value*)>& prologue = {})
 {
     llvm::Function* function = ctx.module.getFunction(llvmName);
     if (!function) {
@@ -53,6 +55,7 @@ static llvm::Function* defineMember(const ASTNode& node, const std::string& llvm
                 bindParameter(*function->getArg(idx++), bodyScope->lookupLocal(param->ident), param->type, ctx);
             }
         }
+        if (prologue) prologue(function->getArg(0));
         if (body) body->codeGen(ctx);
         emitReturn(node, returnValue, ctx);
     });
@@ -100,7 +103,11 @@ void CtorDecl::print(int indent) const
 llvm::Value* CtorDecl::codeGen(CodeGenContext& ctx) const
 {
     return defineMember(*this, buildCtorName(currentClassNameCodegen, params ? params->params.size() : 0),
-                        params.get(), voidTypeInfo(), bodyScope, body.get(), nullptr, ctx);
+                        params.get(), voidTypeInfo(), bodyScope, body.get(), nullptr, ctx, [&](llvm::Value* self) {
+        if (!implicitSuper) return;
+        const std::string owner = ctorOwner(classBases[currentClassNameCodegen], 0);
+        if (!owner.empty()) ctx.builder.CreateCall(ctx.module.getFunction(buildCtorName(owner, 0)), { self });
+    });
 }
 
 // ===== 析构函数 =====
@@ -210,13 +217,13 @@ void ClassDecl::declareMembers(CodeGenContext& ctx) const
     std::vector<llvm::Type*> fieldTypes;
     std::vector<std::string> fieldNames;
     for (const auto& [fieldName, fieldType] : classFieldLayouts[className]) {
-        llvm::Type* type = typeInfoToLLVMType(fieldType, ctx.context, true);
+        llvm::Type* type = typeInfoToLLVMValueType(fieldType, ctx.context);
         if (!type) {
             reportError("无法为字段生成类型：" + fieldName);
             return;
         }
         fieldTypes.push_back(type);
-        fieldNames.push_back(fieldName);
+        if (fieldName != vtableFieldName) fieldNames.push_back(fieldName);
     }
     classStructTypes[className]->setBody(fieldTypes, false);
 

@@ -1,0 +1,6 @@
+// 应当报错
+class error {
+    let x: int;
+}
+
+main { }
