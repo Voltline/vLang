@@ -1,0 +1,106 @@
+// 并发：无缓冲多生产者、超过 CPU 核数的阻塞任务、select、关闭语义、spawn 捕获
+import std;
+
+class Counter {
+    let base: int;
+    let out: channel<int, 64>;
+    Counter(b: int) { this.base = b; }
+    func start(n: int) {
+        for (let i = 0; i < n; i += 1) { spawn { this.out.send(this.base + i); } }
+    }
+}
+
+class Msg {
+    let id: int;
+    let text: string;
+    Msg(i: int) { this.id = i; this.text = "m" + itos(i); }
+}
+
+func total(ch: channel<int>, n: int) -> int {
+    let s = 0;
+    for (let i = 0; i < n; i += 1) { s += ch.recv(); }
+    return s;
+}
+
+func sumArray(a: [3]) -> int {
+    let done: channel<int>;
+    spawn { done.send(a[0] + a[1] + a[2]); }
+    return done.recv();
+}
+
+func main() -> int {
+    let ch: channel<int>;
+    for (let p = 0; p < 8; p += 1) {
+        spawn { for (let i = 0; i < 500; i += 1) { ch.send(1); } }
+    }
+    output(total(ch, 4000));
+
+    // 200 个任务同时阻塞，直到主线程逐个放行
+    let gate: channel<int>;
+    let back: channel<int, 200>;
+    for (let i = 0; i < 200; i += 1) { spawn { back.send(gate.recv()); } }
+    for (let i = 0; i < 200; i += 1) { gate.send(i); }
+    output(total(back, 200));
+
+    // 对象与字符串经 channel 传递，期间持续触发 GC
+    let msgs: channel<*Msg, 4>;
+    let texts: channel<string>;
+    spawn { for (let i = 0; i < 2000; i += 1) { msgs.send(new Msg(i)); } msgs.close(); }
+    spawn {
+        for m in msgs {
+            if (m.id % 2 == 0) { continue; }
+            if (m.text != "m" + itos(m.id)) { texts.send("bad"); }
+            if (m.id % 500 == 499) { texts.send(m.text); }
+        }
+        texts.close();
+    }
+    let joined = "";
+    for t in texts { joined += t + ";"; }
+    output(joined);
+    let z, ok = texts.recv();
+    output(strlen(z), ok);
+
+    let c: *Counter = new Counter(100);
+    c.start(10);
+    output(total(c.out, 10));
+    let arr: [3];
+    for (let i = 0; i < 3; i += 1) { arr[i] = i + 1; }
+    output(sumArray(arr));
+
+    // select：无缓冲发送与接收两端都用 select
+    let a: channel<int>;
+    let b: channel<string>;
+    let quit: channel<int>;
+    spawn {
+        let sent = 0;
+        while (sent < 100) {
+            select {
+                case a.send(sent): { sent += 1; }
+                case b.send("s" + itos(sent)): { sent += 1; }
+            }
+        }
+        quit.close();
+    }
+    let got = 0;
+    let running = 1;
+    while (running == 1) {
+        select {
+            case v = a.recv(): { got += 1; }
+            case s = b.recv(): { if (s == "") { got += 1000; } got += 1; }
+            case q = quit.recv(): { running = 0; }
+        }
+    }
+    output(got);
+
+    let word = "outer";
+    let result: channel<string>;
+    func tag(s: string) -> string { return word + ":" + s; }
+    spawn {
+        word = word + "2";
+        result.send(tag("x"));
+        if (strlen(word) > 0) { return; }
+        result.send("unreachable");
+    }
+    output(result.recv(), word);
+    return 0;
+}

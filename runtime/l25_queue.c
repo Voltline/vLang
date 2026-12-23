@@ -1,4 +1,5 @@
 #include "l25_runtime.h"
+#include "l25_container.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,13 +11,20 @@
 #define QUEUE_INIT_CAP 8
 
 typedef struct {
+    L25Container base;  /* 必须是首字段 */
     void*   data;
     int64_t head;       /* 队首索引 */
     int64_t tail;       /* 队尾下一个可写位置 */
     int64_t size;
     int64_t capacity;
     int64_t elem_size;
+    int32_t kind;
 } L25Queue;
+
+static void queue_trace(void* p, void (*mark)(void*)) {
+    L25Queue* q = (L25Queue*)p;
+    for (int64_t i = 0; i < q->size; i++) mark(((void**)q->data)[(q->head + i) % q->capacity]);
+}
 
 /* ---------- 内部辅助 ---------- */
 
@@ -40,8 +48,22 @@ static void queue_grow(L25Queue* q) {
 
 /* ---------- create / destroy ---------- */
 
+static void queue_free(void* que) {
+    L25Queue* q = (L25Queue*)que;
+    container_untrace(&q->base);
+    if (q->kind == L25_ELEM_STRING || q->kind == L25_ELEM_CONTAINER) {
+        for (int64_t i = 0; i < q->size; i++) {
+            elem_drop(q->kind, (char*)q->data + ((q->head + i) % q->capacity) * q->elem_size);
+        }
+    }
+    free(q->data);
+    free(q);
+}
+
 void* l25_queue_create(int64_t elem_size) {
     L25Queue* q = (L25Queue*)malloc(sizeof(L25Queue));
+    container_init(&q->base, queue_free);
+    q->kind      = L25_ELEM_PLAIN;
     q->elem_size = elem_size;
     q->size      = 0;
     q->head      = 0;
@@ -52,36 +74,49 @@ void* l25_queue_create(int64_t elem_size) {
 }
 
 void l25_queue_destroy(void* que) {
-    if (!que) return;
+    l25_container_release(que);
+}
+
+void l25_queue_set_kind(void* que, int32_t kind) {
     L25Queue* q = (L25Queue*)que;
-    free(q->data);
-    free(q);
+    q->kind = kind;
+    if (kind == L25_ELEM_GCPTR) container_set_trace(&q->base, queue_trace);
 }
 
 /* ---------- push (入队尾) ---------- */
 
 void l25_queue_push(void* que, const void* elem) {
     L25Queue* q = (L25Queue*)que;
+    elem_lock(q->kind);
     if (q->size >= q->capacity) queue_grow(q);
     memcpy((char*)q->data + q->tail * q->elem_size, elem, (size_t)q->elem_size);
     q->tail = (q->tail + 1) % q->capacity;
     q->size++;
+    elem_barrier(q->kind, elem);
+    elem_unlock(q->kind);
 }
 
 /* ---------- pop (出队首) ---------- */
 
 void l25_queue_pop(void* que, void* out_elem) {
     L25Queue* q = (L25Queue*)que;
-    if (q->size <= 0) return;
+    if (q->size <= 0) { /* 空容器：返回零值 */
+        memset(out_elem, 0, (size_t)q->elem_size);
+        return;
+    }
+    elem_lock(q->kind);
     memcpy(out_elem, (char*)q->data + q->head * q->elem_size, (size_t)q->elem_size);
     q->head = (q->head + 1) % q->capacity;
     q->size--;
+    elem_protect(q->kind, out_elem);
+    elem_unlock(q->kind);
 }
 
 /* ---------- front (查看队首，不弹出) ---------- */
 
 void* l25_queue_front(void* que) {
     L25Queue* q = (L25Queue*)que;
+    check_index(0, q->size, "queue");
     return (char*)q->data + q->head * q->elem_size;
 }
 
@@ -89,6 +124,7 @@ void* l25_queue_front(void* que) {
 
 void* l25_queue_back(void* que) {
     L25Queue* q = (L25Queue*)que;
+    check_index(0, q->size, "queue");
     int64_t last = (q->tail - 1 + q->capacity) % q->capacity;
     return (char*)q->data + last * q->elem_size;
 }

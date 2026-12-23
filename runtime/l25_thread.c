@@ -1,7 +1,10 @@
 /*
  * L25 Runtime — Thread Pool (goroutine-like spawn support)
  *
- * 固定大小的工作线程池，通过任务队列调度 spawn 块。
+ * 工作线程池，通过任务队列调度 spawn 块。
+ * 线程按需创建：未阻塞的线程数以 CPU 核心数为上限；当任务阻塞在 channel、
+ * sleep 或网络调用上时会补充线程，否则阻塞的任务占满线程池后，
+ * 能够唤醒它们的任务将永远得不到执行。
  * 主线程在程序退出前等待所有未完成的任务。
  */
 #include "l25_runtime.h"
@@ -22,6 +25,11 @@ typedef struct Task {
 typedef struct {
     pthread_t*      threads;
     int             num_threads;
+    int             cap_threads;
+    int             max_running;   /* 未阻塞线程数上限（CPU 核心数，至少 2） */
+    int             idle;          /* 正在等待任务的线程数 */
+    int             blocked;       /* 正在执行阻塞操作的线程数 */
+    int             queued;        /* 队列中的任务数 */
     Task*           task_head;
     Task*           task_tail;
     pthread_mutex_t mutex;
@@ -32,44 +40,85 @@ typedef struct {
 } ThreadPool;
 
 static ThreadPool* pool = NULL;
+static __thread int is_worker = 0;
+
+static void* worker_main(void* arg);
+
+/* 有任务无人领取且仍有运行名额时，增加一个工作线程（须持有 pool->mutex） */
+static void maybe_grow(void) {
+    if (pool->queued <= pool->idle) return;
+    if (pool->num_threads - pool->blocked >= pool->max_running) return;
+
+    if (pool->num_threads == pool->cap_threads) {
+        int cap = pool->cap_threads ? pool->cap_threads * 2 : 16;
+        pthread_t* threads = (pthread_t*)realloc(pool->threads, (size_t)cap * sizeof(pthread_t));
+        if (!threads) return;
+        pool->threads     = threads;
+        pool->cap_threads = cap;
+    }
+    if (pthread_create(&pool->threads[pool->num_threads], NULL, worker_main, NULL) == 0) {
+        pool->num_threads++;
+    } else if (pool->num_threads == 0) {
+        fprintf(stderr, "l25 runtime panic: cannot create worker thread\n");
+        abort();
+    }
+    /* 其余情况：达到系统线程上限，任务留在队列中等待现有线程 */
+}
+
+/* ===== 阻塞提示（由 channel / sleep / net 调用） ===== */
+static void on_block_begin(void) {
+    if (!is_worker) return;
+    pthread_mutex_lock(&pool->mutex);
+    pool->blocked++;
+    maybe_grow();
+    pthread_mutex_unlock(&pool->mutex);
+}
+
+static void on_block_end(void) {
+    if (!is_worker) return;
+    pthread_mutex_lock(&pool->mutex);
+    pool->blocked--;
+    pthread_mutex_unlock(&pool->mutex);
+}
 
 /* ===== 工作线程主循环 ===== */
 static void* worker_main(void* arg) {
     (void)arg;
+    is_worker = 1;
     /* 注册当前工作线程到 GC（根栈生命周期 = 线程生命周期） */
     l25_gc_thread_init();
+
+    pthread_mutex_lock(&pool->mutex);
     for (;;) {
-        pthread_mutex_lock(&pool->mutex);
-
-        /* 等待任务或关闭信号 */
         while (!pool->task_head && !pool->shutdown) {
+            pool->idle++;
             pthread_cond_wait(&pool->has_task, &pool->mutex);
+            pool->idle--;
         }
-
-        if (pool->shutdown && !pool->task_head) {
-            pthread_mutex_unlock(&pool->mutex);
-            break;
-        }
+        if (!pool->task_head) break; /* shutdown 且队列已空 */
 
         /* 取出队列头部任务 */
         Task* task = pool->task_head;
         pool->task_head = task->next;
         if (!pool->task_head) pool->task_tail = NULL;
-
+        pool->queued--;
+        maybe_grow();
         pthread_mutex_unlock(&pool->mutex);
 
         /* 执行任务 */
         task->fn(task->arg);
         free(task);
+        l25_gc_temps_restore(0);
 
         /* 完成计数 */
         pthread_mutex_lock(&pool->mutex);
         pool->active_tasks--;
         if (pool->active_tasks == 0) {
-            pthread_cond_signal(&pool->all_done);
+            pthread_cond_broadcast(&pool->all_done);
         }
-        pthread_mutex_unlock(&pool->mutex);
     }
+    pthread_mutex_unlock(&pool->mutex);
+
     /* 注销当前工作线程的 GC 根栈 */
     l25_gc_thread_fini();
     return NULL;
@@ -82,23 +131,15 @@ void l25_thread_pool_init(void) {
 
     pool = (ThreadPool*)calloc(1, sizeof(ThreadPool));
 
-    /* 线程数 = CPU 核心数（至少 2，最多 NCPU） */
     int ncpu = (int)sysconf(_SC_NPROCESSORS_ONLN);
-    if (ncpu < 2) ncpu = 2;
-    pool->num_threads = ncpu;
+    pool->max_running = ncpu < 2 ? 2 : ncpu;
 
-    pool->threads = (pthread_t*)calloc(pool->num_threads, sizeof(pthread_t));
     pthread_mutex_init(&pool->mutex, NULL);
     pthread_cond_init(&pool->has_task, NULL);
     pthread_cond_init(&pool->all_done, NULL);
-    pool->shutdown     = 0;
-    pool->active_tasks = 0;
-    pool->task_head    = NULL;
-    pool->task_tail    = NULL;
 
-    for (int i = 0; i < pool->num_threads; i++) {
-        pthread_create(&pool->threads[i], NULL, worker_main, NULL);
-    }
+    l25_block_begin_hook = on_block_begin;
+    l25_block_end_hook   = on_block_end;
 }
 
 void l25_thread_spawn(void (*fn)(void*), void* arg) {
@@ -111,12 +152,14 @@ void l25_thread_spawn(void (*fn)(void*), void* arg) {
 
     pthread_mutex_lock(&pool->mutex);
     pool->active_tasks++;
+    pool->queued++;
     if (pool->task_tail) {
         pool->task_tail->next = task;
     } else {
         pool->task_head = task;
     }
     pool->task_tail = task;
+    maybe_grow();
     pthread_cond_signal(&pool->has_task);
     pthread_mutex_unlock(&pool->mutex);
 }
@@ -138,6 +181,8 @@ void l25_thread_pool_shutdown(void) {
         pthread_join(pool->threads[i], NULL);
     }
 
+    l25_block_begin_hook = NULL;
+    l25_block_end_hook   = NULL;
     pthread_mutex_destroy(&pool->mutex);
     pthread_cond_destroy(&pool->has_task);
     pthread_cond_destroy(&pool->all_done);

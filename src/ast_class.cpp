@@ -7,6 +7,65 @@
 // 当前正在代码生成的类名（仅本文件使用）
 static std::string currentClassNameCodegen;
 
+static std::vector<TypeInfo> paramTypesOf(const ParamList* params)
+{
+    std::vector<TypeInfo> types;
+    if (params) {
+        for (const auto& param : params->params) types.push_back(param->type);
+    }
+    return types;
+}
+
+// 声明构造 / 析构 / 普通方法，首参为 this
+static void declareMember(const ASTNode& node, const std::string& llvmName, const ParamList* params,
+                          llvm::Type* returnType, CodeGenContext& ctx)
+{
+    std::vector<llvm::Type*> argTypes{ llvm::PointerType::get(ctx.context, 0) };
+    std::vector<TypeInfo> types = paramTypesOf(params);
+    for (const auto& type : types) {
+        llvm::Type* argType = typeInfoToLLVMType(type, ctx.context, true);
+        if (!argType) {
+            node.reportError("参数类型未知");
+            return;
+        }
+        argTypes.push_back(argType);
+    }
+    llvm::Function::Create(llvm::FunctionType::get(returnType, argTypes, false),
+                           llvm::Function::ExternalLinkage, llvmName, ctx.module);
+    memberParamTypes[llvmName] = types;
+}
+
+static llvm::Function* defineMember(const ASTNode& node, const std::string& llvmName, const ParamList* params,
+                                    const TypeInfo& returnType, Scope* bodyScope, const StmtList* body,
+                                    const Expr* returnValue, CodeGenContext& ctx)
+{
+    llvm::Function* function = ctx.module.getFunction(llvmName);
+    if (!function) {
+        node.reportError("成员函数未声明：" + llvmName);
+        return nullptr;
+    }
+    emitFunctionBody(ctx, function, returnType, [&] {
+        TypeInfo thisType{ SymbolKind::Class, {}, 1, false, currentClassNameCodegen };
+        bindParameter(*function->getArg(0), bodyScope->lookupLocal("this"), thisType, ctx);
+        if (params) {
+            unsigned idx = 1;
+            for (const auto& param : params->params) {
+                bindParameter(*function->getArg(idx++), bodyScope->lookupLocal(param->ident), param->type, ctx);
+            }
+        }
+        if (body) body->codeGen(ctx);
+        emitReturn(node, returnValue, ctx);
+    });
+    return function;
+}
+
+static TypeInfo voidTypeInfo()
+{
+    TypeInfo type;
+    type.isVoid = true;
+    return type;
+}
+
 // ===== 类字段 =====
 FieldDecl::FieldDecl(std::unique_ptr<IdentExpr> name, TypeInfo type)
     : name(std::move(name))
@@ -40,68 +99,8 @@ void CtorDecl::print(int indent) const
 
 llvm::Value* CtorDecl::codeGen(CodeGenContext& ctx) const
 {
-    if (currentClassNameCodegen.empty()) {
-        reportError("构造函数未关联类");
-        return nullptr;
-    }
-
-    llvm::StructType* classTy = classStructTypes[currentClassNameCodegen];
-    if (!classTy) {
-        reportError("找不到类类型：" + currentClassNameCodegen);
-        return nullptr;
-    }
-
-    std::vector<llvm::Type*> argTypes;
-    argTypes.push_back(llvm::PointerType::get(classTy, 0));
-    if (params) {
-        for (const auto& param : params->params) {
-            llvm::Type* argType = typeInfoToLLVMType(param->type, ctx.context, true);
-            argTypes.push_back(argType);
-        }
-    }
-
-    llvm::FunctionType* funcType = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx.context), argTypes, false);
-    size_t paramCount = params ? params->params.size() : 0;
-    std::string funcName = buildCtorName(currentClassNameCodegen, paramCount);
-    llvm::Function* function = llvm::Function::Create(funcType, llvm::Function::ExternalLinkage, funcName, ctx.module);
-
-    llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx.context, "entry", function);
-    ctx.builder.SetInsertPoint(entry);
-
-    int idx = 0;
-    for (auto& arg : function->args()) {
-        if (idx == 0) {
-            arg.setName("this");
-            SymbolInfo* thisInfo = bodyScope ? bodyScope->lookupLocal("this") : nullptr;
-            if (thisInfo) {
-                llvm::AllocaInst* alloca = ctx.builder.CreateAlloca(arg.getType(), nullptr, "this.addr");
-                ctx.builder.CreateStore(&arg, alloca);
-                thisInfo->addr = alloca;
-                thisInfo->value = &arg;
-            }
-        } else {
-            arg.setName(params->params[idx - 1]->ident);
-            SymbolInfo* argInfo = bodyScope ? bodyScope->lookupLocal(arg.getName().str()) : nullptr;
-            if (argInfo) {
-                llvm::AllocaInst* alloca = ctx.builder.CreateAlloca(arg.getType(), nullptr, arg.getName());
-                ctx.builder.CreateStore(&arg, alloca);
-                argInfo->addr = alloca;
-                argInfo->value = &arg;
-            }
-        }
-        idx++;
-    }
-
-    ctx.pushCleanupScope();
-    if (body) {
-        for (const auto& stmt : body->stmts) {
-            stmt->codeGen(ctx);
-        }
-    }
-
-    emitScopeCleanup(ctx);
-    ctx.builder.CreateRetVoid();
-    return function;
+    return defineMember(*this, buildCtorName(currentClassNameCodegen, params ? params->params.size() : 0),
+                        params.get(), voidTypeInfo(), bodyScope, body.get(), nullptr, ctx);
 }
 
 // ===== 析构函数 =====
@@ -119,58 +118,8 @@ void DtorDecl::print(int indent) const
 
 llvm::Value* DtorDecl::codeGen(CodeGenContext& ctx) const
 {
-    if (currentClassNameCodegen.empty()) {
-        reportError("析构函数未关联类");
-        return nullptr;
-    }
-
-    llvm::StructType* classTy = classStructTypes[currentClassNameCodegen];
-    if (!classTy) {
-        reportError("找不到类类型：" + currentClassNameCodegen);
-        return nullptr;
-    }
-
-    std::vector<llvm::Type*> argTypes;
-    argTypes.push_back(llvm::PointerType::get(classTy, 0));
-
-    llvm::FunctionType* funcType = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx.context), argTypes, false);
-    std::string funcName = buildDtorName(currentClassNameCodegen);
-    llvm::Function* function = llvm::Function::Create(funcType, llvm::Function::ExternalLinkage, funcName, ctx.module);
-
-    llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx.context, "entry", function);
-    ctx.builder.SetInsertPoint(entry);
-
-    auto argIt = function->arg_begin();
-    if (argIt != function->arg_end()) {
-        argIt->setName("this");
-        SymbolInfo* thisInfo = bodyScope ? bodyScope->lookupLocal("this") : nullptr;
-        if (thisInfo) {
-            llvm::AllocaInst* alloca = ctx.builder.CreateAlloca(argIt->getType(), nullptr, "this.addr");
-            ctx.builder.CreateStore(&*argIt, alloca);
-            thisInfo->addr = alloca;
-            thisInfo->value = &*argIt;
-            // GC: 内联 push this 到根栈
-            emitInlineRootPush(alloca, ctx);
-        }
-    }
-
-    ctx.pushCleanupScope();
-    // GC: 注册 this 的清理
-    {
-        SymbolInfo* thisInfo = bodyScope ? bodyScope->lookupLocal("this") : nullptr;
-        if (thisInfo && thisInfo->addr) {
-            ctx.registerCleanup(thisInfo->addr, CleanupKind::GCRoot);
-        }
-    }
-    if (body) {
-        for (const auto& stmt : body->stmts) {
-            stmt->codeGen(ctx);
-        }
-    }
-
-    emitScopeCleanup(ctx);
-    ctx.builder.CreateRetVoid();
-    return function;
+    return defineMember(*this, buildDtorName(currentClassNameCodegen), nullptr, voidTypeInfo(),
+                        bodyScope, body.get(), nullptr, ctx);
 }
 
 // ===== 方法 =====
@@ -193,133 +142,8 @@ void MethodDecl::print(int indent) const
 
 llvm::Value* MethodDecl::codeGen(CodeGenContext& ctx) const
 {
-    if (currentClassNameCodegen.empty()) {
-        reportError("方法未关联类");
-        return nullptr;
-    }
-
-    llvm::StructType* classTy = classStructTypes[currentClassNameCodegen];
-    if (!classTy) {
-        reportError("找不到类类型：" + currentClassNameCodegen);
-        return nullptr;
-    }
-
-    std::vector<llvm::Type*> argTypes;
-    argTypes.push_back(llvm::PointerType::get(classTy, 0));
-    if (params) {
-        for (const auto& param : params->params) {
-            llvm::Type* argType = typeInfoToLLVMType(param->type, ctx.context, true);
-            argTypes.push_back(argType);
-        }
-    }
-
-    llvm::Type* retType = typeInfoToLLVMValueType(returnType, ctx.context);
-    if (!retType) retType = llvm::Type::getInt32Ty(ctx.context);
-    llvm::FunctionType* funcType = llvm::FunctionType::get(retType, argTypes, false);
-    std::string funcName = currentClassNameCodegen + "." + name->ident;
-    llvm::Function* function = llvm::Function::Create(funcType, llvm::Function::ExternalLinkage, funcName, ctx.module);
-
-    llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx.context, "entry", function);
-    ctx.builder.SetInsertPoint(entry);
-
-    // Early return 支持：设置统一返回块和返回值存储
-    auto* savedReturnBlock = ctx.returnBlock;
-    auto* savedRetAlloca = ctx.retAlloca;
-    ctx.retAlloca = ctx.builder.CreateAlloca(retType, nullptr, "retval");
-    ctx.builder.CreateStore(defaultValueForType(returnType, ctx), ctx.retAlloca);
-    ctx.returnBlock = llvm::BasicBlock::Create(ctx.context, "return");
-
-    int idx = 0;
-    for (auto& arg : function->args()) {
-        if (idx == 0) {
-            arg.setName("this");
-            SymbolInfo* thisInfo = bodyScope ? bodyScope->lookupLocal("this") : nullptr;
-            if (thisInfo) {
-                llvm::AllocaInst* alloca = ctx.builder.CreateAlloca(arg.getType(), nullptr, "this.addr");
-                ctx.builder.CreateStore(&arg, alloca);
-                thisInfo->addr = alloca;
-                thisInfo->value = &arg;
-                // GC: 内联 push this 到根栈
-                emitInlineRootPush(alloca, ctx);
-            }
-        } else {
-            arg.setName(params->params[idx - 1]->ident);
-            SymbolInfo* argInfo = bodyScope ? bodyScope->lookupLocal(arg.getName().str()) : nullptr;
-            if (argInfo) {
-                llvm::AllocaInst* alloca = ctx.builder.CreateAlloca(arg.getType(), nullptr, arg.getName());
-                ctx.builder.CreateStore(&arg, alloca);
-                argInfo->addr = alloca;
-                argInfo->value = &arg;
-                // GC: 类指针参数内联 push 根栈
-                if (arg.getType()->isPointerTy() && params->params[idx - 1]->type.kind == SymbolKind::Class) {
-                    emitInlineRootPush(alloca, ctx);
-                    ctx.registerCleanup(alloca, CleanupKind::GCRoot);
-                }
-            }
-        }
-        idx++;
-    }
-
-    ctx.pushCleanupScope();
-    // GC: 注册 this 的清理
-    {
-        SymbolInfo* thisInfo = bodyScope ? bodyScope->lookupLocal("this") : nullptr;
-        if (thisInfo && thisInfo->addr) {
-            ctx.registerCleanup(thisInfo->addr, CleanupKind::GCRoot);
-        }
-    }
-    if (body) {
-        for (const auto& stmt : body->stmts) {
-            stmt->codeGen(ctx);
-        }
-    }
-
-    // 处理 opt_return（方法末尾的返回值表达式）
-    if (!hasBlockTerminator(ctx.builder.GetInsertBlock())) {
-        llvm::Value* retVal = return_value ? return_value->codeGen(ctx) : nullptr;
-
-        // 如果返回字符串变量，先将其数据置空以阻止清理释放返回值
-        if (return_value && retVal) {
-            if (returnType.kind == SymbolKind::String && returnType.pointerLevel == 0) {
-                if (auto* identRet = dynamic_cast<IdentExpr*>(return_value.get())) {
-                    SymbolInfo* sym = bodyScope->lookup(identRet->ident);
-                    if (sym && sym->addr) {
-                        llvm::StructType* strTy = getL25StringType(ctx.context);
-                        ctx.builder.CreateStore(llvm::ConstantAggregateZero::get(strTy), sym->addr);
-                    }
-                } else if (!isOwnedStringExpr(return_value.get())) {
-                    retVal = emitStringDeepCopy(retVal, ctx);
-                }
-            } else if (returnType.kind == SymbolKind::Class && returnType.pointerLevel > 0) {
-                if (auto* identRet = dynamic_cast<IdentExpr*>(return_value.get())) {
-                    SymbolInfo* sym = bodyScope->lookup(identRet->ident);
-                    if (sym && sym->addr) {
-                        llvm::Type* ptrTy = retVal->getType();
-                        ctx.builder.CreateStore(llvm::ConstantPointerNull::get(static_cast<llvm::PointerType*>(ptrTy)), sym->addr);
-                    }
-                }
-            }
-            retVal = castValueToType(retVal, retType, ctx);
-            ctx.builder.CreateStore(retVal, ctx.retAlloca);
-        }
-
-        emitScopeCleanup(ctx);
-        ctx.builder.CreateBr(ctx.returnBlock);
-    } else {
-        ctx.popCleanupScope();
-    }
-
-    // 插入统一返回块并生成 ret
-    ctx.returnBlock->insertInto(function);
-    ctx.builder.SetInsertPoint(ctx.returnBlock);
-    llvm::Value* finalRet = ctx.builder.CreateLoad(retType, ctx.retAlloca, "retval.load");
-    ctx.builder.CreateRet(finalRet);
-
-    // 恢复外层上下文
-    ctx.returnBlock = savedReturnBlock;
-    ctx.retAlloca = savedRetAlloca;
-
-    return function;
+    return defineMember(*this, currentClassNameCodegen + "." + name->ident, params.get(), returnType,
+                        bodyScope, body.get(), return_value.get(), ctx);
 }
 
 // ===== 类声明 =====
@@ -357,106 +181,65 @@ void ClassDecl::print(int indent) const
     }
 }
 
+void ClassDecl::declareType(CodeGenContext& ctx) const
+{
+    classStructTypes[name->ident] = llvm::StructType::create(ctx.context, name->ident);
+}
+
+// 反射查找表：名字数组 { len, data }[]
+static void emitNameTable(const std::string& tableName, const std::vector<std::string>& names, CodeGenContext& ctx)
+{
+    if (names.empty()) return;
+    llvm::StructType* strTy = getL25StringType(ctx.context);
+    std::vector<llvm::Constant*> elements;
+    for (const auto& text : names) {
+        auto* data = llvm::ConstantDataArray::getString(ctx.context, text, true);
+        auto* global = new llvm::GlobalVariable(ctx.module, data->getType(), true,
+                                                llvm::GlobalValue::PrivateLinkage, data, ".reflect_name");
+        elements.push_back(llvm::ConstantStruct::get(
+            strTy, { ctx.builder.getInt32(static_cast<uint32_t>(text.size())), global }));
+    }
+    auto* tableTy = llvm::ArrayType::get(strTy, elements.size());
+    new llvm::GlobalVariable(ctx.module, tableTy, true, llvm::GlobalValue::PrivateLinkage,
+                             llvm::ConstantArray::get(tableTy, elements), tableName);
+}
+
+void ClassDecl::declareMembers(CodeGenContext& ctx) const
+{
+    const std::string& className = name->ident;
+    std::vector<llvm::Type*> fieldTypes;
+    std::vector<std::string> fieldNames;
+    for (const auto& [fieldName, fieldType] : classFieldLayouts[className]) {
+        llvm::Type* type = typeInfoToLLVMType(fieldType, ctx.context, true);
+        if (!type) {
+            reportError("无法为字段生成类型：" + fieldName);
+            return;
+        }
+        fieldTypes.push_back(type);
+        fieldNames.push_back(fieldName);
+    }
+    classStructTypes[className]->setBody(fieldTypes, false);
+
+    llvm::Type* voidTy = ctx.builder.getVoidTy();
+    for (const auto& ctor : ctors) {
+        declareMember(*ctor, buildCtorName(className, ctor->params ? ctor->params->params.size() : 0),
+                      ctor->params.get(), voidTy, ctx);
+    }
+    if (dtor) declareMember(*dtor, buildDtorName(className), nullptr, voidTy, ctx);
+    for (const auto& method : methods) {
+        declareMember(*method, className + "." + method->name->ident, method->params.get(),
+                      returnLLVMType(method->returnType, ctx), ctx);
+    }
+    emitNameTable("__l25_reflect_fields_" + className, fieldNames, ctx);
+    emitNameTable("__l25_reflect_methods_" + className, classMethodNames[className], ctx);
+}
+
 llvm::Value* ClassDecl::codeGen(CodeGenContext& ctx) const
 {
-    llvm::StructType* structTy = nullptr;
-    auto structIt = classStructTypes.find(name->ident);
-    if (structIt != classStructTypes.end()) {
-        structTy = structIt->second;
-    } else {
-        structTy = llvm::StructType::create(ctx.context, name->ident);
-        classStructTypes[name->ident] = structTy;
-    }
-
-    std::vector<llvm::Type*> fieldTypes;
-    std::vector<std::pair<std::string, TypeInfo>> layout;
-    for (const auto& field : fields) {
-        llvm::Type* fieldType = typeInfoToLLVMType(field->type, ctx.context, true);
-        if (!fieldType) {
-            reportError("无法为字段生成类型：" + field->name->ident);
-            continue;
-        }
-        fieldTypes.push_back(fieldType);
-        layout.emplace_back(field->name->ident, field->type);
-    }
-    structTy->setBody(fieldTypes, false);
-    classFieldLayouts[name->ident] = layout;
-
-    // 生成 GC 扫描函数（在设置字段布局后、生成方法前）
-    emitGCScanFunction(ctx, name->ident);
-
-    std::string saved = currentClassNameCodegen;
     currentClassNameCodegen = name->ident;
-    for (const auto& ctor : ctors) {
-        ctor->codeGen(ctx);
-    }
-    if (dtor) {
-        dtor->codeGen(ctx);
-    }
-    for (const auto& method : methods) {
-        method->codeGen(ctx);
-    }
-    currentClassNameCodegen = saved;
-
-    // ===== 生成反射查找表 =====
-    llvm::StructType* strTy = getL25StringType(ctx.context);
-    auto i32Ty = llvm::Type::getInt32Ty(ctx.context);
-
-    // 字段名数组
-    {
-        auto layoutIt = classFieldLayouts.find(name->ident);
-        if (layoutIt != classFieldLayouts.end() && !layoutIt->second.empty()) {
-            std::vector<llvm::Constant*> elements;
-            for (const auto& [fname, ftype] : layoutIt->second) {
-                auto* strData = llvm::ConstantDataArray::getString(ctx.context, fname, true);
-                auto* gv = new llvm::GlobalVariable(
-                    ctx.module, strData->getType(), true,
-                    llvm::GlobalValue::PrivateLinkage, strData,
-                    ".reflect_fn_" + name->ident + "_" + fname);
-                auto* lenC = llvm::ConstantInt::get(i32Ty, static_cast<int>(fname.size()));
-                auto* ptrC = llvm::ConstantExpr::getInBoundsGetElementPtr(
-                    strData->getType(), gv,
-                    llvm::ArrayRef<llvm::Constant*>{
-                        llvm::ConstantInt::get(i32Ty, 0),
-                        llvm::ConstantInt::get(i32Ty, 0)});
-                elements.push_back(llvm::ConstantStruct::get(strTy, { lenC, ptrC }));
-            }
-            auto* arrTy = llvm::ArrayType::get(strTy, elements.size());
-            auto* arrConst = llvm::ConstantArray::get(arrTy, elements);
-            new llvm::GlobalVariable(
-                ctx.module, arrTy, true,
-                llvm::GlobalValue::PrivateLinkage, arrConst,
-                "__l25_reflect_fields_" + name->ident);
-        }
-    }
-
-    // 方法名数组
-    {
-        auto mnIt = classMethodNames.find(name->ident);
-        if (mnIt != classMethodNames.end() && !mnIt->second.empty()) {
-            std::vector<llvm::Constant*> elements;
-            for (const auto& mname : mnIt->second) {
-                auto* strData = llvm::ConstantDataArray::getString(ctx.context, mname, true);
-                auto* gv = new llvm::GlobalVariable(
-                    ctx.module, strData->getType(), true,
-                    llvm::GlobalValue::PrivateLinkage, strData,
-                    ".reflect_mn_" + name->ident + "_" + mname);
-                auto* lenC = llvm::ConstantInt::get(i32Ty, static_cast<int>(mname.size()));
-                auto* ptrC = llvm::ConstantExpr::getInBoundsGetElementPtr(
-                    strData->getType(), gv,
-                    llvm::ArrayRef<llvm::Constant*>{
-                        llvm::ConstantInt::get(i32Ty, 0),
-                        llvm::ConstantInt::get(i32Ty, 0)});
-                elements.push_back(llvm::ConstantStruct::get(strTy, { lenC, ptrC }));
-            }
-            auto* arrTy = llvm::ArrayType::get(strTy, elements.size());
-            auto* arrConst = llvm::ConstantArray::get(arrTy, elements);
-            new llvm::GlobalVariable(
-                ctx.module, arrTy, true,
-                llvm::GlobalValue::PrivateLinkage, arrConst,
-                "__l25_reflect_methods_" + name->ident);
-        }
-    }
-
+    for (const auto& ctor : ctors) ctor->codeGen(ctx);
+    if (dtor) dtor->codeGen(ctx);
+    for (const auto& method : methods) method->codeGen(ctx);
+    currentClassNameCodegen.clear();
     return nullptr;
 }

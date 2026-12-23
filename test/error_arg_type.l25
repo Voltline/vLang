@@ -1,0 +1,3 @@
+// 实参类型不兼容
+func f(a: int) -> int { return a; }
+func main() -> int { return f("text"); }

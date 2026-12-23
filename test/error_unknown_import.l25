@@ -1,0 +1,3 @@
+// 未知模块
+import nosuch;
+func main() -> int { return 0; }

@@ -150,7 +150,9 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
         ext->codeGen(ctx);
     }
 
-    // 类定义（目前仅占位）
+    // 类定义：先建立全部类型与成员声明，使类之间可以互相引用
+    for (const auto& cls : classes) cls->declareType(ctx);
+    for (const auto& cls : classes) cls->declareMembers(ctx);
     for (const auto& cls : classes) {
         cls->codeGen(ctx);
     }
@@ -222,6 +224,19 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
 
     // 返回退出码
     ctx.builder.CreateRet(exitCode);
+
+    // C ABI：窄整数参数与返回值需要声明扩展方式（RV64 等目标上被调方依赖于此）
+    for (auto& function : ctx.module) {
+        if (!function.isDeclaration() || function.isIntrinsic()) continue;
+        auto extension = [](llvm::Type* type) {
+            return type->isIntegerTy(32) ? llvm::Attribute::SExt : llvm::Attribute::ZExt;
+        };
+        auto isNarrow = [](llvm::Type* type) { return type->isIntegerTy() && type->getIntegerBitWidth() <= 32; };
+        if (isNarrow(function.getReturnType())) function.addRetAttr(extension(function.getReturnType()));
+        for (auto& arg : function.args()) {
+            if (isNarrow(arg.getType())) arg.addAttr(extension(arg.getType()));
+        }
+    }
     return mainFunc;
 }
 
@@ -237,32 +252,13 @@ void StmtList::print(int indent) const
     }
 }
 
-llvm::Value* StmtList::codeGen(CodeGenContext& ctx) const 
+llvm::Value* StmtList::codeGen(CodeGenContext& ctx) const
 {
     llvm::Value* last = nullptr;
-
-    ctx.currentBlock = ctx.builder.GetInsertBlock(); // 初始插入点
-
     for (auto& stmt : stmts) {
-        if (hasBlockTerminator(ctx.currentBlock)) {
-            // 该块已终结，不再插入后续语句
-            break;
-        }
-
-        ctx.builder.SetInsertPoint(ctx.currentBlock); // 确保插入点正确
-
-        if (auto* funcDefStmt = dynamic_cast<Func*>(stmt.get())) {
-            auto* oldInsertPoint = ctx.builder.GetInsertBlock();
-            last = funcDefStmt->codeGen(ctx);
-            ctx.builder.SetInsertPoint(oldInsertPoint); // 恢复现场
-        } else {
-            last = stmt->codeGen(ctx);
-        }
-
-        // 更新 currentBlock（避免插入到死块）
-        ctx.currentBlock = ctx.builder.GetInsertBlock();
+        last = stmt->codeGen(ctx);
+        flushTemps(ctx);
     }
-
     return last;
 }
 

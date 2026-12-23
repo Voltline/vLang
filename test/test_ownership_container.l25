@@ -1,0 +1,92 @@
+// 容器所有权：赋值、返回、嵌套、类字段，以及容器中的对象在 GC 压力下存活
+class Node {
+    let id: int;
+    let tag: string;
+    let kids: vector<*Node>;
+    Node(id: int) { this.id = id; this.tag = "t" + itos(id); }
+    func add(n: *Node) { this.kids.push(n); }
+}
+
+class Holder {
+    let items: vector<int>;
+    let names: map<string, int>;
+    func replace(v: vector<int>) { this.items = v; }
+}
+
+func garbage(n: int) {
+    for (let i = 0; i < n; i += 1) { let t: *Node = new Node(i); t.add(new Node(i)); }
+}
+
+func build(n: int) -> vector<int> {
+    let v: vector<int>;
+    for (let i = 0; i < n; i += 1) { v.push(i * i); }
+    return v;
+}
+
+func sum(v: vector<int>) -> int {
+    let s = 0;
+    for (let i = 0; i < v.len(); i += 1) { s += v[i]; }
+    return s;
+}
+
+func main() -> int {
+    let v = build(5);
+    output(v.len(), sum(v), sum(build(4)));
+    let w: vector<int>;
+    w.push(9);
+    w = v;
+    w.push(100);
+    output(v.len(), w.len());
+    v = build(2);
+    output(v.len(), w.len());
+
+    let h: *Holder = new Holder();
+    h.replace(w);
+    h.items.push(1);
+    let names = h.names;
+    names["a"] = 5;
+    names["a"] += 2;
+    output(w.len(), h.items.len(), h.names.get("a"));
+
+    let onStack: Holder;
+    onStack.replace(build(3));
+    onStack.replace(build(6));
+    output(onStack.items.len());
+
+    let nested: vector<vector<int>>;
+    nested.push(build(3));
+    nested.push(w);
+    let inner = nested[0];
+    inner.push(7);
+    output(nested.len(), nested.get(0).len(), nested.pop().len());
+    let groups: map<string, vector<string>>;
+    groups["x"].push("one");
+    groups["x"].push("two");
+    output(groups["x"].len(), groups["x"].get(1));
+
+    let live: vector<*Node>;
+    let byName: map<string, *Node>;
+    let dq: deque<*Node>;
+    let qu: queue<*Node>;
+    for (let i = 0; i < 50; i += 1) {
+        let n: *Node = new Node(i);
+        n.add(new Node(i + 1000));
+        live.push(n);
+        byName.set("n" + itos(i), new Node(i + 2000));
+        dq.push_back(new Node(i + 3000));
+        qu.push(new Node(i + 4000));
+        garbage(200);
+    }
+    gc_collect();
+    let ok = 1;
+    for (let i = 0; i < 50; i += 1) {
+        if (live[i].id != i || live[i].kids.get(0).tag != "t" + itos(i + 1000)) { ok = 0; }
+        if (byName["n" + itos(i)].tag != "t" + itos(i + 2000)) { ok = 0; }
+        let a = dq.pop_front();
+        let b = qu.pop();
+        garbage(20);
+        if (a.tag != "t" + itos(i + 3000) || b.tag != "t" + itos(i + 4000)) { ok = 0; }
+    }
+    output(ok);
+    return 0;
+}

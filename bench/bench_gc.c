@@ -64,13 +64,16 @@ static void counting_dtor(void* obj) {
     dtor_count++;
 }
 
+// 根数量上限：每个分配的对象各占一个根
+#define MAX_BENCH_ROOTS 65536
+
 // ===================================================
 // Benchmark 1: 纯分配吞吐量（无 scan_fn, 无 dtor）
 // ===================================================
 static void bench_alloc_simple(int n) {
     l25_gc_init();
     // 用一个栈数组做根，防止 GC 回收
-    if (n > L25_ROOT_STACK_MAX) n = L25_ROOT_STACK_MAX;
+    if (n > MAX_BENCH_ROOTS) n = MAX_BENCH_ROOTS;
     void** roots = (void**)calloc(n, sizeof(void*));
 
     BENCH_BEGIN("alloc (simple, no scan)") {
@@ -92,7 +95,7 @@ static void bench_alloc_simple(int n) {
 // ===================================================
 static void bench_alloc_scannable(int n) {
     l25_gc_init();
-    if (n > L25_ROOT_STACK_MAX) n = L25_ROOT_STACK_MAX;
+    if (n > MAX_BENCH_ROOTS) n = MAX_BENCH_ROOTS;
     void** roots = (void**)calloc(n, sizeof(void*));
 
     BENCH_BEGIN("alloc (with scan_fn)") {
@@ -175,7 +178,7 @@ static void bench_incremental_amortized(int n_total) {
 static void bench_root_ops(int n) {
     l25_gc_init();
     // 限制在根栈容量以内
-    if (n > L25_ROOT_STACK_MAX) n = L25_ROOT_STACK_MAX;
+    if (n > MAX_BENCH_ROOTS) n = MAX_BENCH_ROOTS;
     void** slots = (void**)calloc(n, sizeof(void*));
 
     BENCH_BEGIN("root add") {
