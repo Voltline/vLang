@@ -182,9 +182,11 @@ int main(int argc, const char* argv[])
 
         // 尝试找到运行时库进行链接
         std::string runtimeLib;
-        std::filesystem::path exePath = std::filesystem::canonical("/proc/self/exe");
+        // 由 LLVM 按平台获取自身路径（Linux: /proc/self/exe，macOS: _NSGetExecutablePath）
+        std::filesystem::path exePath = llvm::sys::fs::getMainExecutable(
+            argv[0], reinterpret_cast<void*>(&findCommand));
         std::filesystem::path exeDir = exePath.parent_path();
-        // 搜索运行时库：与 l25cc 同目录，或当前目录
+        // 搜索运行时库：与 vlangc 同目录，或当前目录
         for (auto& candidate : {exeDir / "libl25rt.a", std::filesystem::path("libl25rt.a")}) {
             if (std::filesystem::exists(candidate)) {
                 runtimeLib = candidate.string();
