@@ -1,29 +1,33 @@
-program test5 {
-    func fibs(n) {
-        let tmp:[3]; // 用于保存三个值
-        tmp[0] = 0;
-        tmp[1] = 1;
-        tmp[2] = 1;
-        let res = 0;
-        if (n <= 2) {
-            res = tmp[n];
-        } else {
-            let i = 3;
-            while (i <= n) {
-                tmp[2] = tmp[0] + tmp[1];
-                tmp[0] = tmp[1];
-                tmp[1] = tmp[2];
-                i = i + 1;
-            };
-            res = tmp[2];
+func fibs(n) {
+    let tmp:[3]; // 用于保存三个值
+    tmp[0] = 0;
+    tmp[1] = 1;
+    tmp[2] = 1;
+    let res = 0;
+    if (n <= 2) {
+        res = tmp[n];
+    } else {
+        let i = 3;
+        while (i <= n) {
+            tmp[2] = tmp[0] + tmp[1];
+            tmp[0] = tmp[1];
+            tmp[1] = tmp[2];
+            i = i + 1;
         };
+        res = tmp[2];
+    };
 
-        return res;
-    }
+    return res;
+}
 
-    main {
-        let n = 0;
-        input(n);
-        output(fibs(n));
-    }
+// 读取一行并转换为整数，输入有误时得到 0
+func read_int() -> i64 {
+    let n, err = parse_int(readln());
+    if (err != nil) { eprintln(err); }
+    return n;
+}
+
+func main() {
+    let n = read_int();
+    println(fibs(n));
 }

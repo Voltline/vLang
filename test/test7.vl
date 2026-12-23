@@ -1,16 +1,20 @@
-program test7 {
-    func f(n) {
-        let m = n + 1;
-        func f2(m) {
-            let x = m + 1;
-            return x;
-        };
-        return m + f2(m);
-    }
+func f(n) {
+    let m = n + 1;
+    func f2(m) {
+        let x = m + 1;
+        return x;
+    };
+    return m + f2(m);
+}
 
-    main {
-        let n = 0;
-        input(n);
-        output(f(n));
-    }
+// 读取一行并转换为整数，输入有误时得到 0
+func read_int() -> i64 {
+    let n, err = parse_int(readln());
+    if (err != nil) { eprintln(err); }
+    return n;
+}
+
+func main() {
+    let n = read_int();
+    println(f(n));
 }

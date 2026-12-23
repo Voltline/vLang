@@ -1,0 +1,14 @@
+pid=42 3.14 000000ff vLang
+[   vLang] [vLang   ] [   42] [42   ] [00042] [-0042]
+ff FF 10 101 ffffffff 12a05f200 AB
+vL      1.5| 1.0 1.00e+06
+{literal} 43 <42> true nested vLang
+7 inner 42 tab	quote" end
+ empty above plain
+true false true 97 5000000000
+boom boom 0
+nil
+nil false
+a 1b
+
+spawned vLang

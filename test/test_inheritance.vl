@@ -8,7 +8,7 @@ class Animal {
     }
 
     ~Animal() {
-        output("~Animal ", this.name);
+        println("~Animal ", this.name);
     }
 
     func hello() -> string {
@@ -33,7 +33,7 @@ class Dog extends Animal {
     }
 
     ~Dog() {
-        output("~Dog ", this.name);
+        println("~Dog ", this.name);
     }
 
     override func hello() -> string {
@@ -111,13 +111,13 @@ func use(a: *Animal) -> string {
     return a.greet();
 }
 
-main {
+func main() {
     let a: *Animal = new Dog("rex");
-    output(a.hello());
-    output(a.greet());
-    output(use(new Puppy("tiny")));
-    output(typename(a), fieldcount(a), methodcount(a), a.tags.len());
-    output(fieldname(a, 2), methodname(a, 0), methodname(a, 3));
+    println(a.hello());
+    println(a.greet());
+    println(use(new Puppy("tiny")));
+    println(typename(a), fieldcount(a), methodcount(a), a.tags.len());
+    println(fieldname(a, 2), methodname(a, 0), methodname(a, 3));
     let zoo: vector<*Animal>;
     zoo.push(new Bird());
     zoo.push(a);
@@ -125,29 +125,29 @@ main {
     let total = 0;
     for (let i = 0; i < zoo.len(); i += 1) {
         total += zoo[i].legs();
-        output(typename(zoo[i]));
+        println(typename(zoo[i]));
     }
 
-    output(total);
-    output(new Kid().get(), new Kid2(8).s());
+    println(total);
+    println(new Kid().get(), new Kid2(8).s());
     let x, err = open(-1);
-    output(err.message(), typename(err));
+    println(err.message(), typename(err));
     let y, err = open(4);
-    output(y, err == nil);
+    println(y, err == nil);
     let d: Dog;
-    output(d.legs(), typename(d));
+    println(d.legs(), typename(d));
     d.name = "val";
-    output(d.hello());
+    println(d.hello());
     let p: *Animal = &d;
-    output(p.hello(), typename(p));
-    output(invoke(a, "legs"));
+    println(p.hello(), typename(p));
+    println(invoke(a, "legs"));
     let f = a.legs() > 3;
-    output(f);
+    println(f);
     delete a;
     while (zoo.len() > 0) {
         zoo.pop();
     }
 
     gc_collect();
-    output("end");
+    println("end");
 }

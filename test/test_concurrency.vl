@@ -13,7 +13,7 @@ class Counter {
 class Msg {
     let id: int;
     let text: string;
-    Msg(i: int) { this.id = i; this.text = "m" + itos(i); }
+    Msg(i: int) { this.id = i; this.text = f"m{i}"; }
 }
 
 func total(ch: channel<int>, n: int) -> int {
@@ -33,14 +33,14 @@ func main() -> int {
     for (let p = 0; p < 8; p += 1) {
         spawn { for (let i = 0; i < 500; i += 1) { ch.send(1); } }
     }
-    output(total(ch, 4000));
+    println(total(ch, 4000));
 
     // 200 个任务同时阻塞，直到主线程逐个放行
     let gate: channel<int>;
     let back: channel<int, 200>;
     for (let i = 0; i < 200; i += 1) { spawn { back.send(gate.recv()); } }
     for (let i = 0; i < 200; i += 1) { gate.send(i); }
-    output(total(back, 200));
+    println(total(back, 200));
 
     // 对象与字符串经 channel 传递，期间持续触发 GC
     let msgs: channel<*Msg, 4>;
@@ -49,23 +49,23 @@ func main() -> int {
     spawn {
         for m in msgs {
             if (m.id % 2 == 0) { continue; }
-            if (m.text != "m" + itos(m.id)) { texts.send("bad"); }
+            if (m.text != f"m{m.id}") { texts.send("bad"); }
             if (m.id % 500 == 499) { texts.send(m.text); }
         }
         texts.close();
     }
     let joined = "";
     for t in texts { joined += t + ";"; }
-    output(joined);
+    println(joined);
     let z, ok = texts.recv();
-    output(strlen(z), ok);
+    println(z.len(), ok);
 
     let c: *Counter = new Counter(100);
     c.start(10);
-    output(total(c.out, 10));
+    println(total(c.out, 10));
     let arr: [3];
     for (let i = 0; i < 3; i += 1) { arr[i] = i + 1; }
-    output(sumArray(arr));
+    println(sumArray(arr));
 
     // select：无缓冲发送与接收两端都用 select
     let a: channel<int>;
@@ -76,7 +76,7 @@ func main() -> int {
         while (sent < 100) {
             select {
                 case a.send(sent): { sent += 1; }
-                case b.send("s" + itos(sent)): { sent += 1; }
+                case b.send(f"s{sent}"): { sent += 1; }
             }
         }
         quit.close();
@@ -90,7 +90,7 @@ func main() -> int {
             case q = quit.recv(): { running = 0; }
         }
     }
-    output(got);
+    println(got);
 
     let word = "outer";
     let result: channel<string>;
@@ -98,9 +98,9 @@ func main() -> int {
     spawn {
         word = word + "2";
         result.send(tag("x"));
-        if (strlen(word) > 0) { return; }
+        if (word.len() > 0) { return; }
         result.send("unreachable");
     }
-    output(result.recv(), word);
+    println(result.recv(), word);
     return 0;
 }

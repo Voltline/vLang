@@ -9,12 +9,12 @@ Animal
 10
 42 50
 bad fd (io) IoError
-4 1
+4 true
 4 Dog
 woof I am val
 woof I am val Dog
 4
-1
+true
 ~Dog  rex
 ~Animal  rex
 ~Animal  plain

@@ -1,0 +1,12 @@
+func main() {
+    let first = readln();
+    println(f"first=[{first}]", first.len());
+    let count = 0;
+    let line, ok = readln();
+    while (ok) {
+        count += 1;
+        println(count, line.len());
+        line, ok = readln();
+    }
+    println(count, ok, readln().len());
+}

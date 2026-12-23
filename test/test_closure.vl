@@ -1,16 +1,14 @@
-program closuredemo {
-    func makeAdder(base: int) {
-        let current: int = base;
-        func add(step: int) {
-            current = current + step;
-            output(current);
-            return current;
-        };
-        add(1);
-        add(2);
+func makeAdder(base: int) {
+    let current: int = base;
+    func add(step: int) {
+        current = current + step;
+        println(current);
         return current;
-    }
-    main {
-        makeAdder(5);
-    }
+    };
+    add(1);
+    add(2);
+    return current;
+}
+func main() {
+    makeAdder(5);
 }

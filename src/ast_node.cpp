@@ -93,15 +93,13 @@ Program::Program(std::unique_ptr<IdentExpr> name,
                  std::vector<std::unique_ptr<ClassDecl>> classes,
                  std::vector<std::unique_ptr<EnumDecl>> enums,
                  std::vector<std::unique_ptr<Func>> functions,
-                 std::unique_ptr<StmtList> main_body,
                  std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs)
     : name(std::move(name))
     , imports(std::move(imports))
     , classes(std::move(classes))
     , enums(std::move(enums))
     , externFuncs(std::move(externFuncs))
-    , functions(std::move(functions))
-    , main_body(std::move(main_body)) {}
+    , functions(std::move(functions)) {}
 
 void Program::print(int indent) const
 {
@@ -116,31 +114,10 @@ void Program::print(int indent) const
     for (const auto& func: functions) {
         func->print(indent + 2);
     }
-    main_body->print(indent + 2);
 }
 
 llvm::Value* Program::codeGen(CodeGenContext& ctx) const  
 {
-    // 声明printf函数，用于后续的输出
-    if (!ctx.module.getFunction("printf")) {
-        llvm::FunctionType* printfType = llvm::FunctionType::get(
-            llvm::IntegerType::getInt32Ty(ctx.context),
-            llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0),
-            true // 可变参数
-        );
-        llvm::Function::Create(printfType, llvm::Function::ExternalLinkage, "printf", ctx.module);
-    }
-
-    // 声明scanf函数，用于后续的输入
-    if (!ctx.module.getFunction("scanf")) {
-        llvm::FunctionType* scanfType = llvm::FunctionType::get(
-            llvm::IntegerType::getInt32Ty(ctx.context),
-            llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0),
-            true // 可变参数
-        );
-        llvm::Function::Create(scanfType, llvm::Function::ExternalLinkage, "scanf", ctx.module);
-    }
-
     // 声明字符串运行时辅助函数
     ensureStringRuntimeDeclared(ctx);
 
@@ -205,7 +182,7 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
         ctx.builder.CreateCall(ctx.module.getFunction("vlang_thread_pool_init"), {});
     }
 
-    // 生成 main_body 或调用用户定义的 func main()
+    // 调用用户定义的 func main()
     ctx.pushCleanupScope();
     llvm::Value* exitCode = llvm::ConstantInt::get(i32Ty, 0);
     llvm::Function* userMain = ctx.module.getFunction("__vlang_user_main");
@@ -216,17 +193,10 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
             llvm::Value* r = ctx.builder.CreateCall(userMain, {}, "user_main_ret");
             exitCode = castValueToType(r, i32Ty, ctx);
         }
-    } else if (main_body) {
-        main_body->codeGen(ctx);
     }
 
-    // main 块的 defer 先于等待 spawn 执行：其中可能包含让工作线程结束的操作（如关闭 channel）
-    emitDefers(ctx);
-
-    // 线程池关闭（等待所有 spawn 完成）—— 必须在 RAII 清理之前，
-    // 否则 channel 等资源会在工作线程仍在使用时被销毁
+    // 线程池关闭（等待所有 spawn 完成）
     ctx.builder.CreateCall(ctx.module.getFunction("vlang_thread_pool_shutdown"), {});
-
     emitScopeCleanup(ctx);
 
     // GC 关闭（运行最终回收）

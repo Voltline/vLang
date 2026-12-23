@@ -1,14 +1,12 @@
-program spawntest {
-    main {
-        let ch: channel<int>;
-        let x: int = 10;
+func main() {
+    let ch: channel<int>;
+    let x: int = 10;
 
-        spawn {
-            let result: int = x + 32;
-            ch.send(result);
-        };
+    spawn {
+        let result: int = x + 32;
+        ch.send(result);
+    };
 
-        let val: int = ch.recv();
-        output(val);
-    }
+    let val: int = ch.recv();
+    println(val);
 }

@@ -16,7 +16,7 @@ class B extends A {
     }
 }
 
-main {
+func main() {
     let b: B;
     let a: A = b;
 }

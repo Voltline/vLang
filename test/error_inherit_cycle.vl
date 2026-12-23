@@ -1,4 +1,4 @@
 // 应当报错
 class A extends B { }
 class B extends A { }
-main { }
+func main() { }

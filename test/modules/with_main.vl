@@ -1,2 +1,2 @@
 // error_import_main 使用的模块
-main { output(1); }
+func main() { println(1); }

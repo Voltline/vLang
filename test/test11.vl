@@ -1,42 +1,47 @@
-program complete {
-    func f1(a, b: [2, 2]) {
-        func f2(a, b) {
-            let res = (-a) + (+b) + a + b + (a - b) + a * b + a / b + a % b;
-            return res;
-        };
-        if (f2(a, b[0, 0]) > f2(b[0, 0], a)) {
-            output(a, b[0, 0]);   
-        } else {
-            output(b[0, 0], a);
-        };
-        let res: int;
-        let i = 0;
-        let j = 0;
-        while (i < 2) {
-            while (j < 2) {
-                res = res + b[i, j];
-                j = j + 1;
-            };
-            j = 0;
-            i = i + 1;
-        };
+func f1(a, b: [2, 2]) {
+    func f2(a, b) {
+        let res = (-a) + (+b) + a + b + (a - b) + a * b + a / b + a % b;
         return res;
-    }
-
-    main {
-        let a: int = 12;
-        let b: [2, 2];
-        let i = 0;
-        let j = 0;
-        while (i < 2) {
-            while (j < 2) {
-                input(b[i, j]);
-                j = j + 1;
-            };
-            i = i + 1;
-            j = 0;
+    };
+    if (f2(a, b[0, 0]) > f2(b[0, 0], a)) {
+        println(a, b[0, 0]);   
+    } else {
+        println(b[0, 0], a);
+    };
+    let res: int;
+    let i = 0;
+    let j = 0;
+    while (i < 2) {
+        while (j < 2) {
+            res = res + b[i, j];
+            j = j + 1;
         };
-        let ret = f1(a, b);
-        output(ret);
-    }
+        j = 0;
+        i = i + 1;
+    };
+    return res;
+}
+
+// 读取一行并转换为整数，输入有误时得到 0
+func read_int() -> i64 {
+    let n, err = parse_int(readln());
+    if (err != nil) { eprintln(err); }
+    return n;
+}
+
+func main() {
+    let a: int = 12;
+    let b: [2, 2];
+    let i = 0;
+    let j = 0;
+    while (i < 2) {
+        while (j < 2) {
+            b[i, j] = read_int();
+            j = j + 1;
+        };
+        i = i + 1;
+        j = 0;
+    };
+    let ret = f1(a, b);
+    println(ret);
 }

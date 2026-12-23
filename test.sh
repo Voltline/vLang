@@ -1,7 +1,8 @@
 #!/bin/bash
 # 编译 test/ 下所有用例到 LLVM IR。
 # error_* 用例应当报错（退出码 1），其余应当编译成功（退出码 0）。
-# 存在同名 .expected 文件的用例还会链接运行，并比对标准输出。
+# 存在同名 .expected 文件的用例还会链接运行，并比对标准输出（标准输入取自同名 .input）；
+# 对 error_* 用例，.expected 是报错信息中应当出现的内容。
 
 cd "$(dirname "$0")" || exit 1
 
@@ -20,9 +21,10 @@ fi
 
 # 链接并运行，超过 60 秒视为挂死；输出差异或失败原因
 run_case() {
-    local ll="$1" expected="$2" bin="${1%.ll}"
+    local ll="$1" expected="$2" bin="${1%.ll}" input="${2%.expected}.input"
+    [ -f "$input" ] || input=/dev/null
     "$CLANG" -w "$ll" "$RUNTIME" -lpthread -lm -o "$bin" || return 1
-    perl -e 'alarm 60; exec @ARGV' "$bin" </dev/null >"$bin.out"
+    perl -e 'alarm 60; exec @ARGV' "$bin" <"$input" >"$bin.out"
     local status=$?
     if [ "$status" -ne 0 ]; then
         echo "运行失败 (exit=$status)"
@@ -44,7 +46,9 @@ for f in test/*.vl; do
 
     log=$("$COMPILER" "$f" -emit-ir -o "$OUT_DIR/$name.ll" 2>&1)
     actual=$?
-    if [ "$actual" -eq "$expected" ] && [ -f "test/$name.expected" ]; then
+    if [ "$expected" -eq 1 ]; then
+        if [ -f "test/$name.expected" ] && ! grep -qF -- "$(cat "test/$name.expected")" <<<"$log"; then actual=信息不符; fi
+    elif [ "$actual" -eq 0 ] && [ -f "test/$name.expected" ]; then
         log=$(run_case "$OUT_DIR/$name.ll" "test/$name.expected" 2>&1) || actual=运行
     fi
 

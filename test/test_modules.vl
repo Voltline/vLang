@@ -19,26 +19,26 @@ func bias() -> int {
     return -1;
 }
 
-main {
-    output(utils.trim("x"), http.get("/"), bias(), utils.bias(), utils.d());
+func main() {
+    println(utils.trim("x"), http.get("/"), bias(), utils.bias(), utils.d());
     let p = new utils.Point(3, 4);
-    output(p.sum(), typename(p));
+    println(p.sum(), typename(p));
     let q: *utils.Point = p.twin();
-    output(q.x);
+    println(q.x);
     let c = new http.Client();
     c.hit();
-    output(c.hit());
+    println(c.hit());
     let l: Point;
     l.z = 5;
-    output(l.z, typename(l));
+    println(l.z, typename(l));
     let r, e = utils.parse("");
-    output(r == nil, e.message());
+    println(r == nil, e.message());
     let f = utils.trim;
-    output(f("v"), utils.GREEN);
+    println(f("v"), utils.GREEN);
     let vs: vector<utils.Point>;
     let pp: *utils.Point = new P3();
-    output(pp.sum());
+    println(pp.sum());
     let ps: map<string, *utils.Point>;
     ps["a"] = pp;
-    output(ps["a"].y);
+    println(ps["a"].y);
 }

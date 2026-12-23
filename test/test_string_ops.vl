@@ -1,0 +1,30 @@
+// 字符串的长度、下标、切分与字符字面量；parse_int
+func show(s: string) {
+    let n, err = parse_int(s);
+    println(n, err);
+}
+
+func sum(list: vector<string>) -> (i64, error) {
+    let total: i64 = 0;
+    for s in list { total += try parse_int(s); }
+    return total, nil;
+}
+
+func puts(s: string) { println("my", s); }
+
+func main() {
+    let s = "a,b,,c";
+    println(s.len(), s[0], s[s.len() - 1] == 'c', "héllo".len());
+    for part in s.split(",") { print(f"[{part}]"); }
+    println();
+    println("a\nb\n".split("\n").len(), "".split(",").len(), "xyz".split("").len(), "a--b".split("--")[1]);
+    println(f"[{"  pad \t\n".trim()}] [{" ".trim()}]");
+    println('\n', '\t', '\\', '\'', '0' + 1);
+    let b: byte = 'z';
+    println(f"{b:c}", b > 'a');
+    show("42"); show(" -7 "); show("9000000000"); show("4x"); show(""); show("99999999999999999999");
+    let good, e1 = sum(["1", "2"]);
+    let bad, e2 = sum(["1", "two"]);
+    println(good, e1, bad, e2);
+    puts("own function named like a C one");
+}

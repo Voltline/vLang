@@ -1,0 +1,1 @@
+func main() { let s = "abc"; s[0] = 'x'; }

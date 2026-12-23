@@ -146,14 +146,14 @@ func outer() -> int {
         }
         deep();
         deep();
-        return p.v + strlen(t) + v.len();
+        return p.v + t.len() + v.len();
     };
     churn(50);
-    output(g(), g());
-    return p.v + v.len() + strlen(t);
+    println(g(), g());
+    return p.v + v.len() + t.len();
 }
 
-main {
+func main() {
     gc_set_threshold(2048);
     let r = 0;
     for (let i = 0; i < 30; i += 1) {
@@ -164,18 +164,18 @@ main {
             c += q.v;
             q = q.next;
         }
-        r += c + v.len() + strlen(s);
+        r += c + v.len() + s.len();
         if (e != nil) {
             r += 1000;
         }
     }
 
-    output(r);
+    println(r);
     let wh, ws, we = wrap(50);
-    output(wh.v, ws, we == nil);
+    println(wh.v, ws, we == nil);
     let wh2, ws2, we2 = wrap(150);
-    output(wh2 == nil, strlen(ws2), we2.message());
-    output(outer());
+    println(wh2 == nil, ws2.len(), we2.message());
+    println(outer());
     let fs: vector<func() -> int>;
     for (let i = 0; i < 50; i += 1) {
         let n = new M(i);
@@ -185,33 +185,33 @@ main {
         });
     }
 
-    output(sumf(fs));
+    println(sumf(fs));
     fs[3] = func() -> int {
         return 1;
     };
-    output(sumf(fs));
+    println(sumf(fs));
     let p = valret(3);
-    output(p.s, p.v.len(), p.a[1, 2]);
-    output(rec(func(x: int) -> int {
+    println(p.s, p.v.len(), p.a[1, 2]);
+    println(rec(func(x: int) -> int {
         return x;
     }, 20));
-    output(ptrdefer().v);
+    println(ptrdefer().v);
     let b = new Box();
     b.f = func(k: int) -> *N {
         return new M(k);
     };
     churn(500);
-    output(b.f(4).val());
+    println(b.f(4).val());
     b.g["x"] = func(n: *N) -> *N {
         return new N(n.v, n);
     };
     churn(500);
-    output(b.g["x"](new N(3, nil)).next.v);
+    println(b.g["x"](new N(3, nil)).next.v);
     let v: vector<int>;
     v.push(1);
     v.push(2);
     let x, y = evalorder(v);
-    output(x, y);
+    println(x, y);
     let a1 = new N(1, nil);
     let a2 = new N(2, nil);
     for (let i = 0; i < 101; i += 1) {
@@ -219,18 +219,18 @@ main {
         churn(3);
     }
 
-    output(a1.v, a2.v);
+    println(a1.v, a2.v);
     let sa: vector<string>;
     sa.push("a");
     sa.push("b");
     sa[0], sa[1] = sa[1], sa[0];
-    output(sa[0], sa[1]);
+    println(sa[0], sa[1]);
     a1.v, a1.next = 7, a2;
-    output(a1.v, a1.next.v);
+    println(a1.v, a1.next.v);
     let s1 = "l";
     let s2 = "r";
     s1, s2 = s2 + "1", s1;
-    output(s1, s2);
+    println(s1, s2);
     let ch: channel<func(int) -> int, 4>;
     for (let i = 0; i < 4; i += 1) {
         spawn {
@@ -249,11 +249,11 @@ main {
         t += f(10) * ok;
     }
 
-    output(t);
+    println(t);
     if (fs.len() > 0) {
         defer churn(10);
         let e: error = error("abc");
         churn(300);
-        output(e.message());
+        println(e.message());
     }
 }

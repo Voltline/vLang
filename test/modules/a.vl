@@ -18,7 +18,7 @@ class Base {
     }
 
     ~Base() {
-        output("~Base", this.id);
+        println("~Base", this.id);
     }
 }
 

@@ -318,15 +318,3 @@ char* vlang_os_read_stdin(int32_t* out_len)
     if (out_len) *out_len = (int32_t)len;
     return buf;
 }
-
-int32_t vlang_os_stoi(const char* s)
-{
-    if (!s) return 0;
-    return (int32_t)atoi(s);
-}
-
-int32_t vlang_os_print(const char* data, int32_t len)
-{
-    if (!data || len <= 0) return 0;
-    return (int32_t)fwrite(data, 1, (size_t)len, stdout);
-}

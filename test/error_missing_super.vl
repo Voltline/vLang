@@ -14,4 +14,4 @@ class B extends A {
     B() { }
 }
 
-main { }
+func main() { }

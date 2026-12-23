@@ -41,8 +41,8 @@ func descend(p: *Pair, n: int) -> int {
 }
 
 func main() -> int {
-    output(new Pair(1, 10).sum());
-    output(descend(new Pair(3, 1), 500));
+    println(new Pair(1, 10).sum());
+    println(descend(new Pair(3, 1), 500));
     for (let i = 0; i < 3000; i += 1) {
         let x: *Noisy = new Noisy();
         let y: *Noisy = new Noisy();
@@ -51,12 +51,12 @@ func main() -> int {
     }
     gc_collect();
     gc_collect();
-    if (gc_count() < 100) { output("collected"); }
+    if (gc_count() < 100) { println("collected"); }
 
     let n: *Noisy = new Noisy();
     let alias = n;
     delete n;
-    if (n == nil && alias != nil && alias.label == "") { output("deleted"); }
+    if (n == nil && alias != nil && alias.label == "") { println("deleted"); }
 
     let ok = 1;
     for (let i = 0; i < 300; i += 1) {
@@ -65,6 +65,6 @@ func main() -> int {
         descend(t.p, 3);
         if (s.p.sum() != 3 * i + 3 || t.v.get(0).v != i + 1) { ok = 0; }
     }
-    output(ok);
+    println(ok);
     return 0;
 }

@@ -5,9 +5,9 @@ class Obj {
 }
 
 func search(limit: int) -> string {
-    let prefix = "p" + itos(limit);
+    let prefix = f"p{limit}";
     for (let i = 0; i < 100; i += 1) {
-        let s = prefix + itos(i);
+        let s = prefix + f"{i}";
         if (i % 2 == 0) {
             let t = s + "even";
             if (i < 4) { continue; }
@@ -15,7 +15,7 @@ func search(limit: int) -> string {
         }
         while (1 == 1) {
             let u = s + "loop";
-            if (strlen(u) > 0) { let w = u; break; }
+            if (u.len() > 0) { let w = u; break; }
         }
     }
     return prefix;
@@ -26,7 +26,7 @@ func outer(arr: [3]) -> int {
     let log = "";
     func add(n: int) -> int {
         total += n;
-        log += itos(n);
+        log += f"{n}";
         return total;
     }
     func twice(n: int) -> int {
@@ -35,32 +35,32 @@ func outer(arr: [3]) -> int {
         return deeper();
     }
     let r = twice(5);
-    output(r, total, log, arr[0]);
+    println(r, total, log, arr[0]);
     func count(n: int) -> int {
         if (n == 0) { return 0; }
         total += 1;
         return count(n - 1) + 1;
     }
-    output(count(4), total);
+    println(count(4), total);
     return total;
 }
 
 func make(v: int) -> *Obj { let o: *Obj = new Obj(v); return o; }
 
 func main() -> int {
-    output(search(10), search(200));
+    println(search(10), search(200));
     let x = 1;
     if (x == 1) {
         let y = x + 1;
         let x = x + 10;
         x = x + y;
-        output(x);
+        println(x);
     }
-    output(x);
+    println(x);
 
     let a: [3];
     a[0] = 10; a[1] = 20; a[2] = 30;
-    output(outer(a));
+    println(outer(a));
 
     let sum = 0;
     for (let i = 0; i < 3000; i += 1) {
@@ -70,6 +70,6 @@ func main() -> int {
         if (i == 2000) { break; }
         sum += make(o.v).v - o.v + 1;
     }
-    output(sum);
+    println(sum);
     return 0;
 }

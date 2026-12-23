@@ -17,4 +17,4 @@ class B extends A {
     }
 }
 
-main { }
+func main() { }

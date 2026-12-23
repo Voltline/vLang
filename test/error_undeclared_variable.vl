@@ -1,6 +1,4 @@
-program errorUndeclaredVariable {
-    main {
-        let a = 1;
-        b = a + 2;
-    }
+func main() {
+    let a = 1;
+    b = a + 2;
 }

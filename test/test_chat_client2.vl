@@ -1,29 +1,27 @@
 // Auto-test client: sends scripted messages for automated testing
-program chat_auto_client {
-    import net;
-    import std;
+import net;
+import std;
 
-    main {
-        let fd = net.tcp_connect("127.0.0.1", 10000);
-        if (fd < 0) {
-            printf("Failed to connect\n");
-            std.exit(1);
-        };
+func main() {
+    let fd = net.tcp_connect("127.0.0.1", 10000);
+    if (fd < 0) {
+        println("Failed to connect");
+        std.exit(1);
+    };
 
-        // receive welcome
-        let welcome = net.tcp_recv(fd, 4096);
-        printf("%s\n", welcome);
+    // receive welcome
+    let welcome = net.tcp_recv(fd, 4096);
+    println(welcome);
 
-        // send a test message
-        std.sleep_ms(300);
-        net.tcp_send(fd, "Hello from auto client!");
+    // send a test message
+    std.sleep_ms(300);
+    net.tcp_send(fd, "Hello from auto client!");
 
-        // receive broadcast of own message
-        let echo = net.tcp_recv(fd, 4096);
-        printf("%s\n", echo);
+    // receive broadcast of own message
+    let echo = net.tcp_recv(fd, 4096);
+    println(echo);
 
-        std.sleep_ms(300);
-        net.close(fd);
-        printf("Auto client done\n");
-    }
+    std.sleep_ms(300);
+    net.close(fd);
+    println("Auto client done");
 }

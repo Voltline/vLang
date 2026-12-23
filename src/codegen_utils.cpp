@@ -124,11 +124,6 @@ void ensureStringRuntimeDeclared(CodeGenContext& ctx) {
         ctx.module.getOrInsertFunction("vlang_readln",
             llvm::FunctionType::get(i8PtrTy, { i32PtrTy }, false));
     }
-    // vlang_itos(val: i32, out_len: i32*) -> i8*
-    if (!ctx.module.getFunction("vlang_itos")) {
-        ctx.module.getOrInsertFunction("vlang_itos",
-            llvm::FunctionType::get(i8PtrTy, { i32Ty, i32PtrTy }, false));
-    }
 }
 
 // ===== 内部工具函数 =====
@@ -338,7 +333,8 @@ TypeInfo evaluateExprType(const Expr* expr)
     if (!expr) return TypeInfo{ SymbolKind::Invalid, {}, 0 };
     if (auto num = dynamic_cast<const NumberExpr*>(expr)) {
         TypeInfo type{ SymbolKind::Int, {}, 0, false, "" };
-        if (num->value != static_cast<int32_t>(num->value)) type.intBits = 64;
+        if (num->intBits) type.intBits = num->intBits;
+        else if (num->value != static_cast<int32_t>(num->value)) type.intBits = 64;
         return type;
     }
     if (dynamic_cast<const FloatNumberExpr*>(expr)) {
@@ -350,13 +346,14 @@ TypeInfo evaluateExprType(const Expr* expr)
     if (dynamic_cast<const StringLiteralExpr*>(expr)) {
         return TypeInfo{ SymbolKind::String, {}, 0, false };
     }
-    if (dynamic_cast<const StrlenExpr*>(expr)) {
-        return TypeInfo{ SymbolKind::Int, {}, 0, false };
+    if (dynamic_cast<const FormatExpr*>(expr)) return TypeInfo{ SymbolKind::String, {}, 0, false };
+    if (dynamic_cast<const PrintExpr*>(expr)) {
+        TypeInfo type{ SymbolKind::Invalid, {}, 0 };
+        type.isVoid = true;
+        return type;
     }
+    if (auto* list = dynamic_cast<const ListExpr*>(expr)) return list->type;
     if (dynamic_cast<const ReadlnExpr*>(expr)) {
-        return TypeInfo{ SymbolKind::String, {}, 0, false };
-    }
-    if (dynamic_cast<const ItosExpr*>(expr)) {
         return TypeInfo{ SymbolKind::String, {}, 0, false };
     }
     if (dynamic_cast<const TypenameExpr*>(expr)) {
@@ -481,16 +478,24 @@ TypeInfo evaluateExprType(const Expr* expr)
         if (isContainerType(targetType)) {
             static const std::set<std::string> elemMethods{
                 "get", "pop", "front", "back", "pop_front", "pop_back", "recv" };
-            return elemMethods.count(methodCall->method->ident)
-                ? containerElemType(targetType) : TypeInfo{ SymbolKind::Int, {}, 0 };
+            const std::string& mname = methodCall->method->ident;
+            if (elemMethods.count(mname)) return containerElemType(targetType);
+            TypeInfo result{ SymbolKind::Int, {}, 0 };
+            if (mname == "contains" || mname == "closed") result.intBits = 1;
+            return result;
         }
         if (targetType.kind == SymbolKind::String) {
             const std::string& mname = methodCall->method->ident;
-            if (mname == "substr" || mname == "to_upper" || mname == "to_lower" || mname == "replace") {
+            if (mname == "substr" || mname == "to_upper" || mname == "to_lower" || mname == "replace" || mname == "trim") {
                 return TypeInfo{ SymbolKind::String, {}, 0, false };
             }
-            // find, char_at, contains all return int
-            return TypeInfo{ SymbolKind::Int, {}, 0 };
+            TypeInfo result{ SymbolKind::Int, {}, 0 };
+            if (mname == "contains") result.intBits = 1;
+            if (mname == "split") {
+                result.kind = SymbolKind::Vector;
+                result.typeParams.push_back(TypeInfo{ SymbolKind::String, {}, 0 });
+            }
+            return result;
         }
         auto retIt = classMethodReturnTypes.find(targetType.className);
         if (retIt != classMethodReturnTypes.end()) {
@@ -728,6 +733,11 @@ TypeInfo containerKeyType(const TypeInfo& container)
 TypeInfo subscriptElemType(const TypeInfo& base)
 {
     if (isContainerType(base)) return containerElemType(base);
+    if (isStringType(base)) {
+        TypeInfo byte{ SymbolKind::Int, {}, 0 };
+        byte.intBits = 8;
+        return byte;
+    }
     TypeInfo elem{ base.isFloat ? SymbolKind::Float : SymbolKind::Int, {}, 0, base.isFloat };
     elem.intBits = base.intBits;
     if (base.kind == SymbolKind::Pointer && base.pointerLevel > 1) {
@@ -896,144 +906,11 @@ void ensureGCRuntimeDeclared(CodeGenContext& ctx)
     }
 
     // ===== Networking API =====
-    // vlang_net_tcp_listen(i32) → i32
-    if (!ctx.module.getFunction("vlang_net_tcp_listen")) {
-        ctx.module.getOrInsertFunction("vlang_net_tcp_listen",
-            llvm::FunctionType::get(i32Ty, {i32Ty}, false));
-    }
-    // vlang_net_tcp_accept(i32) → i32
-    if (!ctx.module.getFunction("vlang_net_tcp_accept")) {
-        ctx.module.getOrInsertFunction("vlang_net_tcp_accept",
-            llvm::FunctionType::get(i32Ty, {i32Ty}, false));
-    }
-    // vlang_net_tcp_connect(i8*, i32) → i32
-    if (!ctx.module.getFunction("vlang_net_tcp_connect")) {
-        ctx.module.getOrInsertFunction("vlang_net_tcp_connect",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy, i32Ty}, false));
-    }
-    // vlang_net_tcp_send(i32, i8*, i32) → i32
-    if (!ctx.module.getFunction("vlang_net_tcp_send")) {
-        ctx.module.getOrInsertFunction("vlang_net_tcp_send",
-            llvm::FunctionType::get(i32Ty, {i32Ty, i8PtrTy, i32Ty}, false));
-    }
-    // vlang_net_tcp_recv(i32, i32, i32*) → i8*
-    if (!ctx.module.getFunction("vlang_net_tcp_recv")) {
-        auto* i32PtrTy = llvm::PointerType::get(i32Ty, 0);
-        ctx.module.getOrInsertFunction("vlang_net_tcp_recv",
-            llvm::FunctionType::get(i8PtrTy, {i32Ty, i32Ty, i32PtrTy}, false));
-    }
-    // vlang_net_close(i32) → void
-    if (!ctx.module.getFunction("vlang_net_close")) {
-        ctx.module.getOrInsertFunction("vlang_net_close",
-            llvm::FunctionType::get(voidTy, {i32Ty}, false));
-    }
-    // vlang_net_udp_socket() → i32
-    if (!ctx.module.getFunction("vlang_net_udp_socket")) {
-        ctx.module.getOrInsertFunction("vlang_net_udp_socket",
-            llvm::FunctionType::get(i32Ty, {}, false));
-    }
-    // vlang_net_udp_bind(i32, i32) → i32
-    if (!ctx.module.getFunction("vlang_net_udp_bind")) {
-        ctx.module.getOrInsertFunction("vlang_net_udp_bind",
-            llvm::FunctionType::get(i32Ty, {i32Ty, i32Ty}, false));
-    }
-    // vlang_net_udp_sendto(i32, i8*, i32, i8*, i32) → i32
-    if (!ctx.module.getFunction("vlang_net_udp_sendto")) {
-        ctx.module.getOrInsertFunction("vlang_net_udp_sendto",
-            llvm::FunctionType::get(i32Ty, {i32Ty, i8PtrTy, i32Ty, i8PtrTy, i32Ty}, false));
-    }
-    // vlang_net_udp_recvfrom(i32, i32, i32*) → i8*
-    if (!ctx.module.getFunction("vlang_net_udp_recvfrom")) {
-        auto* i32PtrTy = llvm::PointerType::get(i32Ty, 0);
-        ctx.module.getOrInsertFunction("vlang_net_udp_recvfrom",
-            llvm::FunctionType::get(i8PtrTy, {i32Ty, i32Ty, i32PtrTy}, false));
-    }
 
     // ===== OS & Filesystem 运行时函数 (import os;) =====
-    auto* i32PtrTy = llvm::PointerType::get(i32Ty, 0);
     if (!ctx.module.getFunction("vlang_os_init_args")) {
         ctx.module.getOrInsertFunction("vlang_os_init_args",
             llvm::FunctionType::get(voidTy, {i32Ty, i8PtrPtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_argc")) {
-        ctx.module.getOrInsertFunction("vlang_os_argc",
-            llvm::FunctionType::get(i32Ty, {}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_argv")) {
-        ctx.module.getOrInsertFunction("vlang_os_argv",
-            llvm::FunctionType::get(i8PtrTy, {i32Ty, i32PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_getenv")) {
-        ctx.module.getOrInsertFunction("vlang_os_getenv",
-            llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i32PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_getpid")) {
-        ctx.module.getOrInsertFunction("vlang_os_getpid",
-            llvm::FunctionType::get(i32Ty, {}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_getcwd")) {
-        ctx.module.getOrInsertFunction("vlang_os_getcwd",
-            llvm::FunctionType::get(i8PtrTy, {i32PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_chdir")) {
-        ctx.module.getOrInsertFunction("vlang_os_chdir",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_read_file")) {
-        ctx.module.getOrInsertFunction("vlang_os_read_file",
-            llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i32PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_write_file")) {
-        ctx.module.getOrInsertFunction("vlang_os_write_file",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy, i8PtrTy, i32Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_append_file")) {
-        ctx.module.getOrInsertFunction("vlang_os_append_file",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy, i8PtrTy, i32Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_exists")) {
-        ctx.module.getOrInsertFunction("vlang_os_exists",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_is_dir")) {
-        ctx.module.getOrInsertFunction("vlang_os_is_dir",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_file_size")) {
-        ctx.module.getOrInsertFunction("vlang_os_file_size",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_mkdir")) {
-        ctx.module.getOrInsertFunction("vlang_os_mkdir",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_remove")) {
-        ctx.module.getOrInsertFunction("vlang_os_remove",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_rename")) {
-        ctx.module.getOrInsertFunction("vlang_os_rename",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_list_dir")) {
-        ctx.module.getOrInsertFunction("vlang_os_list_dir",
-            llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i32PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_spawn")) {
-        ctx.module.getOrInsertFunction("vlang_os_spawn",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_read_stdin")) {
-        ctx.module.getOrInsertFunction("vlang_os_read_stdin",
-            llvm::FunctionType::get(i8PtrTy, {i32PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_stoi")) {
-        ctx.module.getOrInsertFunction("vlang_os_stoi",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_os_print")) {
-        ctx.module.getOrInsertFunction("vlang_os_print",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy, i32Ty}, false));
     }
 }
 
@@ -1571,8 +1448,9 @@ bool mayRunCode(const Expr* expr)
     if (auto* e = dynamic_cast<const UnaryExpr*>(expr)) return mayRunCode(e->rhs.get());
     if (auto* e = dynamic_cast<const DereferenceExpr*>(expr)) return mayRunCode(e->pointerExpr.get());
     if (auto* e = dynamic_cast<const AddressOfExpr*>(expr)) return mayRunCode(e->target.get());
-    if (auto* e = dynamic_cast<const StrlenExpr*>(expr)) return mayRunCode(e->target.get());
-    if (auto* e = dynamic_cast<const ItosExpr*>(expr)) return mayRunCode(e->value.get());
+    if (auto* e = dynamic_cast<const FormatExpr*>(expr)) {
+        return std::any_of(e->parts.begin(), e->parts.end(), [](const auto& p) { return mayRunCode(p.value.get()); });
+    }
     if (auto* e = dynamic_cast<const ArraySubscriptExpr*>(expr)) {
         return mayRunCode(e->array.get()) || std::any_of(e->subscript.begin(), e->subscript.end(), [](const auto& i) { return mayRunCode(i.get()); });
     }
@@ -1861,8 +1739,10 @@ bool isLValue(const Expr* expr)
         return !symbol || symbol->kind != SymbolKind::Function;
     }
     if (auto* member = dynamic_cast<const MemberAccessExpr*>(expr)) return !member->symbol;
-    return false
-        || dynamic_cast<const ArraySubscriptExpr*>(expr) || dynamic_cast<const DereferenceExpr*>(expr);
+    if (auto* subscript = dynamic_cast<const ArraySubscriptExpr*>(expr)) {
+        return !isStringType(evaluateExprType(subscript->array.get())); // 字符串不可修改
+    }
+    return dynamic_cast<const DereferenceExpr*>(expr);
 }
 
 llvm::Value* emitAddress(const Expr* expr, CodeGenContext& ctx, llvm::Value** owner)
@@ -2095,9 +1975,23 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
 
     // C 函数：字符串以 char* 传递，写出数据的内置函数在末尾附带长度
     static const std::set<std::string> takesLength{
-        "vlang_os_write_file", "vlang_os_append_file", "vlang_os_print", "vlang_net_tcp_send", "vlang_net_udp_sendto" };
+        "vlang_os_write_file", "vlang_os_append_file", "vlang_net_tcp_send", "vlang_net_udp_sendto" };
     if (function->isBuiltin) ensureGCRuntimeDeclared(ctx);
     llvm::Function* callee = ctx.module.getFunction(function->llvmName);
+    if (!callee && function->isBuiltin) {
+        // 运行时函数：字符串以 char* 传入（写出数据的附带长度），返回字符串时末参为长度
+        auto cType = [&](const TypeInfo& type) -> llvm::Type* {
+            if (type.isVoid && type.pointerLevel == 0) return voidTy(ctx);
+            if (isStringType(type)) return ptrTy(ctx);
+            llvm::Type* ty = typeInfoToLLVMValueType(type, ctx.context);
+            return ty->isIntegerTy() && ty->getIntegerBitWidth() < 32 ? i32Ty(ctx) : ty;
+        };
+        std::vector<llvm::Type*> types;
+        for (const auto& type : function->paramTypes) types.push_back(cType(type));
+        if (takesLength.count(function->llvmName)) types.push_back(i32Ty(ctx));
+        if (isStringType(function->returnType)) types.push_back(ptrTy(ctx));
+        callee = llvm::cast<llvm::Function>(runtimeFn(ctx, function->llvmName, cType(function->returnType), types).getCallee());
+    }
     if (!callee) {
         node.reportError("函数: " + function->name + " LLVM 声明未找到");
         return nullptr;

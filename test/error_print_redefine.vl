@@ -1,0 +1,1 @@
+func println(x: int) { } func main() { }

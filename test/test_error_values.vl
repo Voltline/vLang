@@ -15,7 +15,7 @@ func both(p: string) -> (string, error) {
 }
 
 func chk(n: int) -> error {
-    defer output("chk done ", n);
+    defer println("chk done ", n);
     if (n < 0) {
         return error("neg");
     }
@@ -25,7 +25,7 @@ func chk(n: int) -> error {
 
 func only(n: int) -> error {
     try chk(n);
-    output("passed");
+    println("passed");
     return nil;
 }
 
@@ -61,53 +61,53 @@ func fwd() -> (int, string) {
     return pair();
 }
 
-main {
+func main() {
     let text, err = load("/no/such/file");
     if (err != nil) {
-        output(err.message());
+        println(err.message());
     }
 
     let t2, err = both("/no/such/file2");
-    output(strlen(t2), err.message());
+    println(t2.len(), err.message());
     let e = only(-1);
-    output(e.message());
+    println(e.message());
     let e2 = only(1);
-    output(e2 == nil);
+    println(e2 == nil);
     let x, v, err3 = use(3);
-    output(x, v[0], v[1], err3 == nil);
+    println(x, v[0], v[1], err3 == nil);
     x, v, err3 = use(1);
-    output(x, v.len(), err3.message());
+    println(x, v.len(), err3.message());
     let a = 1;
     let b = 2;
     a, b = b, a;
-    output(a, b);
+    println(a, b);
     let n, s = fwd();
-    output(n, s);
+    println(n, s);
     _, s = fwd();
     let _, q = pair();
-    output(q);
+    println(q);
     let _ = pair();
     if (true) {
-        defer output("d1");
+        defer println("d1");
         defer {
-            output("d2");
+            println("d2");
             let z = "in" + s;
-            output(z);
+            println(z);
         }
-        output("body");
+        println("body");
     }
 
     for (let i = 0; i < 3; i += 1) {
-        defer output("loop ", i);
+        defer println("loop ", i);
         if (i == 1) {
             continue;
         }
         if (i == 2) {
             break;
         }
-        output("it");
+        println("it");
     }
 
-    defer output("main end");
-    output("last");
+    defer println("main end");
+    println("last");
 }

@@ -46,9 +46,8 @@ llvm::Function* Func::declare(CodeGenContext& ctx) const
         argTypes.insert(argTypes.end(), needsOwner(typeInfoFromSymbol(captured)) ? 2 : 1,
                         llvm::PointerType::get(ctx.context, 0));
     }
-    // 重名由 LLVM 自动加后缀；C 入口占用 main 这一名称
-    std::string llvmName = symbol->llvmName.empty() ? name->ident : symbol->llvmName;
-    if (llvmName == "main") llvmName = "main.nested";
+    // 重名由 LLVM 自动加后缀；加前缀避免覆盖 C 库中的同名函数
+    const std::string llvmName = symbol->llvmName.empty() ? "vl." + name->ident : symbol->llvmName;
     llvm::Function* function = llvm::Function::Create(
         llvm::FunctionType::get(returnLLVMType(returnType, ctx), argTypes, false),
         llvm::Function::ExternalLinkage, llvmName, ctx.module);

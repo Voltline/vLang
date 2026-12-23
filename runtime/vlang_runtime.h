@@ -71,6 +71,7 @@ void*   vlang_map_get(void* map, const void* key);
 int32_t vlang_map_contains(void* map, const void* key);
 void    vlang_map_erase(void* map, const void* key);
 int64_t vlang_map_len(void* map);
+void*   vlang_map_next(void* map, int64_t* position); /* 下一个键的地址，遍历完返回 NULL */
 
 /* ===== Deque API ===== */
 
@@ -148,11 +149,26 @@ char*   vlang_string_to_lower(const char* data, int32_t data_len, int32_t* out_l
 char*   vlang_string_replace(const char* data, int32_t data_len, const char* old_s, int32_t old_len, const char* new_s, int32_t new_len, int32_t* out_len);
 int32_t vlang_string_contains(const char* haystack, int32_t h_len, const char* needle, int32_t n_len);
 char*   vlang_readln(int32_t* out_len);
-char*   vlang_itos(int32_t val, int32_t* out_len);
-char*   vlang_i64tos(int64_t val, int32_t* out_len);
+int32_t vlang_last_ok(void);
+int64_t vlang_parse_int(const char* s);
+int32_t vlang_string_at(const char* data, int32_t len, int64_t index);
+char*   vlang_string_trim(const char* data, int32_t len, int32_t* out_len);
+void*   vlang_string_split(const char* data, int32_t len, const char* sep, int32_t sep_len);
 char*   vlang_string_dup(const char* data, int32_t len);
 char*   vlang_string_concat(const char* a, int32_t a_len, const char* b, int32_t b_len, int32_t* out_len);
 int32_t vlang_string_eq(const char* a, int32_t a_len, const char* b, int32_t b_len);
+
+/* 格式化缓冲区：new 之后依次追加，以 end（得到字符串）或 print（写出）结束。
+ * align 为 '<'、'>' 或 0；type 为格式字母或 0；precision < 0 表示未指定 */
+void*   vlang_fmt_new(void);
+void    vlang_fmt_text(void* fmt, const char* data, int32_t len);
+void    vlang_fmt_str(void* fmt, const char* data, int32_t len, int32_t align, int32_t width, int32_t precision);
+void    vlang_fmt_bool(void* fmt, int32_t value, int32_t align, int32_t width);
+void    vlang_fmt_int(void* fmt, int64_t value, int32_t bits, int32_t type, int32_t align, int32_t zero, int32_t width);
+void    vlang_fmt_float(void* fmt, double value, int32_t type, int32_t align, int32_t zero, int32_t width, int32_t precision);
+void    vlang_fmt_ptr(void* fmt, const void* value, int32_t align, int32_t width);
+char*   vlang_fmt_end(void* fmt, int32_t* out_len);
+void    vlang_fmt_print(void* fmt, int32_t to_stderr);
 
 /* ===== Clock API ===== */
 
@@ -186,8 +202,6 @@ int32_t vlang_os_rename(const char* old_path, const char* new_path);
 char*   vlang_os_list_dir(const char* path, int32_t* out_len);
 int32_t vlang_os_spawn(const char* path);
 char*   vlang_os_read_stdin(int32_t* out_len);
-int32_t vlang_os_stoi(const char* s);
-int32_t vlang_os_print(const char* data, int32_t len);
 
 #ifdef __cplusplus
 }

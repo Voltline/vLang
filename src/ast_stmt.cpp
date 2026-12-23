@@ -332,10 +332,11 @@ llvm::Value* MultiDeclareStmt::codeGen(CodeGenContext& ctx) const
         llvm::Value* channel = static_cast<const MethodCallExpr*>(expr.get())->target->codeGen(ctx);
         if (!channel) return nullptr;
         types = { containerElemType(channelTypeInfo), TypeInfo{ SymbolKind::Int, {} } };
+        types[1].intBits = 1;
         llvm::AllocaInst* slot = createEntryAlloca(ctx, typeInfoToLLVMValueType(types[0], ctx.context), "recv.elem");
         llvm::Value* ok = ctx.builder.CreateCall(ctx.module.getFunction("vlang_channel_recv_ok"), { channel, slot });
         if (types[0].pointerLevel > 0) markGCTemps(ctx);
-        values = { trackOwned(loadValue(slot, types[0], ctx), types[0], ctx), ok };
+        values = { trackOwned(loadValue(slot, types[0], ctx), types[0], ctx), ctx.builder.CreateIsNotNull(ok) };
     } else {
         llvm::Value* val = expr->codeGen(ctx);
         const TypeInfo type = evaluateExprType(expr.get());
@@ -439,261 +440,89 @@ void DeferStmt::run(CodeGenContext& ctx) const
     emitScopeCleanup(ctx);
 }
 
-// ===== ForRangeChannel 语句 =====
-ForRangeChannelStmt::ForRangeChannelStmt(const std::string& valName,
-                                         std::unique_ptr<Expr> channel,
-                                         std::unique_ptr<StmtList> body)
-    : valName(valName), channel(std::move(channel)), body(std::move(body)) {}
+// ===== for x in ... 语句 =====
+ForInStmt::ForInStmt(const std::string& valName, std::unique_ptr<Expr> iterable, std::unique_ptr<StmtList> body)
+    : valName(valName), iterable(std::move(iterable)), body(std::move(body)) {}
 
-void ForRangeChannelStmt::print(int indent) const
+void ForInStmt::print(int indent) const
 {
-    std::cout << std::string(indent, ' ') << "ForRangeChannel: " << valName << std::endl;
-    channel->print(indent + 2);
+    std::cout << std::string(indent, ' ') << "ForIn(" << valName << ")" << std::endl;
+    iterable->print(indent + 2);
     body->print(indent + 2);
 }
 
-// 求值 channel 表达式并在当前清理作用域内持有一个引用，返回保存它的变量
-static llvm::Value* holdChannel(const Expr* channel, const TypeInfo& type, CodeGenContext& ctx)
+// 求值容器、字符串或 channel 并在当前清理作用域内持有一个引用，返回保存它的变量
+static llvm::AllocaInst* holdValue(const Expr* expr, const TypeInfo& type, CodeGenContext& ctx)
 {
-    llvm::Value* ptr = takeOwned(channel->codeGen(ctx), type, ctx);
+    llvm::Value* ptr = takeOwned(expr->codeGen(ctx), type, ctx);
     if (!ptr) return nullptr;
-    llvm::AllocaInst* slot = createEntryAlloca(ctx, ptr->getType(), "ch.held");
+    llvm::AllocaInst* slot = createEntryAlloca(ctx, ptr->getType(), "held");
     ctx.builder.CreateStore(ptr, slot);
     bindVariable(slot, type, ctx);
     return slot;
 }
 
-llvm::Value* ForRangeChannelStmt::codeGen(CodeGenContext& ctx) const
+llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
 {
     ensureContainerRuntimeDeclared(ctx);
     auto& b = ctx.builder;
     llvm::Function* function = b.GetInsertBlock()->getParent();
-    auto* condBlock = llvm::BasicBlock::Create(ctx.context, "forch.cond", function);
-    auto* bodyBlock = llvm::BasicBlock::Create(ctx.context, "forch.body", function);
-    auto* afterBlock = llvm::BasicBlock::Create(ctx.context, "forch.after", function);
+    auto* condBlock = llvm::BasicBlock::Create(ctx.context, "forin.cond", function);
+    auto* bodyBlock = llvm::BasicBlock::Create(ctx.context, "forin.body", function);
+    auto* afterBlock = llvm::BasicBlock::Create(ctx.context, "forin.after", function);
 
     ctx.pushCleanupScope();
-    llvm::Value* channelSlot = holdChannel(channel.get(), channelTypeInfo, ctx);
-    if (!channelSlot) return nullptr;
+    llvm::AllocaInst* source = holdValue(iterable.get(), iterableType, ctx);
+    if (!source) return nullptr;
     flushTemps(ctx);
-    TypeInfo elem = containerElemType(channelTypeInfo);
-    llvm::AllocaInst* val = createEntryAlloca(ctx, typeInfoToLLVMValueType(elem, ctx.context), valName);
+    llvm::AllocaInst* val = createEntryAlloca(ctx, typeInfoToLLVMValueType(elemType, ctx.context), valName);
     loopBodyScope->lookupLocal(valName)->addr = val;
+    llvm::AllocaInst* position = createEntryAlloca(ctx, b.getInt64Ty(), "forin.pos");
+    b.CreateStore(b.getInt64(0), position);
     b.CreateBr(condBlock);
 
-    // 关闭且取空时退出；此时得到的是零值，无需释放
     b.SetInsertPoint(condBlock);
-    llvm::Value* ok = b.CreateCall(ctx.module.getFunction("vlang_channel_recv_ok"),
-                                   { b.CreateLoad(b.getPtrTy(), channelSlot), val }, "forch.ok");
-    b.CreateCondBr(b.CreateIsNotNull(ok), bodyBlock, afterBlock);
+    llvm::Value* held = b.CreateLoad(source->getAllocatedType(), source);
+    llvm::Value* index = b.CreateLoad(b.getInt64Ty(), position);
+    const bool isChannel = iterableType.kind == SymbolKind::Channel;
+    llvm::Value* more = nullptr;
+    llvm::Value* key = nullptr;
+    if (isChannel) {
+        // 关闭且取空时退出；此时得到的是零值，无需释放
+        more = b.CreateIsNotNull(b.CreateCall(ctx.module.getFunction("vlang_channel_recv_ok"), { held, val }));
+    } else if (iterableType.kind == SymbolKind::Map) {
+        key = b.CreateCall(runtimeFn(ctx, "vlang_map_next", b.getPtrTy(), { b.getPtrTy(), b.getPtrTy() }), { held, position }, "map.key");
+        more = b.CreateIsNotNull(key);
+    } else {
+        // 每轮重新取长度：循环体可以增删元素
+        llvm::Value* length = isStringType(iterableType)
+            ? b.CreateSExt(stringLen(held, ctx), b.getInt64Ty())
+            : b.CreateCall(ctx.module.getFunction(iterableType.kind == SymbolKind::Deque ? "vlang_deque_len" : "vlang_vector_len"), { held });
+        more = b.CreateICmpSLT(index, length);
+    }
+    b.CreateCondBr(more, bodyBlock, afterBlock);
 
     b.SetInsertPoint(bodyBlock);
     emitLoopBody(body.get(), afterBlock, condBlock, ctx, [&] {
-        bindVariable(val, elem, ctx);
-        if (elem.pointerLevel > 0) markGCTemps(ctx);
+        if (!isChannel) {
+            llvm::Value* elem = nullptr;
+            if (key) {
+                elem = loadValue(key, elemType, ctx);
+            } else {
+                b.CreateStore(b.CreateAdd(index, b.getInt64(1)), position);
+                elem = isStringType(iterableType)
+                    ? b.CreateLoad(b.getInt8Ty(), b.CreateGEP(b.getInt8Ty(), stringData(held, ctx), index))
+                    : loadValue(emitElementPointer(held, iterableType, index, ctx), elemType, ctx);
+            }
+            b.CreateStore(takeOwned(elem, elemType, ctx), val);
+        }
+        bindVariable(val, elemType, ctx);
+        if (isChannel && elemType.pointerLevel > 0) markGCTemps(ctx);
         flushTemps(ctx);
     });
 
     b.SetInsertPoint(afterBlock);
     emitScopeCleanup(ctx);
-    return nullptr;
-}
-
-// ===== 输入语句节点 =====
-InputStmt::InputStmt(std::vector<std::unique_ptr<Expr>> idents)
-    : idents(std::move(idents)) {}
-
-void InputStmt::print(int indent) const 
-{
-    std::cout << std::string(indent, ' ') << "Input" << std::endl;
-    for (const auto& ident: idents) {
-        ident->print(indent + 2);
-    }
-}
-
-// 把 scanf 能直接写入的临时变量与目标变量关联：bool / byte 比 %d 写入的宽度窄，须经 int 中转
-struct ScanTarget {
-    llvm::Value* addr;
-    TypeInfo type;
-    llvm::AllocaInst* tmp;
-};
-
-static ScanTarget prepareScanTarget(const Expr* expr, CodeGenContext& ctx)
-{
-    auto& b = ctx.builder;
-    ScanTarget target{ emitAddress(expr, ctx), evaluateExprType(expr), nullptr };
-    if (!target.addr) return target;
-    if (target.type.kind != SymbolKind::Int && target.type.kind != SymbolKind::Float) {
-        expr->reportError("此处仅支持输入数值变量");
-        target.addr = nullptr;
-        return target;
-    }
-    llvm::Type* valueType = typeInfoToLLVMValueType(target.type, ctx.context);
-    bool narrow = valueType->isIntegerTy() && valueType->getIntegerBitWidth() < 32;
-    llvm::Type* tmpType = narrow ? b.getInt32Ty() : valueType;
-    target.tmp = createEntryAlloca(ctx, tmpType, "scan.tmp");
-    // 输入失败时保留原值
-    b.CreateStore(castValueToType(b.CreateLoad(valueType, target.addr), tmpType, ctx), target.tmp);
-    return target;
-}
-
-static void finishScanTarget(const ScanTarget& target, CodeGenContext& ctx)
-{
-    llvm::Value* val = ctx.builder.CreateLoad(target.tmp->getAllocatedType(), target.tmp);
-    ctx.builder.CreateStore(castValueToType(val, typeInfoToLLVMValueType(target.type, ctx.context), ctx), target.addr);
-}
-
-llvm::Value* InputStmt::codeGen(CodeGenContext& ctx) const
-{
-    auto& b = ctx.builder;
-    llvm::Function* scanfFunc = ctx.module.getFunction("scanf");
-    for (const auto& expr : idents) {
-        TypeInfo type = evaluateExprType(expr.get());
-        if (isStringType(type)) {
-            // 读取一个以空白分隔的单词；读取失败得到空串
-            ensureStringRuntimeDeclared(ctx);
-            llvm::Value* addr = emitAddress(expr.get(), ctx);
-            if (!addr) return nullptr;
-            llvm::Value* buf = b.CreateCall(ctx.module.getFunction("malloc"), { b.getInt64(1024) }, "input.buf");
-            b.CreateStore(b.getInt8(0), buf);
-            b.CreateCall(scanfFunc, { b.CreateGlobalString("%1023s"), buf });
-            llvm::Value* len = b.CreateTrunc(b.CreateCall(ctx.module.getFunction("strlen"), { buf }), b.getInt32Ty());
-            emitReplace(addr, buildString(len, buf, ctx), type, nullptr, ctx);
-            continue;
-        }
-        ScanTarget target = prepareScanTarget(expr.get(), ctx);
-        if (!target.addr) return nullptr;
-        const char* format = type.kind == SymbolKind::Float ? "%f" : type.intBits == 64 ? "%lld" : "%d";
-        b.CreateCall(scanfFunc, { b.CreateGlobalString(format), target.tmp });
-        finishScanTarget(target, ctx);
-    }
-    return nullptr;
-}
-
-// ===== 输出语句节点 =====
-OutputStmt::OutputStmt(std::vector<std::unique_ptr<Expr>> idents)
-    : idents(std::move(idents)) {}
-
-OutputStmt::OutputStmt(std::unique_ptr<ArgList> args)
-    : idents(std::move(args->args)) {}
-
-void OutputStmt::print(int indent) const 
-{
-    std::cout << std::string(indent, ' ') << "Output" << std::endl;
-    for (const auto& ident: idents) {
-        ident->print(indent + 2);
-    }
-}
-
-// 求值表达式列表，保证先求值的借用值在后续求值期间有效
-static bool emitValueList(const std::vector<std::unique_ptr<Expr>>& exprs, std::vector<llvm::Value*>& out, CodeGenContext& ctx)
-{
-    for (size_t i = 0; i < exprs.size(); ++i) {
-        llvm::Value* val = exprs[i]->codeGen(ctx);
-        if (!val) return false;
-        bool laterMayRun = std::any_of(exprs.begin() + static_cast<std::ptrdiff_t>(i) + 1, exprs.end(),
-                                       [](const auto& e) { return mayRunCode(e.get()); });
-        out.push_back(stabilize(val, exprs[i].get(), laterMayRun, ctx));
-    }
-    return true;
-}
-
-// 转换为可传给 printf 可变参数的值：字符串取 char*，窄整数提升为 int，float 提升为 double
-static llvm::Value* toVararg(llvm::Value* val, CodeGenContext& ctx)
-{
-    llvm::Type* ty = val->getType();
-    if (ty == getVlangStringType(ctx.context)) return stringData(val, ctx);
-    if (ty->isFloatTy()) return ctx.builder.CreateFPExt(val, ctx.builder.getDoubleTy());
-    if (ty->isIntegerTy() && ty->getIntegerBitWidth() < 32) return castValueToType(val, ctx.builder.getInt32Ty(), ctx);
-    return val;
-}
-
-llvm::Value* OutputStmt::codeGen(CodeGenContext& ctx) const
-{
-    std::vector<llvm::Value*> values;
-    if (!emitValueList(idents, values, ctx)) return nullptr;
-
-    std::string format;
-    std::vector<llvm::Value*> printfArgs;
-    for (auto* val : values) {
-        if (!format.empty()) format += " ";
-        bool isString = val->getType() == getVlangStringType(ctx.context);
-        if (val->getType()->isAggregateType() && !isString) {
-            reportError("output 不支持输出类实例");
-            return nullptr;
-        }
-        val = toVararg(val, ctx);
-        if (val->getType()->isPointerTy() && !isString) val = castValueToType(val, ctx.builder.getInt32Ty(), ctx);
-        format += isString ? "%s" : val->getType()->isDoubleTy() ? "%f" : val->getType()->isIntegerTy(64) ? "%lld" : "%d";
-        printfArgs.push_back(val);
-    }
-    if (format.empty()) return nullptr;
-    printfArgs.insert(printfArgs.begin(), ctx.builder.CreateGlobalString(format + "\n"));
-    ctx.builder.CreateCall(ctx.module.getFunction("printf"), printfArgs);
-    return nullptr;
-}
-
-// ===== printf 语句（C 风格格式化输出） =====
-PrintfStmt::PrintfStmt(std::unique_ptr<ArgList> args)
-    : idents(std::move(args->args)) {}
-
-void PrintfStmt::print(int indent) const
-{
-    std::cout << std::string(indent, ' ') << "Printf" << std::endl;
-    for (const auto& ident: idents) {
-        ident->print(indent + 2);
-    }
-}
-
-llvm::Value* PrintfStmt::codeGen(CodeGenContext& ctx) const
-{
-    std::vector<llvm::Value*> values;
-    if (idents.empty() || !emitValueList(idents, values, ctx)) return nullptr;
-    for (auto*& val : values) {
-        val = toVararg(val, ctx);
-        if (val->getType()->isAggregateType()) {
-            reportError("printf 不支持输出类实例");
-            return nullptr;
-        }
-    }
-    if (!values[0]->getType()->isPointerTy()) {
-        reportError("printf 的第一个参数必须是格式字符串");
-        return nullptr;
-    }
-    ctx.builder.CreateCall(ctx.module.getFunction("printf"), values);
-    return nullptr;
-}
-
-// ===== scanf 语句（C 风格格式化输入） =====
-ScanfStmt::ScanfStmt(std::unique_ptr<ArgList> args)
-    : idents(std::move(args->args)) {}
-
-void ScanfStmt::print(int indent) const
-{
-    std::cout << std::string(indent, ' ') << "Scanf" << std::endl;
-    for (const auto& ident: idents) {
-        ident->print(indent + 2);
-    }
-}
-
-llvm::Value* ScanfStmt::codeGen(CodeGenContext& ctx) const
-{
-    if (idents.empty()) return nullptr;
-    llvm::Value* format = idents[0]->codeGen(ctx);
-    if (!format) return nullptr;
-    if (format->getType() != getVlangStringType(ctx.context)) {
-        reportError("scanf 的第一个参数必须是格式字符串");
-        return nullptr;
-    }
-    std::vector<llvm::Value*> scanfArgs{ stringData(format, ctx) };
-    std::vector<ScanTarget> targets;
-    for (size_t i = 1; i < idents.size(); i++) {
-        targets.push_back(prepareScanTarget(idents[i].get(), ctx));
-        if (!targets.back().addr) return nullptr;
-        scanfArgs.push_back(targets.back().tmp);
-    }
-    ctx.builder.CreateCall(ctx.module.getFunction("scanf"), scanfArgs);
-    for (const auto& target : targets) finishScanTarget(target, ctx);
     return nullptr;
 }
 
@@ -763,7 +592,7 @@ llvm::Value* SelectStmt::codeGen(CodeGenContext& ctx) const
             defaultCase = &c;
             continue;
         }
-        channels[i] = holdChannel(c.channel.get(), c.channelTypeInfo, ctx);
+        channels[i] = holdValue(c.channel.get(), c.channelTypeInfo, ctx);
         if (!channels[i]) return nullptr;
         TypeInfo elem = containerElemType(c.channelTypeInfo);
         buffers[i] = createEntryAlloca(ctx, typeInfoToLLVMValueType(elem, ctx.context), "select.elem");

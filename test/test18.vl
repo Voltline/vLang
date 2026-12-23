@@ -1,89 +1,87 @@
-program linked_list {
-    class Node {
-        let value: int;
-        let next: *Node;
+class Node {
+    let value: int;
+    let next: *Node;
 
-        Node(v) {
-            this.value = v;
-            this.next = nil;
-        }
-
-        ~Node() {
-        }
+    Node(v) {
+        this.value = v;
+        this.next = nil;
     }
 
-    class List {
-        let head: *Node;
+    ~Node() {
+    }
+}
 
-        List() {
-            this.head = nil;
-        }
+class List {
+    let head: *Node;
 
-        ~List() {
-            let cur: *Node;
-            cur = this.head;
-            while (cur != nil) {
-                let nextNode: *Node;
-                nextNode = cur.next;
-                cur.next = nil;
-                cur = nextNode;
-            };
-        }
+    List() {
+        this.head = nil;
+    }
 
-        func push_front(v) {
-            let n: *Node;
-            n = new Node(v);
-            n.next = this.head;
+    ~List() {
+        let cur: *Node;
+        cur = this.head;
+        while (cur != nil) {
+            let nextNode: *Node;
+            nextNode = cur.next;
+            cur.next = nil;
+            cur = nextNode;
+        };
+    }
+
+    func push_front(v) {
+        let n: *Node;
+        n = new Node(v);
+        n.next = this.head;
+        this.head = n;
+    }
+
+    func push_back(v) {
+        let n: *Node;
+        n = new Node(v);
+        if (this.head == nil) {
             this.head = n;
-        }
-
-        func push_back(v) {
-            let n: *Node;
-            n = new Node(v);
-            if (this.head == nil) {
-                this.head = n;
-            } else {
-                let cur: *Node;
-                cur = this.head;
-                while (cur.next != nil) {
-                    cur = cur.next;
-                };
-                cur.next = n;
-            };
-        }
-
-        func sum() {
+        } else {
             let cur: *Node;
             cur = this.head;
-            let acc = 0;
-            while (cur != nil) {
-                acc = acc + cur.value;
+            while (cur.next != nil) {
                 cur = cur.next;
             };
-            return acc;
-        }
-
-        func output_all() {
-            let cur: *Node;
-            cur = this.head;
-            while (cur != nil) {
-                output(cur.value);
-                cur = cur.next;
-            };
-        }
+            cur.next = n;
+        };
     }
 
-    main {
-        let list: *List;
-        list = new List();
-        let tmp;
-
-        tmp = list.push_back(1);
-        tmp = list.push_back(2);
-        tmp = list.push_front(0);
-        tmp = list.push_back(3);
-        tmp = list.output_all();
-        output(list.sum());
-
+    func sum() {
+        let cur: *Node;
+        cur = this.head;
+        let acc = 0;
+        while (cur != nil) {
+            acc = acc + cur.value;
+            cur = cur.next;
+        };
+        return acc;
     }
+
+    func output_all() {
+        let cur: *Node;
+        cur = this.head;
+        while (cur != nil) {
+            println(cur.value);
+            cur = cur.next;
+        };
+    }
+}
+
+func main() {
+    let list: *List;
+    list = new List();
+    let tmp;
+
+    tmp = list.push_back(1);
+    tmp = list.push_back(2);
+    tmp = list.push_front(0);
+    tmp = list.push_back(3);
+    tmp = list.output_all();
+    println(list.sum());
+
 }

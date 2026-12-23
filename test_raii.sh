@@ -32,6 +32,9 @@ TESTS=(
     "test/test20.vl"
     "test/test_string.vl"
     "test/test_vector_class.vl"
+    "test/test_format.vl"
+    "test/test_list.vl"
+    "test/test_string_ops.vl"
 )
 
 PASS=0

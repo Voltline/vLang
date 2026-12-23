@@ -28,10 +28,6 @@ struct AssignStmt;
 struct IfStmt;
 struct WhileStmt;
 struct ForStmt;
-struct InputStmt;
-struct OutputStmt;
-struct PrintfStmt;
-struct ScanfStmt;
 struct SpawnStmt;
 struct BreakStmt;
 struct ContinueStmt;
@@ -39,7 +35,7 @@ struct ReturnStmt;
 struct MultiDeclareStmt;
 struct MultiAssignStmt;
 struct DeferStmt;
-struct ForRangeChannelStmt;
+struct ForInStmt;
 struct Expr;
 struct BoolExpr;
 struct NumberExpr;
@@ -54,9 +50,7 @@ struct LambdaExpr;
 struct TupleExpr;
 struct TryExpr;
 struct StringLiteralExpr;
-struct StrlenExpr;
 struct ReadlnExpr;
-struct ItosExpr;
 struct TypenameExpr;
 struct FieldCountExpr;
 struct MethodCountExpr;
@@ -216,19 +210,16 @@ struct Program: public ASTNode
     std::string moduleName;    // 被导入模块的唯一名称，主程序为空
     std::vector<std::unique_ptr<Program>> modules; // 主程序持有全部被加载的模块
     std::vector<ImportDecl> imports;
-    bool hasMain = false;
     std::vector<std::unique_ptr<ClassDecl>> classes;
     std::vector<std::unique_ptr<EnumDecl>> enums;
     std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs;
     std::vector<std::unique_ptr<Func>> functions;
-    std::unique_ptr<StmtList> main_body;
 
     Program(std::unique_ptr<IdentExpr> name,
             std::vector<ImportDecl> imports,
             std::vector<std::unique_ptr<ClassDecl>> classes,
             std::vector<std::unique_ptr<EnumDecl>> enums,
             std::vector<std::unique_ptr<Func>> functions,
-            std::unique_ptr<StmtList> main_body,
             std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs = {});
 
     void print(int indent = 0) const override;
@@ -441,56 +432,6 @@ struct ExprStmt: public Stmt
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
-// 输入语句节点
-struct InputStmt: public Stmt
-{
-    std::vector<std::unique_ptr<Expr>> idents;
-
-    InputStmt(std::vector<std::unique_ptr<Expr>> idents);
-
-    void print(int indent = 0) const override;
-
-    llvm::Value* codeGen(CodeGenContext& ctx) const override;
-};
-
-// 输出语句节点
-struct OutputStmt: public Stmt
-{
-    std::vector<std::unique_ptr<Expr>> idents;
-
-    OutputStmt(std::vector<std::unique_ptr<Expr>> idents);
-
-    OutputStmt(std::unique_ptr<ArgList> args);
-
-    void print(int indent = 0) const override;
-
-    llvm::Value* codeGen(CodeGenContext& ctx) const override;
-};
-
-// printf 语句（C 风格格式化输出）
-struct PrintfStmt: public Stmt
-{
-    std::vector<std::unique_ptr<Expr>> idents;   // [0] = 格式串, [1..] = 参数
-
-    PrintfStmt(std::unique_ptr<ArgList> args);
-
-    void print(int indent = 0) const override;
-
-    llvm::Value* codeGen(CodeGenContext& ctx) const override;
-};
-
-// scanf 语句（C 风格格式化输入）
-struct ScanfStmt: public Stmt
-{
-    std::vector<std::unique_ptr<Expr>> idents;   // [0] = 格式串, [1..] = 变量
-
-    ScanfStmt(std::unique_ptr<ArgList> args);
-
-    void print(int indent = 0) const override;
-
-    llvm::Value* codeGen(CodeGenContext& ctx) const override;
-};
-
 // delete 语句（已弃用：RAII 自动管理资源，保留结构体用于兼容）
 struct DeleteStmt: public Stmt
 {
@@ -567,16 +508,17 @@ struct DeferStmt: public Stmt
 };
 
 // range-for channel 语句: for val in ch { ... }
-struct ForRangeChannelStmt: public Stmt
+struct ForInStmt: public Stmt
 {
     std::string valName;              // 循环变量名
-    std::unique_ptr<Expr> channel;    // channel 表达式
+    std::unique_ptr<Expr> iterable;   // 容器、字符串或 channel
     std::unique_ptr<StmtList> body;   // 循环体
-    TypeInfo channelTypeInfo;         // channel 的类型信息
+    TypeInfo iterableType;
+    TypeInfo elemType;
     Scope* loopBodyScope = nullptr;
 
-    ForRangeChannelStmt(const std::string& valName,
-                        std::unique_ptr<Expr> channel,
+    ForInStmt(const std::string& valName,
+                        std::unique_ptr<Expr> iterable,
                         std::unique_ptr<StmtList> body);
 
     void print(int indent = 0) const override;
@@ -656,7 +598,8 @@ struct BoolExpr: public Expr
 struct NumberExpr: public Expr
 {
     int64_t value;
-    NumberExpr(int64_t val);
+    int intBits; // 1 = bool，8 = byte（字符字面量），0 = 由大小决定 int 或 i64
+    explicit NumberExpr(int64_t val, int intBits = 0);
     void print(int indent = 0) const override;
 
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
@@ -931,11 +874,49 @@ struct StringLiteralExpr: public Expr
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
-// strlen 内建函数节点
-struct StrlenExpr: public Expr
+// f 字符串中 {} 的格式说明：[<|>][0][宽度][.精度][类型]
+struct FormatSpec
 {
-    std::unique_ptr<Expr> target;
-    explicit StrlenExpr(std::unique_ptr<Expr> target);
+    int align = 0;      // '<' 或 '>'；0 为默认（数值右对齐，其余左对齐）
+    bool zero = false;
+    int width = 0;
+    int precision = -1;
+    char type = 0;      // d x X o b c f e s
+};
+
+// f 字符串
+struct FormatExpr: public Expr
+{
+    struct Part {
+        std::string text;            // value 为空时的字面内容
+        std::unique_ptr<Expr> value;
+        std::string specText;
+        FormatSpec spec;
+    };
+    std::vector<Part> parts;
+    void addText(const std::string& text);
+    void addValue(std::unique_ptr<Expr> value, const std::string& specText);
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+// print / println / eprint / eprintln
+struct PrintExpr: public Expr
+{
+    std::vector<std::unique_ptr<Expr>> values;
+    bool newline;
+    bool toStderr;
+    PrintExpr(std::vector<std::unique_ptr<Expr>> values, bool newline, bool toStderr);
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+// 列表字面量 [a, b, c]，得到 vector
+struct ListExpr: public Expr
+{
+    std::vector<std::unique_ptr<Expr>> elements;
+    TypeInfo type; // 由语义分析确定
+    explicit ListExpr(std::vector<std::unique_ptr<Expr>> elements);
     void print(int indent = 0) const override;
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
@@ -944,15 +925,6 @@ struct StrlenExpr: public Expr
 struct ReadlnExpr: public Expr
 {
     ReadlnExpr() = default;
-    void print(int indent = 0) const override;
-    llvm::Value* codeGen(CodeGenContext& ctx) const override;
-};
-
-// itos 内建函数节点（整数转字符串）
-struct ItosExpr: public Expr
-{
-    std::unique_ptr<Expr> value;
-    explicit ItosExpr(std::unique_ptr<Expr> value);
     void print(int indent = 0) const override;
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };

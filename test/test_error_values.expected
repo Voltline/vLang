@@ -4,8 +4,8 @@ chk done  -1
 neg
 chk done  1
 passed
-1
-4 afew more 1
+true
+4 afew more true
 0 0 small
 2 1
 1 one

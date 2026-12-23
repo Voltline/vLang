@@ -1,33 +1,38 @@
-program Guess {
-    func random(seed){
-        let res = seed;
-        let a = (seed * seed) % 6759658;
-        let c = (8675 * seed) % 47655;
-        let m = (875976 * 786458) % seed;
-        let cnt = 0;
-        while (cnt < 1000) {
-            res = (a * res + c) % m; // a, c, m 为常数
-            cnt = cnt + 1;
-        };
-        return res;
-    }
+func random(seed){
+    let res = seed;
+    let a = (seed * seed) % 6759658;
+    let c = (8675 * seed) % 47655;
+    let m = (875976 * 786458) % seed;
+    let cnt = 0;
+    while (cnt < 1000) {
+        res = (a * res + c) % m; // a, c, m 为常数
+        cnt = cnt + 1;
+    };
+    return res;
+}
 
-    main {
-        let seed = 0;
-        let max = 1000;
-        input(seed); //输入一个随机数种子
-        let num = random(seed) % max;
-        output(num);
-        let guess = 0;
-        input(guess);
-        while (guess != num) {
-            if (guess > num) {
-                output(1);
-            } else {
-                output(0);
-            };
-            input(guess);
+// 读取一行并转换为整数，输入有误时得到 0
+func read_int() -> i64 {
+    let n, err = parse_int(readln());
+    if (err != nil) { eprintln(err); }
+    return n;
+}
+
+func main() {
+    let seed = 0;
+    let max = 1000;
+    seed = read_int(); //输入一个随机数种子
+    let num = random(seed) % max;
+    println(num);
+    let guess = 0;
+    guess = read_int();
+    while (guess != num) {
+        if (guess > num) {
+            println(1);
+        } else {
+            println(0);
         };
-        output(guess, num);
-    }
+        guess = read_int();
+    };
+    println(guess, num);
 }

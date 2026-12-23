@@ -30,7 +30,7 @@
 extern int yyparse();
 extern void scanFile(FILE* file);      // 从头扫描一个源文件
 extern void scanText(const char* text);
-extern bool usesBuiltinError;          // 源码中出现过 error
+extern bool usesPrelude;               // 源码中用到了内建源码提供的声明
 Program* rootProgram = nullptr;
 bool hasError = false;
 
@@ -91,7 +91,7 @@ static std::unique_ptr<Program> parseFile(const std::string& path)
     return program;
 }
 
-// 内建的 error 类型：可以继承以携带更多信息
+// 内建的 error 类型（可以继承以携带更多信息）与返回 error 的内置函数
 static std::unique_ptr<Program> parsePrelude()
 {
     addBuiltinSource("<内建>");
@@ -100,6 +100,19 @@ static std::unique_ptr<Program> parsePrelude()
              "    let text: string;\n"
              "    error(text: string) { this.text = text; }\n"
              "    func message() -> string { return this.text; }\n"
+             "}\n"
+             "func __error_text(e: error) -> string {\n"
+             "    if (e == nil) { return \"nil\"; }\n"
+             "    return e.message();\n"
+             "}\n"
+             "func parse_int(s: string) -> (i64, error) {\n"
+             "    let value = __parse_int(s);\n"
+             "    if (__last_ok()) { return value, nil; }\n"
+             "    return 0, error(f\"invalid integer: {s}\");\n"
+             "}\n"
+             "func __readln() -> (string, bool) {\n"
+             "    let line = readln();\n"
+             "    return line, __last_ok();\n"
              "}\n");
     yyparse();
     std::unique_ptr<Program> prelude(rootProgram);
@@ -211,7 +224,7 @@ int main(int argc, const char* argv[])
     // 解析主程序及其导入的文件
     std::unique_ptr<Program> program = parseFile(inputFile);
     if (program && !hasError) loadModules(*program, inputFile);
-    if (program && usesBuiltinError) {
+    if (program && usesPrelude) {
         if (auto prelude = parsePrelude()) program->modules.insert(program->modules.begin(), std::move(prelude));
     }
 

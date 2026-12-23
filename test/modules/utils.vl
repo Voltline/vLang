@@ -28,11 +28,11 @@ func trim(s: string) -> string {
 }
 
 func parse(s: string) -> (*Point, error) {
-    if (strlen(s) == 0) {
+    if (s.len() == 0) {
         return nil, error("empty");
     }
 
-    return new Point(strlen(s), 1), nil;
+    return new Point(s.len(), 1), nil;
 }
 
 func d() -> int {

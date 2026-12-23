@@ -1,0 +1,38 @@
+// f 字符串与 print 系列
+class Box {
+    let v: int;
+    Box(v: int) { this.v = v; }
+}
+
+func fail() -> (int, error) { return 0, error("boom"); }
+
+func label(n: int) -> string { return f"<{n}>"; }
+
+func main() {
+    let pid = 42;
+    let x = 3.14159;
+    let name = "vLang";
+    println(f"pid={pid} {x:.2f} {255:08x} {name}");
+    println(f"[{name:>8}] [{name:<8}] [{pid:5}] [{pid:<5}] [{pid:05}] [{-pid:05}]");
+    println(f"{255:x} {255:X} {8:o} {5:b} {-1:x} {5000000000:x} {'A':c}{66:c}");
+    println(f"{name:.2} {1.5:8.1f}| {1:.1f} {1000000.0:.2e}");
+    println(f"{{literal}} {pid + 1} {label(pid)} {pid > 40} {"nested " + name}");
+    let m: map<string, int>;
+    m["a"] = 7;
+    println(f"{m["a"]} {f"inner {pid}"} tab\tquote\" end");
+    println(f"", "empty above", f"plain");
+    let ok = true;
+    println(ok, !ok, pid == 42, 'a', 5000000000);
+    let n, err = fail();
+    println(err, f"{err}", n);
+    err = nil;
+    println(err);
+    let p: *Box = nil;
+    println(p, new Box(1) == nil);
+    print("a", 1);
+    print("b\n");
+    println();
+    eprint("to stderr");
+    eprintln("", pid);
+    spawn { println(f"spawned {name}"); }
+}

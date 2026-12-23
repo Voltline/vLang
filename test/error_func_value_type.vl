@@ -3,6 +3,6 @@ func a(x: int) -> int {
     return x;
 }
 
-main {
+func main() {
     let f: func(string) -> int = a;
 }

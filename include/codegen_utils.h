@@ -13,6 +13,8 @@ std::string buildCtorName(const std::string& className, size_t paramCount);
 std::string buildDtorName(const std::string& className);
 TypeInfo typeInfoFromSymbol(const SymbolInfo* symbol);
 void ensureStringRuntimeDeclared(CodeGenContext& ctx);
+// 解析 f 字符串的格式说明，格式有误时返回 false
+bool parseFormatSpec(const std::string& text, FormatSpec& spec);
 
 // ===== 复合类型 =====
 // 类型的规范名称，用于报错信息，也用作多返回值与函数类型的类型标识

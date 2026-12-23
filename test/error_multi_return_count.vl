@@ -3,4 +3,4 @@ func g() -> (int, int) {
     return 1;
 }
 
-main { }
+func main() { }

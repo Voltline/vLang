@@ -3,6 +3,6 @@ func f() -> (int, error) {
     return 1, nil;
 }
 
-main {
+func main() {
     let a = f();
 }

@@ -1,0 +1,1 @@
+func main() { let p: *int = null; }

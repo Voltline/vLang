@@ -1,42 +1,40 @@
-program test_bool {
-    main {
-        // true/false 作为表达式值
-        let a: int = true;
-        let b: int = false;
-        output(a);
-        output(b);
+func main() {
+    // true/false 作为表达式值
+    let a: int = true;
+    let b: int = false;
+    println(a);
+    println(b);
 
-        // true/false 在算术中使用
-        output(true + true);
-        output(true + false);
+    // true/false 在算术中使用
+    println(true + true);
+    println(true + false);
 
-        // true/false 在条件中使用
-        if (true) {
-            output(1);
-        };
-        if (false) {
-            output(999);
-        } else {
-            output(0);
-        };
+    // true/false 在条件中使用
+    if (true) {
+        println(1);
+    };
+    if (false) {
+        println(999);
+    } else {
+        println(0);
+    };
 
-        // while(true) + break
-        let count: int = 0;
-        while (true) {
-            count = count + 1;
-            if (count == 3) {
-                break;
-            };
+    // while(true) + break
+    let count: int = 0;
+    while (true) {
+        count = count + 1;
+        if (count == 3) {
+            break;
         };
-        output(count);
+    };
+    println(count);
 
-        // 赋值和比较
-        let flag: int = true;
-        if (flag == true) {
-            output(10);
-        };
-        if (flag != false) {
-            output(20);
-        };
-    }
+    // 赋值和比较
+    let flag: int = true;
+    if (flag == true) {
+        println(10);
+    };
+    if (flag != false) {
+        println(20);
+    };
 }

@@ -9,4 +9,4 @@ func o() {
     f();
 }
 
-main { }
+func main() { }

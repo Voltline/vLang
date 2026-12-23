@@ -1,5 +1,6 @@
 %option noyymore noinput nounput
 %option yylineno
+%x FSTRING FSPEC
 %{
 #include "ast.h"
 #include "errorReporter.h"
@@ -9,6 +10,7 @@
 #include <cstring>
 #include <string>
 #include <iostream>
+#include <vector>
 int yycolumn = 1;
 extern bool hasError;
 
@@ -32,7 +34,40 @@ static int genericKeyword(int token)
     return token;
 }
 
-bool usesBuiltinError = false;
+// 源码中用到了由内建源码提供的声明（error、parse_int、readln 的双值形式）
+bool usesPrelude = false;
+
+// 括号嵌套深度；f 字符串的 {} 内是普通词法，栈中记录进入时的深度，以识别与之配对的 }
+static int bracketDepth = 0;
+static std::vector<int> interpolations;
+
+int lexerDepth() { return bracketDepth; }
+
+static bool atInterpolationEnd()
+{
+    return !interpolations.empty() && interpolations.back() == bracketDepth;
+}
+
+static std::string unescape(const char* text, size_t size, bool isFormat)
+{
+    std::string result;
+    for (size_t i = 0; i < size; ++i) {
+        const char c = text[i];
+        if (c == '\\' && i + 1 < size) {
+            switch (text[++i]) {
+            case 'n': result += '\n'; break;
+            case 't': result += '\t'; break;
+            case 'r': result += '\r'; break;
+            case '0': result += '\0'; break;
+            default:  result += text[i]; break;
+            }
+        } else {
+            result += c;
+            if (isFormat && (c == '{' || c == '}')) ++i; // {{ 与 }} 表示花括号本身
+        }
+    }
+    return result;
+}
 %}
 
 letter [a-zA-Z_]
@@ -42,10 +77,8 @@ ident {letter}({letter}|[0-9])*
 
 %%
 
-"program"   { updateLocationAndColumn(); return PROGRAM; }
 "func"      { updateLocationAndColumn(); return FUNC; }
 "extern"    { updateLocationAndColumn(); return EXTERN; }
-"main"      { updateLocationAndColumn(); return MAIN; }
 "class"     { updateLocationAndColumn(); return CLASS; }
 "extends"   { updateLocationAndColumn(); return EXTENDS; }
 "let"       { updateLocationAndColumn(); return LET; }
@@ -60,28 +93,20 @@ ident {letter}({letter}|[0-9])*
 "select"    { updateLocationAndColumn(); return SELECT; }
 "case"      { updateLocationAndColumn(); return CASE; }
 "default"   { updateLocationAndColumn(); return DEFAULT; }
-"input"     { updateLocationAndColumn(); return INPUT; }
-"output"    { updateLocationAndColumn(); return OUTPUT; }
 "return"    { updateLocationAndColumn(); return RETURN; }
 "this"      { updateLocationAndColumn(); return THIS; }
 "new"       { updateLocationAndColumn(); return NEW; }
 "delete"    { updateLocationAndColumn(); return DELETE; }
 "nil"       { updateLocationAndColumn(); return NIL; }
-"null"      { updateLocationAndColumn(); return NIL; }
 "true"      { updateLocationAndColumn(); return TRUE_KW; }
 "false"     { updateLocationAndColumn(); return FALSE_KW; }
 "int"       { updateLocationAndColumn(); return INTSIGN; }
 "i64"       { updateLocationAndColumn(); return I64SIGN; }
-"long"      { updateLocationAndColumn(); return I64SIGN; }
 "bool"      { updateLocationAndColumn(); return BOOLSIGN; }
 "byte"      { updateLocationAndColumn(); return BYTESIGN; }
-"char"      { updateLocationAndColumn(); return BYTESIGN; }
 "void"      { updateLocationAndColumn(); return VOIDSIGN; }
 "float"     { updateLocationAndColumn(); return FLOATSIGN; }
 "string"    { updateLocationAndColumn(); return STRINGSIGN; }
-"strlen"    { updateLocationAndColumn(); return STRLEN; }
-"readln"    { updateLocationAndColumn(); return READLN; }
-"itos"      { updateLocationAndColumn(); return ITOS; }
 "typename"  { updateLocationAndColumn(); return TYPENAME_KW; }
 "fieldcount" { updateLocationAndColumn(); return FIELDCOUNT; }
 "methodcount" { updateLocationAndColumn(); return METHODCOUNT; }
@@ -99,37 +124,56 @@ ident {letter}({letter}|[0-9])*
 "override"  { updateLocationAndColumn(); return OVERRIDE; }
 "super"     { updateLocationAndColumn(); return SUPER; }
 "in"        { updateLocationAndColumn(); return IN; }
-"printf"    { updateLocationAndColumn(); return PRINTF; }
-"scanf"     { updateLocationAndColumn(); return SCANF; }
 
 {floatnumber} { updateLocationAndColumn(); yylval.fnum = atof(yytext); return FLOATNUMBER; }
 {number}    { updateLocationAndColumn(); yylval.num = atoll(yytext); return NUMBER; }
 
 \"([^\"\\]|\\.)*\"  {
                 updateLocationAndColumn();
-                std::string raw(yytext + 1, yyleng - 2);
-                std::string processed;
-                for (size_t i = 0; i < raw.size(); ++i) {
-                    if (raw[i] == '\\' && i + 1 < raw.size()) {
-                        ++i;
-                        switch (raw[i]) {
-                            case 'n': processed += '\n'; break;
-                            case 't': processed += '\t'; break;
-                            case 'r': processed += '\r'; break;
-                            case '\\': processed += '\\'; break;
-                            case '\"': processed += '\"'; break;
-                            case '0': processed += '\0'; break;
-                            default: processed += raw[i]; break;
-                        }
-                    } else {
-                        processed += raw[i];
-                    }
-                }
-                yylval.strval = new std::string(processed);
+                yylval.strval = new std::string(unescape(yytext + 1, yyleng - 2, false));
                 return STRING_LITERAL;
             }
+'([^'\\\n]|\\.)[\x80-\xBF]*'  {
+                updateLocationAndColumn();
+                const std::string value = unescape(yytext + 1, yyleng - 2, false);
+                if (value.size() != 1) {
+                    reportErrorAt("词法分析", yylloc.first_line, yylloc.first_column, "字符字面量只能是一个字节，其他字符请使用字符串");
+                }
+                yylval.num = static_cast<unsigned char>(value[0]);
+                return CHAR_LITERAL;
+            }
 
-{ident}     { updateLocationAndColumn(); if (!strcmp(yytext, "error")) usesBuiltinError = true; yylval.ident = new std::string{ yytext }; return IDENT; }
+f\"         { updateLocationAndColumn(); BEGIN(FSTRING); return FSTR_BEGIN; }
+<FSTRING>([^\"\\{}]|\\.|"{{"|"}}")+ {
+                updateLocationAndColumn();
+                yylval.strval = new std::string(unescape(yytext, yyleng, true));
+                return FSTR_TEXT;
+            }
+<FSTRING>"{"  { updateLocationAndColumn(); interpolations.push_back(bracketDepth); BEGIN(INITIAL); return FSTR_OPEN; }
+<FSTRING>\"   { updateLocationAndColumn(); BEGIN(INITIAL); return FSTR_END; }
+<FSTRING>"}"  {
+                reportErrorAt("词法分析", yylineno, yycolumn, "f 字符串中的 } 需要写作 }}");
+                updateLocationAndColumn();
+            }
+<FSTRING,FSPEC><<EOF>> {
+                reportErrorAt("词法分析", yylineno, yycolumn, "f 字符串没有结束");
+                BEGIN(INITIAL);
+                return 0;
+            }
+<FSPEC>[^}\"\n]*"}" {
+                updateLocationAndColumn();
+                interpolations.pop_back();
+                yylval.strval = new std::string(yytext, yyleng - 1);
+                BEGIN(FSTRING);
+                return FSTR_SPEC;
+            }
+<FSPEC>.|\n {
+                reportErrorAt("词法分析", yylineno, yycolumn, "f 字符串的格式说明没有以 } 结束");
+                interpolations.pop_back();
+                BEGIN(INITIAL);
+            }
+
+{ident}     { updateLocationAndColumn(); if (!strcmp(yytext, "error") || !strcmp(yytext, "parse_int") || !strcmp(yytext, "readln")) usesPrelude = true; yylval.ident = new std::string{ yytext }; return IDENT; }
 
 "&&"        { updateLocationAndColumn(); return AND; }
 "||"        { updateLocationAndColumn(); return OR; }
@@ -166,13 +210,22 @@ ident {letter}({letter}|[0-9])*
 "%"         { updateLocationAndColumn(); return MOD; }
 "~"         { updateLocationAndColumn(); return TILDE; }
 
-"("         { updateLocationAndColumn(); return LPAREN; }
-")"         { updateLocationAndColumn(); return RPAREN; }
-"{"         { updateLocationAndColumn(); return LBRACE; }
-"}"         { updateLocationAndColumn(); return RBRACE; }
-"["         { updateLocationAndColumn(); return LBRACKET; }
-"]"         { updateLocationAndColumn(); return RBRACKET; }
-":"         { updateLocationAndColumn(); return COLON; }
+"("         { updateLocationAndColumn(); bracketDepth++; return LPAREN; }
+")"         { updateLocationAndColumn(); bracketDepth--; return RPAREN; }
+"{"         { updateLocationAndColumn(); bracketDepth++; return LBRACE; }
+"}"         {
+                updateLocationAndColumn();
+                if (atInterpolationEnd()) { interpolations.pop_back(); BEGIN(FSTRING); return FSTR_CLOSE; }
+                bracketDepth--;
+                return RBRACE;
+            }
+"["         { updateLocationAndColumn(); bracketDepth++; return LBRACKET; }
+"]"         { updateLocationAndColumn(); bracketDepth--; return RBRACKET; }
+":"         {
+                updateLocationAndColumn();
+                if (!atInterpolationEnd()) return COLON;
+                BEGIN(FSPEC);
+            }
 "->"        { updateLocationAndColumn(); return ARROW; }
 ";"         { updateLocationAndColumn(); return SEMICOLON; }
 ","         { updateLocationAndColumn(); return COMMA; }
@@ -205,6 +258,9 @@ static void resetScanner()
     yycolumn = 1;
     genericDepth = 0;
     genericPending = false;
+    bracketDepth = 0;
+    interpolations.clear();
+    BEGIN(INITIAL);
 }
 
 // 从头扫描一个文件 / 一段内建源码；可多次调用以解析多个源文件

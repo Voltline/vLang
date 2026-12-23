@@ -29,8 +29,16 @@ extern char* yytext;
 extern bool hasError;
 
 int yylex();
+int lexerDepth(); // 当前括号嵌套深度
 void yyerror(const char* s)
 {
+    // 已删除的程序外壳
+    const std::string token = yytext;
+    if (lexerDepth() == 0 && (token == "program" || token == "main")) {
+        reportErrorAt("语法分析", yylineno, yycolumn - static_cast<int>(token.size()),
+                      "程序入口写作 func main() { ... }，不再需要 program 与 main 块");
+        return;
+    }
     std::string msg = std::string{s} + " (near '" + yytext + "')";
     reportErrorAt("语法分析", yylineno, yycolumn, msg);
 }
@@ -46,7 +54,6 @@ struct TopLevelAggregate {
     std::vector<std::unique_ptr<ClassDecl>> classes;
     std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs;
     std::vector<std::unique_ptr<Func>> functions;
-    std::unique_ptr<StmtList> main_body;
 };
 extern Program* rootProgram;
 
@@ -115,14 +122,24 @@ static TypeInfo* genericType(SymbolKind kind, TypeInfo* first, TypeInfo* second 
     return type;
 }
 
-// error("...") 创建内建的 error 对象，其余为函数调用
+// error("...") 创建内建的 error 对象，print 与 readln 由编译器处理，其余为函数调用
 template <typename Location>
 static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 {
     std::unique_ptr<ArgList> arguments(args);
     auto ident = std::unique_ptr<IdentExpr>(at(loc, new IdentExpr(*name)));
     delete name;
-    if (ident->ident == "error") return at(loc, new NewExpr(std::move(ident), std::move(arguments)));
+    const std::string& callee = ident->ident;
+    if (callee == "error") return at(loc, new NewExpr(std::move(ident), std::move(arguments)));
+    if (callee == "print" || callee == "println" || callee == "eprint" || callee == "eprintln") {
+        ExprList values;
+        if (arguments) values = std::move(arguments->args);
+        return at(loc, new PrintExpr(std::move(values), callee.ends_with("ln"), callee[0] == 'e'));
+    }
+    if (callee == "readln") {
+        if (arguments) reportErrorAt("语法分析", loc.first_line, loc.first_column, "readln() 不需要参数");
+        return at(loc, new ReadlnExpr());
+    }
     return at(loc, new FuncCallExpr(std::move(ident), std::move(arguments)));
 }
 %}
@@ -140,6 +157,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
     ExternFuncDecl* externFunc;
     TopLevelAggregate* topLevel;
     Program* program;
+    FormatExpr* format;
     std::vector<std::unique_ptr<Func>>* funcList;
     ClassDecl* classDecl;
     std::vector<std::unique_ptr<ClassDecl>>* classList;
@@ -191,12 +209,13 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %type <stmt> if_stmt
 %type <stmt> while_stmt
 %type <stmt> for_stmt
-%type <stmt> for_range_channel_stmt
+%type <stmt> for_in_stmt
 %type <nestedFuncStmt> nested_func_stmt
 %type <selectCase> select_case
 %type <selectCaseList> select_case_list
 
 %type <expr> expr
+%type <format> fstring_parts
 %type <exprList> expr_list
 %type <enumValues> name_list
 %type <ident> dotted_name compound_assign
@@ -208,13 +227,14 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 
 %token <num> NUMBER
 %token <fnum> FLOATNUMBER
-%token <strval> STRING_LITERAL
+%token <strval> STRING_LITERAL FSTR_TEXT FSTR_SPEC
+%token <num> CHAR_LITERAL
 %token <ident> IDENT
 
-%token PROGRAM FUNC EXTERN MAIN LET IF ELSE WHILE FOR INPUT OUTPUT RETURN NIL INTSIGN I64SIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN STRINGSIGN STRLEN READLN ITOS CLASS EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT CASE DEFAULT
+%token FUNC EXTERN LET IF ELSE WHILE FOR RETURN NIL INTSIGN I64SIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN STRINGSIGN CLASS EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE
 %token VECTOR MAP DEQUE QUEUE CHANNEL SPAWN IN
-%token PRINTF SCANF
+%token FSTR_BEGIN FSTR_OPEN FSTR_CLOSE FSTR_END
 %token ARROW
 %token ASSIGN PLUS_ASSIGN MINUS_ASSIGN STAR_ASSIGN DIV_ASSIGN MOD_ASSIGN AND_ASSIGN OR_ASSIGN XOR_ASSIGN SHL_ASSIGN SHR_ASSIGN
 %token DEFER OVERRIDE SUPER
@@ -238,41 +258,15 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 
 %%
 input:
-    PROGRAM IDENT LBRACE top_level_list RBRACE
+    top_level_list
     {
-        const bool hasMain = static_cast<bool>($4->main_body);
-        auto mainBody = $4->main_body ? std::move($4->main_body)
-                                      : std::make_unique<StmtList>(std::vector<std::unique_ptr<Stmt>>());
-        $$ = new Program(std::make_unique<IdentExpr>(*$2),
-                         std::move($4->imports),
-                         std::move($4->classes),
-                         std::move($4->enums),
-                         std::move($4->functions),
-                         std::move(mainBody),
-                         std::move($4->externFuncs));
+        $$ = at(@1, new Program(std::make_unique<IdentExpr>("vLangProgram"),
+                                std::move($1->imports),
+                                std::move($1->classes),
+                                std::move($1->enums),
+                                std::move($1->functions),
+                                std::move($1->externFuncs)));
         rootProgram = $$;
-        $$->hasMain = hasMain;
-        $$->lineno = @1.first_line;
-        $$->column = @1.first_column;
-        delete $2;
-        delete $4;
-    }
-    | top_level_list
-    {
-        const bool hasMain = static_cast<bool>($1->main_body);
-        auto mainBody = $1->main_body ? std::move($1->main_body)
-                                      : std::make_unique<StmtList>(std::vector<std::unique_ptr<Stmt>>());
-        $$ = new Program(std::make_unique<IdentExpr>("vLangProgram"),
-                         std::move($1->imports),
-                         std::move($1->classes),
-                         std::move($1->enums),
-                         std::move($1->functions),
-                         std::move(mainBody),
-                         std::move($1->externFuncs));
-        rootProgram = $$;
-        $$->hasMain = hasMain;
-        $$->lineno = @1.first_line;
-        $$->column = @1.first_column;
         delete $1;
     }
     ;
@@ -290,9 +284,6 @@ top_level_list
         for (auto& c : $2->classes) $$->classes.push_back(std::move(c));
         for (auto& ef : $2->externFuncs) $$->externFuncs.push_back(std::move(ef));
         for (auto& f : $2->functions) $$->functions.push_back(std::move(f));
-        if ($2->main_body) {
-            $$->main_body = std::move($2->main_body);
-        }
         delete $2;
     }
     ;
@@ -324,11 +315,6 @@ top_level_item
         $$ = new TopLevelAggregate();
         $$->functions.push_back(std::unique_ptr<Func>($1));
     }
-    | MAIN LBRACE stmt_list RBRACE
-    {
-        $$ = new TopLevelAggregate();
-        $$->main_body = std::unique_ptr<StmtList>($3);
-    }
     ;
 
 dotted_name
@@ -345,21 +331,23 @@ dotted_name
     ;
 
 extern_func_decl
-    : EXTERN FUNC IDENT LPAREN param_list RPAREN opt_return_type SEMICOLON
+    : extern_c FUNC IDENT LPAREN opt_params RPAREN opt_return_type SEMICOLON
     {
-        $$ = new ExternFuncDecl(std::make_unique<IdentExpr>(*$3), std::unique_ptr<ParamList>($5), *$7);
-        $$->lineno = @1.first_line;
-        $$->column = @1.first_column;
+        $$ = at(@1, new ExternFuncDecl(std::make_unique<IdentExpr>(*$3), std::unique_ptr<ParamList>($5), *$7));
         delete $3;
         delete $7;
     }
-    | EXTERN FUNC IDENT LPAREN RPAREN opt_return_type SEMICOLON
+    ;
+
+extern_c
+    : EXTERN STRING_LITERAL
     {
-        $$ = new ExternFuncDecl(std::make_unique<IdentExpr>(*$3), nullptr, *$6);
-        $$->lineno = @1.first_line;
-        $$->column = @1.first_column;
-        delete $3;
-        delete $6;
+        if (*$2 != "C") reportErrorAt("语法分析", @2.first_line, @2.first_column, "只支持 extern \"C\"");
+        delete $2;
+    }
+    | EXTERN
+    {
+        reportErrorAt("语法分析", @1.first_line, @1.first_column, "声明 C 函数写作 extern \"C\" func ...");
     }
     ;
 
@@ -498,11 +486,6 @@ func:
     {
         $$ = $1;
     }
-    | FUNC MAIN LPAREN RPAREN opt_return_type LBRACE stmt_list RBRACE
-    {
-        $$ = at(@1, new Func(std::make_unique<IdentExpr>("main"), nullptr, std::unique_ptr<StmtList>($7), nullptr, *$5));
-        delete $5;
-    }
     ;
 
 nested_func_stmt:
@@ -515,7 +498,7 @@ nested_func_stmt:
     ;
 
 opt_return_type:
-    /* empty */
+    %empty
     {
         $$ = new TypeInfo{ SymbolKind::Int, {} };
     }
@@ -531,7 +514,7 @@ opt_return_type:
     ;
 
 opt_params:
-    /* empty */
+    %empty
     {
         $$ = nullptr;
     }
@@ -571,7 +554,7 @@ param_list:
     ;
 
 block_stmt:
-    if_stmt | while_stmt | for_stmt | for_range_channel_stmt
+    if_stmt | while_stmt | for_stmt | for_in_stmt
     | SELECT LBRACE select_case_list RBRACE
     {
         $$ = new SelectStmt(std::move(*$3));
@@ -601,30 +584,14 @@ simple_stmt:
     {
         const bool isCall = dynamic_cast<FuncCallExpr*>($1) || dynamic_cast<MethodCallExpr*>($1)
             || dynamic_cast<ValueCallExpr*>($1) || dynamic_cast<SuperCallExpr*>($1) || dynamic_cast<TryExpr*>($1)
-            || dynamic_cast<InvokeExpr*>($1) || dynamic_cast<NewExpr*>($1) || dynamic_cast<ReadlnExpr*>($1);
+            || dynamic_cast<InvokeExpr*>($1) || dynamic_cast<NewExpr*>($1) || dynamic_cast<ReadlnExpr*>($1)
+            || dynamic_cast<PrintExpr*>($1);
         if (!isCall) {
             reportErrorAt("语法分析", @1.first_line, @1.first_column, "表达式的结果没有被使用，不能单独作为语句");
         }
         $$ = new ExprStmt(std::unique_ptr<Expr>($1));
         $$->lineno = $1->lineno;
         $$->column = $1->column;
-    }
-    | INPUT LPAREN expr_list RPAREN
-    {
-        $$ = at(@1, new InputStmt(std::move(*$3)));
-        delete $3;
-    }
-    | OUTPUT LPAREN arg_list RPAREN
-    {
-        $$ = at(@1, new OutputStmt{ std::unique_ptr<ArgList>($3) });
-    }
-    | PRINTF LPAREN arg_list RPAREN
-    {
-        $$ = at(@1, new PrintfStmt{ std::unique_ptr<ArgList>($3) });
-    }
-    | SCANF LPAREN arg_list RPAREN
-    {
-        $$ = at(@1, new ScanfStmt{ std::unique_ptr<ArgList>($3) });
     }
     | RETURN expr_list
     {
@@ -655,7 +622,7 @@ simple_stmt:
     ;
 
 stmt_list:
-    /* empty */
+    %empty
     {
         $$ = new StmtList(std::vector<std::unique_ptr<Stmt>>());
     }
@@ -824,14 +791,11 @@ for_stmt:
     }
     ;
 
-/* range-for channel: for val in ch { ... } */
-for_range_channel_stmt:
+/* 遍历容器、字符串或 channel: for x in list { ... } */
+for_in_stmt:
     FOR IDENT IN expr LBRACE stmt_list RBRACE
     {
-        $$ = new ForRangeChannelStmt(*$2, std::unique_ptr<Expr>($4),
-                                     std::unique_ptr<StmtList>($6));
-        $$->lineno = @1.first_line;
-        $$->column = @1.first_column;
+        $$ = at(@1, new ForInStmt(*$2, std::unique_ptr<Expr>($4), std::unique_ptr<StmtList>($6)));
         delete $2;
     }
     ;
@@ -899,7 +863,7 @@ arg_list:
     ;
 
 opt_args:
-    /* empty */
+    %empty
     {
         $$ = nullptr;
     }
@@ -926,9 +890,17 @@ expr:
     NUMBER                      { $$ = at(@1, new NumberExpr($1)); }
     | FLOATNUMBER               { $$ = at(@1, new FloatNumberExpr($1)); }
     | NIL                       { $$ = at(@1, new NilExpr()); }
-    | TRUE_KW                   { $$ = at(@1, new NumberExpr(1)); }
-    | FALSE_KW                  { $$ = at(@1, new NumberExpr(0)); }
+    | TRUE_KW                   { $$ = at(@1, new NumberExpr(1, 1)); }
+    | FALSE_KW                  { $$ = at(@1, new NumberExpr(0, 1)); }
+    | CHAR_LITERAL              { $$ = at(@1, new NumberExpr($1, 8)); }
     | STRING_LITERAL            { $$ = at(@1, new StringLiteralExpr(*$1)); delete $1; }
+    | FSTR_BEGIN fstring_parts FSTR_END { $$ = at(@1, $2); }
+    | LBRACKET RBRACKET         { $$ = at(@1, new ListExpr({})); }
+    | LBRACKET expr_list opt_comma RBRACKET
+    {
+        $$ = at(@1, new ListExpr(std::move(*$2)));
+        delete $2;
+    }
     | IDENT                     { $$ = at(@1, new IdentExpr(*$1)); delete $1; }
     | THIS                      { $$ = at(@1, new IdentExpr("this", TypeInfo{ SymbolKind::Pointer, {}, 0, false })); }
     | LPAREN expr RPAREN        { $$ = $2; }
@@ -1019,9 +991,6 @@ expr:
     }
 
     /* 内建函数 */
-    | STRLEN LPAREN expr RPAREN       { $$ = at(@1, new StrlenExpr(std::unique_ptr<Expr>($3))); }
-    | READLN LPAREN RPAREN            { $$ = at(@1, new ReadlnExpr()); }
-    | ITOS LPAREN expr RPAREN         { $$ = at(@1, new ItosExpr(std::unique_ptr<Expr>($3))); }
     | TYPENAME_KW LPAREN expr RPAREN  { $$ = at(@1, new TypenameExpr(std::unique_ptr<Expr>($3))); }
     | FIELDCOUNT LPAREN expr RPAREN   { $$ = at(@1, new FieldCountExpr(std::unique_ptr<Expr>($3))); }
     | METHODCOUNT LPAREN expr RPAREN  { $$ = at(@1, new MethodCountExpr(std::unique_ptr<Expr>($3))); }
@@ -1042,6 +1011,32 @@ expr:
         $$ = at(@1, new InvokeExpr(std::unique_ptr<Expr>($3), std::unique_ptr<Expr>($5), std::unique_ptr<ArgList>($7)));
     }
     ;
+
+fstring_parts:
+    %empty
+    {
+        $$ = new FormatExpr();
+    }
+    | fstring_parts FSTR_TEXT
+    {
+        $$ = $1;
+        $$->addText(*$2);
+        delete $2;
+    }
+    | fstring_parts FSTR_OPEN expr FSTR_CLOSE
+    {
+        $$ = $1;
+        $$->addValue(std::unique_ptr<Expr>($3), "");
+    }
+    | fstring_parts FSTR_OPEN expr FSTR_SPEC
+    {
+        $$ = $1;
+        $$->addValue(std::unique_ptr<Expr>($3), *$4);
+        delete $4;
+    }
+    ;
+
+opt_comma: %empty | COMMA ;
 
 dim_list:
     NUMBER
@@ -1104,7 +1099,7 @@ type_list:
     ;
 
 opt_type_list:
-    /* empty */
+    %empty
     {
         $$ = new std::vector<TypeInfo>();
     }

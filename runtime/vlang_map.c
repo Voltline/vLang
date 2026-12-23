@@ -274,3 +274,12 @@ int64_t vlang_map_len(void* map) {
     VlangMap* m = (VlangMap*)map;
     return m->size;
 }
+
+void* vlang_map_next(void* map, int64_t* position) {
+    VlangMap* m = (VlangMap*)map;
+    while (*position < m->capacity) {
+        int64_t i = (*position)++;
+        if (m->states[i] == SLOT_USED) return key_at(m, i);
+    }
+    return NULL;
+}

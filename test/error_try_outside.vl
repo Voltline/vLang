@@ -7,4 +7,4 @@ func g() -> int {
     return try f();
 }
 
-main { }
+func main() { }

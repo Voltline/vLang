@@ -1,0 +1,1 @@
+extern func labs(x: i64) -> i64; func main() { println(labs(-1)); }

@@ -1,0 +1,83 @@
+// 列表字面量与 for x in ...
+class Node {
+    let names: vector<string>;
+    let id: int;
+    Node(id: int) { this.id = id; this.names = ["n", f"{id}"]; }
+}
+
+func total(list: vector<i64>) -> i64 {
+    let sum: i64 = 0;
+    for x in list { sum += x; }
+    return sum;
+}
+
+func words() -> vector<string> { return ["x", "y"]; }
+
+func pair() -> (vector<float>, error) { return [1, 2.5], nil; }
+
+func early(list: vector<string>) -> string {
+    for s in list {
+        let copy = s + "!";
+        if (s == "b") { return copy; }
+    }
+    return "none";
+}
+
+func main() {
+    let args = ["ls", "-l"];
+    args.push("/bin");
+    for a in args { print(a, ""); }
+    println(args.len());
+
+    println(total([1, 2, 3]), total([]));
+    let wide = [1, 5000000000];
+    println(wide[0] + wide[1]);
+    let empty: vector<string> = [];
+    println(empty.len(), early(["a", "b", "c"]), early(empty));
+
+    let grid: vector<vector<int>> = [[1, 2], [], [3,],];
+    for row in grid {
+        for cell in row {
+            if (cell == 2) { continue; }
+            print(cell, "");
+        }
+        print("| ");
+    }
+    println(grid.len());
+
+    let floats, err = pair();
+    println(floats[0], err);
+
+    let nodes = [new Node(1), new Node(2)];
+    gc_collect();
+    for node in nodes { print(node.names[0] + node.names[1], ""); }
+    println();
+
+    let line: deque<string>;
+    line.push_back("q1");
+    line.push_front("q0");
+    for q in line { print(q, ""); }
+    println();
+
+    let counts: map<string, int>;
+    counts["one"] = 1;
+    counts["two"] = 2;
+    counts["three"] = 3;
+    let sum = 0;
+    let letters = 0;
+    for key in counts { sum += counts[key]; letters += key.len(); }
+    println(sum, letters);
+
+    // 遍历期间追加元素
+    let grow = [1];
+    for g in grow { if (g < 5) { grow.push(g + 1); } }
+    println(grow.len());
+
+    for w in words() { if (w == "y") { break; } print(w, ""); }
+    let hits = 0;
+    for c in "banana" { if (c == 'a') { hits += 1; } }
+    println(hits);
+
+    let flags = [true, false];
+    println(flags[0], flags[1]);
+}

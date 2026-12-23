@@ -5,7 +5,9 @@
 ## Key Features
 
 - **Clean Modern Syntax**:
-  - Free top-level declarations (`import`, `enum`, `class`, `extern func`, `func`, `func main() -> int`) without requiring a wrapper `program` block (legacy `program Name { ... main { ... } }` remains supported).
+  - Files consist of top-level declarations (`import`, `enum`, `class`, `func`); the program starts at `func main()`.
+  - One way to print: `print`, `println`, and their stderr counterparts `eprint` and `eprintln`; formatting uses f-strings.
+  - List literals (`["ls", "-l"]`) and `for x in list`.
   - No trailing semicolons after block statements (`if`, `else if`, `while`, `for`, `spawn`, `select`).
   - `else if` chains, `break` / `continue`, compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`), and `//` + `/* ... */` comments.
   - Bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`), and comparisons usable as values (`let ok = a > 1;`).
@@ -15,12 +17,11 @@
 - **Inheritance**: single inheritance with `extends`, mandatory `override`, and `super`.
 - **Multiple Files**: `import net.http;` loads `net/http.vl`.
 - **Static Typing & Inference**:
-  - Built-in scalar types: `int` (`i32`), `i64`/`long`, `bool` (`i1`), `byte`/`char` (`i8`), `float` (`f32`), `void`, `string`, pointers (`*T`), arrays, classes, enums, and generic containers (`vector<T>`, `map<K, V>`, `deque<T>`, `queue<T>`, `channel<T>`).
+  - Built-in scalar types: `int` (`i32`), `i64`, `bool` (`i1`), `byte` (`i8`), `float` (`f32`), `void`, `string`, pointers (`*T`), arrays, classes, enums, and generic containers (`vector<T>`, `map<K, V>`, `deque<T>`, `queue<T>`, `channel<T>`).
   - Automatic right-hand-side type inference for `let x = expr;`.
-- **C FFI (`extern func`)**:
-  - Declare and call native C / `musl` / OS functions directly (e.g., `extern func puts(s: string) -> int;`), with automatic `string` to `const char*` bridging.
 - **Built-in System Runtime (`import os;`)**:
   - Command-line arguments (`os.argc()`, `os.argv(i)`), environment variables (`os.getenv(key)`), process control (`os.getpid()`, `os.spawn(path)`), working directory (`os.getcwd()`, `os.chdir(path)`), and file/directory I/O (`os.read_file`, `os.write_file`, `os.append_file`, `os.exists`, `os.is_dir`, `os.file_size`, `os.mkdir`, `os.remove`, `os.rename`, `os.list_dir`).
+- **C FFI**: call C libraries with `extern "C" func` declarations.
 - **Cross-Compilation via LLVM**:
   - Supports LLVM 18–23 and `--target <triple>` (e.g., `--target riscv64-unknown-linux-musl -emit-ir`) for targeting `vOS` and other platforms.
 
@@ -28,9 +29,6 @@
 
 ```vlang
 import os;
-
-extern func puts(s: string) -> int;
-extern func getpid() -> int;
 
 func sum_even(limit: int) -> i64 {
     let acc: i64 = 0;
@@ -45,15 +43,57 @@ func sum_even(limit: int) -> i64 {
     return acc;
 }
 
-func main() -> int {
-    puts("Hello from vLang!");
-    let cwd = os.getcwd();
-    printf("pid=%d cwd=%s even_sum=%d\n", getpid(), cwd, sum_even(10));
-    return 0;
+func main() {
+    println("Hello from vLang!");
+    println(f"pid={os.getpid()} cwd={os.getcwd()} even_sum={sum_even(10)}");
 }
 ```
 
 ## Language Guide
+
+### Printing, f-strings, and input
+
+```vlang
+func main() {
+    println("sum", 1 + 2, true);            // sum 3 true
+    println(f"{7:03} {255:08x} {3.14159:.2f} [{"ab":>4}] {'A':c}");
+
+    print("Your age: ");
+    let age, err = parse_int(readln());
+    if (err != nil) { eprintln(err); return 1; }
+    println(f"Next year: {age + 1}");
+
+    let line, ok = readln();                // ok is false at the end of input
+    while (ok) {
+        println(line.trim());
+        line, ok = readln();
+    }
+}
+```
+
+- `print` and `println` separate their arguments with a space; `eprint` and `eprintln` write to stderr. Numbers, `bool`, `string`, pointers, and `error` (its message) can be printed.
+- Only strings prefixed with `f` interpolate `{expr}`; write `{{` and `}}` for literal braces. A format is `{expr:[<|>][0][width][.precision][type]}`, where the type is one of `d x X o b c` (integers), `f e` (numbers), or `s` (strings). Numbers are right-aligned by default, everything else left-aligned.
+- `main` may omit its return type; falling off the end returns 0.
+
+### Lists, loops, and strings
+
+```vlang
+func main() {
+    let args = ["ls", "-l"];                // vector<string>
+    let none: vector<int> = [];             // an empty list needs a type
+    args.push("/bin");
+    for arg in args { println(arg); }
+
+    let text = "a,b,c";
+    println(text.len(), text[0] == 'a');    // 5 true
+    for part in text.split(",") { print(part); }
+    for c in text { print(f"{c:c}"); }      // c is a byte
+}
+```
+
+- `for x in ...` iterates over the elements of a `vector` or `deque`, the keys of a `map` (in no particular order), the bytes of a `string`, and the messages of a `channel` until it is closed.
+- `'a'` is a `byte`. `s[i]` returns the byte at `i` and aborts when out of range; strings cannot be modified in place.
+- String methods: `len`, `trim`, `split`, `substr`, `find`, `contains`, `replace` (first occurrence), `to_upper`, `to_lower`, `char_at` (`-1` when out of range).
 
 ### Multiple return values, `error`, and `try`
 
@@ -68,16 +108,16 @@ func load(path: string) -> (string, error) {
 func line_count(path: string) -> (int, error) {
     let text = try load(path);      // on failure, returns the error to the caller
     let count = 0;
-    for (let i = 0; i < strlen(text); i += 1) {
-        if (text.substr(i, 1) == "\n") { count += 1; }
+    for c in text {
+        if (c == '\n') { count += 1; }
     }
     return count, nil;
 }
 
 func main() -> int {
     let n, err = line_count("notes.txt");
-    if (err != nil) { output(err.message()); return 1; }
-    output(n);
+    if (err != nil) { eprintln(err); return 1; }
+    println(n);
     return 0;
 }
 ```
@@ -101,15 +141,15 @@ func adder(n: int) -> func(int) -> int {
     return func(x: int) -> int { return x + n; };
 }
 
-main {
+func main() {
     let f: func(int, int) -> int = add;
     let handlers: map<string, func(int) -> int>;
     handlers["add5"] = adder(5);
-    output(f(1, 2), handlers["add5"](1));
+    println(f(1, 2), handlers["add5"](1));
 }
 ```
 
-Anonymous functions capture by value when created, like `spawn`; captured variables keep their state between calls. Named nested functions capture by reference, and therefore cannot be used as values if they use outer variables. Built-in and `extern` functions must be wrapped in an anonymous function.
+Anonymous functions capture by value when created, like `spawn`; captured variables keep their state between calls. Named nested functions capture by reference, and therefore cannot be used as values if they use outer variables. Built-in and `extern "C"` functions must be wrapped in an anonymous function.
 
 ### Inheritance
 
@@ -125,9 +165,9 @@ class Dog extends Animal {
     override func hello() -> string { return "woof, " + super.hello(); }
 }
 
-main {
+func main() {
     let a: *Animal = new Dog("rex");
-    output(a.hello());              // woof, I am rex
+    println(a.hello());              // woof, I am rex
 }
 ```
 
@@ -141,13 +181,23 @@ main {
 
 `import a.b;` looks for `a/b.vl` next to the importing file, then next to the main file. Members are accessed through the last segment: `b.func()`, `new b.Type()`, `b.ENUM_VALUE`. All top-level declarations are visible, cyclic imports are allowed, and imported files cannot contain `main`. `std`, `net`, and `os` are always the built-in modules.
 
+### Calling C libraries
+
+Declare a C function with `extern "C"` to call it directly. Strings are passed as `const char *`, and a returned `char *` is copied when stored.
+
+```vlang
+extern "C" func labs(x: i64) -> i64;
+
+func main() { println(labs(-5)); }
+```
+
 ## Memory and Concurrency Model
 
 - **Strings** are values: each variable, field, and container element owns its own copy, released when its scope ends.
 - **Containers and channels** are shared by reference: assigning, passing, or returning one refers to the same instance, which is freed with its last reference. Elements may be scalars, strings, containers, object pointers, or plain classes; classes holding strings, containers, or pointers must be stored as `*T`.
 - **Objects** created with `new` are managed by an incremental tracing garbage collector (cycles are collected). `delete p` runs the destructor immediately and sets `p` to `nil`; the memory is reclaimed once no other alias can reach it.
 - **`spawn { ... }`** captures outer variables by value: strings and arrays are copied, containers and channels are shared. `return;` ends the block. The program waits for all spawned tasks before exiting.
-- **`channel<T>`** is an unbuffered rendezvous and `channel<T, N>` holds up to `N` elements. Receiving from a closed, drained channel yields the zero value (`let v, ok = ch.recv();` sets `ok` to `0`). Sending on, or closing, a closed channel aborts the program.
+- **`channel<T>`** is an unbuffered rendezvous and `channel<T, N>` holds up to `N` elements. Receiving from a closed, drained channel yields the zero value (`let v, ok = ch.recv();` sets `ok` to `false`). Sending on, or closing, a closed channel aborts the program.
 - Containers are not synchronized; coordinate concurrent access through channels.
 - Out-of-range indexing of `vector` and `deque` aborts with a runtime panic.
 
@@ -157,7 +207,7 @@ Requires `flex`, `bison`, and LLVM (18–23, e.g., Homebrew `llvm` on macOS or `
 
 ```bash
 make vlangc        # Build the vlangc compiler
-make libvlangrt.a    # Build the host runtime library
+make libvlangrt.a  # Build the host runtime library
 make test          # Compile all cases in test/; run those with a .expected file
 ```
 

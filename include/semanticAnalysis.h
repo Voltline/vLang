@@ -1,4 +1,7 @@
 #pragma once
+#include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -40,6 +43,7 @@ private:
     std::unordered_map<std::string, ClassDecl*> classDecls; // 已注册的类声明
     std::unordered_map<std::string, SymbolInfo*> classSymbols; // 类的唯一名称 → 符号
     Scope* moduleScope = nullptr;  // 正在分析的源文件的顶层作用域
+    std::map<Scope*, std::set<std::string>> moduleAliases; // 各文件导入的模块名
     ClassDecl* currentClass = nullptr;
     const Expr* leadingSuper = nullptr; // 当前构造函数开头的 super(...)
     Scope* classScope = nullptr; // 当前类的字段作用域
@@ -85,6 +89,11 @@ private:
     void analyzeTry(TryExpr& expr);
     void analyzeSuper(SuperCallExpr& call);
     void analyzeNew(NewExpr& expr);
+    void analyzeForIn(ForInStmt& stmt);
+    void analyzeList(ListExpr& list);
+    void analyzePrintable(std::unique_ptr<Expr>& expr, const FormatSpec& spec);
+    void expandReadln(std::unique_ptr<Expr>& expr, size_t count);
+    bool reportUnknownMember(const ASTNode& node, const Expr* target, const std::string& member);
     void analyzeMemberAccess(MemberAccessExpr& member);
     void analyzeIdent(IdentExpr& ident);
     void useFunctionAsValue(const ASTNode& node, SymbolInfo& function);

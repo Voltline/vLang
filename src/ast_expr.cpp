@@ -165,7 +165,7 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
 }
 
 // ===== 整数常量节点 =====
-NumberExpr::NumberExpr(int64_t val) : value(val) {}
+NumberExpr::NumberExpr(int64_t val, int intBits) : value(val), intBits(intBits) {}
 
 void NumberExpr::print(int indent) const
 {
@@ -174,6 +174,7 @@ void NumberExpr::print(int indent) const
 
 llvm::Value* NumberExpr::codeGen(CodeGenContext& ctx) const
 {
+    if (intBits) return ctx.builder.getIntN(static_cast<unsigned>(intBits), static_cast<uint64_t>(value));
     // 超出 int 范围的字面量为 i64
     bool wide = value != static_cast<int32_t>(value);
     llvm::Type* ty = wide ? ctx.builder.getInt64Ty() : ctx.builder.getInt32Ty();
@@ -321,7 +322,17 @@ void ArraySubscriptExpr::print(int indent) const
 
 llvm::Value* ArraySubscriptExpr::codeGen(CodeGenContext& ctx) const
 {
-    return loadValue(getAddress(ctx), evaluateExprType(this), ctx);
+    const TypeInfo type = evaluateExprType(array.get());
+    if (!isStringType(type)) return loadValue(getAddress(ctx), evaluateExprType(this), ctx);
+
+    // 字符串下标得到该位置的字节
+    llvm::Value* str = stabilize(array->codeGen(ctx), array.get(), mayRunCode(subscript[0].get()), ctx);
+    llvm::Value* index = str ? emitIndex(subscript[0].get(), type, ctx) : nullptr;
+    if (!index) return nullptr;
+    auto& b = ctx.builder;
+    llvm::Value* byte = b.CreateCall(runtimeFn(ctx, "vlang_string_at", b.getInt32Ty(), { b.getPtrTy(), b.getInt32Ty(), b.getInt64Ty() }),
+                                     { stringData(str, ctx), stringLen(str, ctx), index }, "str.byte");
+    return b.CreateTrunc(byte, b.getInt8Ty());
 }
 
 llvm::Value* ArraySubscriptExpr::getAddress(CodeGenContext& ctx) const
@@ -486,10 +497,11 @@ static llvm::Value* emitContainerMethod(const MethodCallExpr& call, const TypeIn
             return b.getInt32(0);
         }
         llvm::Value* result = b.CreateCall(fn, { container, spill(index) });
-        return result->getType()->isVoidTy() ? b.getInt32(0) : result;
+        return result->getType()->isVoidTy() ? b.getInt32(0) : castValueToType(result, b.getInt1Ty(), ctx);
     }
     // len / close / closed
     llvm::Value* result = b.CreateCall(fn, { container });
+    if (name == "closed") return castValueToType(result, b.getInt1Ty(), ctx);
     return result->getType()->isVoidTy() ? b.getInt32(0) : castValueToType(result, b.getInt32Ty(), ctx);
 }
 
@@ -502,12 +514,8 @@ static llvm::Value* emitStringMethod(const MethodCallExpr& call, CodeGenContext&
     std::vector<TypeInfo> params;
     if (name == "substr") params = { intType, intType };
     else if (name == "char_at") params = { intType };
-    else if (name == "find" || name == "contains") params = { stringType };
+    else if (name == "find" || name == "contains" || name == "split") params = { stringType };
     else if (name == "replace") params = { stringType, stringType };
-    else if (name != "to_upper" && name != "to_lower") {
-        call.reportError("未知的字符串方法：" + name);
-        return nullptr;
-    }
 
     llvm::Value* self = call.target->codeGen(ctx);
     if (!self) { call.reportError("字符串变量无效"); return nullptr; }
@@ -517,6 +525,7 @@ static llvm::Value* emitStringMethod(const MethodCallExpr& call, CodeGenContext&
     std::vector<llvm::Value*> values;
     if (!emitArguments(call, call.args.get(), params, values, ctx, false)) return nullptr;
 
+    if (name == "len") return stringLen(self, ctx);
     std::vector<llvm::Value*> cArgs{ stringData(self, ctx), stringLen(self, ctx) };
     for (size_t i = 0; i < values.size(); ++i) {
         if (isStringType(params[i])) {
@@ -526,8 +535,15 @@ static llvm::Value* emitStringMethod(const MethodCallExpr& call, CodeGenContext&
             cArgs.push_back(values[i]);
         }
     }
-    if (isStringType(evaluateExprType(&call))) return callStringFn("vlang_string_" + name, cArgs, ctx);
-    return ctx.builder.CreateCall(ctx.module.getFunction("vlang_string_" + name), cArgs);
+    const TypeInfo resultType = evaluateExprType(&call);
+    if (isStringType(resultType)) return callStringFn("vlang_string_" + name, cArgs, ctx);
+    auto& b = ctx.builder;
+    if (name == "split") {
+        auto fn = runtimeFn(ctx, "vlang_string_split", b.getPtrTy(), { b.getPtrTy(), b.getInt32Ty(), b.getPtrTy(), b.getInt32Ty() });
+        return trackOwned(b.CreateCall(fn, cArgs, "str.parts"), resultType, ctx);
+    }
+    llvm::Value* result = b.CreateCall(ctx.module.getFunction("vlang_string_" + name), cArgs);
+    return name == "contains" ? castValueToType(result, b.getInt1Ty(), ctx) : result;
 }
 
 // 是否有子类重写了 className 的方法
