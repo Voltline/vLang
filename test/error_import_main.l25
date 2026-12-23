@@ -1,0 +1,4 @@
+// 应当报错：被导入的文件不能包含 main
+import modules.with_main;
+
+main { output(1); }

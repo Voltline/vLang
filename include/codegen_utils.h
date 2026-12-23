@@ -14,6 +14,30 @@ std::string buildDtorName(const std::string& className);
 TypeInfo typeInfoFromSymbol(const SymbolInfo* symbol);
 void ensureStringRuntimeDeclared(CodeGenContext& ctx);
 
+// ===== 复合类型 =====
+// 类型的规范名称，用于报错信息，也用作多返回值与函数类型的类型标识
+std::string describeType(const TypeInfo& type);
+// 多返回值：以匿名类表示，只有一个元素时就是该元素的类型
+TypeInfo makeTupleType(std::vector<TypeInfo> elements);
+// 函数值：指向 GC 对象的指针，typeParams 依次为返回类型与各形参类型
+TypeInfo makeFuncType(const TypeInfo& returnType, const std::vector<TypeInfo>& params);
+bool isTupleType(const TypeInfo& type);
+bool isFuncValueType(const TypeInfo& type);
+bool isErrorType(const TypeInfo& type); // error 或其子类的引用
+
+// ===== 继承 =====
+bool isSubclassOf(const std::string& derived, const std::string& base); // 含相同的类
+// 处于继承关系中的类，其实例带有虚表指针
+bool isPolymorphic(const std::string& className);
+extern const char* const vtableFieldName;
+// 该构造函数由哪个类提供：类自身没有定义任何构造函数时沿用父类的；没有匹配项时返回空串
+std::string ctorOwner(const std::string& className, size_t paramCount);
+// 对象的虚表。checkNil：obj 可能为空，此时得到静态类型的虚表
+llvm::Value* emitVTable(llvm::Value* obj, const std::string& staticClass, bool checkNil, CodeGenContext& ctx);
+llvm::Constant* getVTable(const std::string& className, CodeGenContext& ctx);
+// 反射信息 { 类名, 字段数, 字段名表, 方法数, 方法名表 }，由虚表的首个槽位引用
+llvm::StructType* classInfoType(CodeGenContext& ctx);
+
 // 函数生成期间接管 CodeGenContext 中的函数级状态与插入点，析构时恢复外层
 struct FunctionScope {
     explicit FunctionScope(CodeGenContext& ctx);
@@ -81,6 +105,7 @@ void emitReplace(llvm::Value* addr, llvm::Value* ownedVal, const TypeInfo& type,
 void emitForEachPointer(llvm::Value* addr, const TypeInfo& type, const char* fnName, CodeGenContext& ctx);
 // 把 val 转换为目标类型；不兼容时报告错误并返回 nullptr。expr 为 val 的来源，可为 nullptr
 llvm::Value* convertValue(const ASTNode& node, const Expr* expr, llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx);
+llvm::Value* convertValue(const ASTNode& node, const TypeInfo& source, llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx);
 
 // ===== 左值 =====
 SymbolInfo* identSymbol(const IdentExpr* ident);
@@ -107,10 +132,24 @@ bool emitArguments(const ASTNode& node, const ArgList* args, const std::vector<T
                    std::vector<llvm::Value*>& out, CodeGenContext& ctx, bool runsUserCode = true);
 // 处理调用结果：void 返回 0，拥有型结果登记为临时值
 llvm::Value* finishCall(llvm::Value* call, const TypeInfo& returnType, CodeGenContext& ctx);
+// 把具名函数包装为函数值
+llvm::Value* emitFunctionValue(const ASTNode& node, SymbolInfo* function, CodeGenContext& ctx);
+// 调用函数值
+llvm::Value* emitValueCall(const ASTNode& node, const Expr* callee, const ArgList* args, CodeGenContext& ctx);
+// 按值捕获变量，生成匿名函数对象
+llvm::Value* emitClosure(const LambdaExpr& lambda, CodeGenContext& ctx);
+// 该类型的变量位于堆对象中时，写入需要知道所属对象
+bool needsOwner(const TypeInfo& type);
 // 调用函数符号（用户函数 / extern / 内置）
 llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* args, CodeGenContext& ctx);
 // return 语句 / 函数末尾返回值
 void emitReturn(const ASTNode& node, const Expr* value, CodeGenContext& ctx);
+// 返回槽已写好：执行全部清理后跳转到返回块（不改变临时值的登记状态之外的编译期状态）
+void emitLeaveFunction(CodeGenContext& ctx, bool hasValue);
+// 执行并移除当前作用域登记的 defer
+void emitDefers(CodeGenContext& ctx);
+// 若 expr 是本函数拥有的局部变量，则把它移出（变量置空）；返回是否成功。存在 defer 时不移动
+bool moveLocal(const Expr* expr, llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx);
 
 // ===== 字符串 =====
 llvm::Value* stringLen(llvm::Value* str, CodeGenContext& ctx);

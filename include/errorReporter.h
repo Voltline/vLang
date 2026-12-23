@@ -3,8 +3,13 @@
 
 struct ASTNode;
 
-// 加载源代码文件，供错误输出时显示上下文
+extern bool hasError; // 是否已报告过错误
+extern int errorCount; // 已报告的错误数量
+
+// 加载源代码文件，供错误输出时显示上下文，并将其设为当前文件（currentFileId）
 bool loadSourceFile(const std::string& filename);
+// 登记一段编译器内建的源码，并设为当前文件
+void addBuiltinSource(const std::string& name);
 
 // 使用行列号或 AST 节点报告错误，自动输出源码片段与插入符号
 void reportErrorAt(const std::string& category, int lineno, int column, const std::string& msg);

@@ -277,6 +277,21 @@ void l25_gc_temps_return(int32_t mark, void* ptr) {
     l25_gc_temp_push(ptr);
 }
 
+void l25_gc_temps_return_many(int32_t mark, void** ptrs, int32_t count) {
+    ThreadRootStack* rs = tls_roots;
+    if (!rs) return;
+    pthread_mutex_lock(&rs->lock);
+    if (mark < rs->tsp) rs->tsp = mark;
+    if (rs->tsp + count > rs->tcap) {
+        rs->tcap = (rs->tsp + count) * 2;
+        rs->temps = (void**)xrealloc(rs->temps, (size_t)rs->tcap * sizeof(*rs->temps));
+    }
+    for (int32_t i = 0; i < count; i++) {
+        if (ptrs[i]) rs->temps[rs->tsp++] = ptrs[i];
+    }
+    pthread_mutex_unlock(&rs->lock);
+}
+
 // ===== 钉住 =====
 void l25_gc_pin(void* ptr) {
     if (!ptr) return;

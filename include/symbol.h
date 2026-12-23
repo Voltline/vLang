@@ -58,6 +58,7 @@ struct SymbolInfo
     const Func* funcDef = nullptr;      // 函数定义指针（用于闭包捕获）
     llvm::Value* value = nullptr;       // LLVM变量或函数指针
     llvm::Value* addr = nullptr;        // LLVM变量栈地址
+    llvm::Value* owner = nullptr;       // 变量存放在堆对象中时（匿名函数的捕获变量）所属的对象
     bool isFuncParam = false;           // 是否为函数参数(影响数组访问)
     std::string llvmName = "";               // LLVM中的唯一名字
     int pointerLevel = 0;               // 指针层级
@@ -93,6 +94,8 @@ public:
     // 本地
     SymbolInfo* lookupLocal(const std::string& name);
     bool declare(const std::string& name, const SymbolInfo& info);
+    // 以另一个名字引用其他作用域中的符号（导入的模块成员）
+    void alias(const std::string& name, SymbolInfo* symbol);
 
     Scope* createChild();
     Scope* getParent() const;
@@ -102,6 +105,7 @@ public:
     void print(int depth = 0) const;
 private:
     std::unordered_map<std::string, SymbolInfo> table;
+    std::unordered_map<std::string, SymbolInfo*> aliases;
     std::vector<std::unique_ptr<Scope>> children;
     Scope* parent;
 };

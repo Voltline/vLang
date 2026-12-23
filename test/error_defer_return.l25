@@ -1,0 +1,8 @@
+// 应当报错
+func g() {
+    defer {
+        return;
+    }
+}
+
+main { }

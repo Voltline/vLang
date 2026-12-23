@@ -1,0 +1,40 @@
+// test_modules 使用的模块
+import geometry.deep;
+
+enum Color { RED, GREEN }
+class Point {
+    let x: int;
+    let y: int;
+    Point(a: int, b: int) {
+        this.x = a;
+        this.y = b;
+    }
+
+    func sum() -> int {
+        return this.x + this.y + bias();
+    }
+
+    func twin() -> *Point {
+        return new Point(this.y, this.x);
+    }
+}
+
+func bias() -> int {
+    return 100;
+}
+
+func trim(s: string) -> string {
+    return "[" + s + "]";
+}
+
+func parse(s: string) -> (*Point, error) {
+    if (strlen(s) == 0) {
+        return nil, error("empty");
+    }
+
+    return new Point(strlen(s), 1), nil;
+}
+
+func d() -> int {
+    return deep.level();
+}

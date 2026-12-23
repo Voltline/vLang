@@ -1,0 +1,60 @@
+// 多文件：循环导入、子目录相对查找与跨文件重写
+import modules.a;
+import modules.geometry.c;
+import std;
+
+class Mine extends a.Base {
+    let log: string;
+    Mine() {
+        super(10);
+        this.log = this.log + "!";
+    }
+
+    override func init() {
+        this.log = "init";
+        this.id *= 3;
+    }
+
+    ~Mine() {
+        output("~Mine");
+    }
+}
+
+class Val {
+    let k: int;
+    func g() -> int {
+        return this.k;
+    }
+}
+
+class Val2 extends Val {
+    override func g() -> int {
+        return this.k + 100;
+    }
+}
+
+main {
+    output(a.even(10), a.run(21));
+    let m = new Mine();
+    output(m.id, m.log, m.peer().o.id, typename(m.peer().o));
+    let z = c.mk();
+    output(z.id);
+    let vs: vector<Val2>;
+    let v: Val2;
+    v.k = 1;
+    vs.push(v);
+    output(vs[0].g());
+    let p: *Val = &vs[0];
+    output(p.g(), typename(p));
+    let mm: map<int, Val2>;
+    let q = mm[5];
+    let qp: *Val2 = &q;
+    output(qp.g());
+    let arr: [2, 2];
+    let k = func(i: int) -> int {
+        return i;
+    };
+    output(k(k(3)) == 3 && a.even(2));
+    delete m;
+    output("end");
+}

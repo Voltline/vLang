@@ -1,0 +1,22 @@
+// 应当报错
+class A {
+    let x: int;
+    A(v: int) {
+        this.x = v;
+    }
+
+    func h() -> int {
+        return 1;
+    }
+}
+
+class B extends A {
+    B() {
+        super(1);
+    }
+}
+
+main {
+    let a: *A = new A(1);
+    let b: *B = a;
+}

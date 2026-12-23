@@ -93,6 +93,10 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
 
     // ===== 比较运算 =====
     auto& b = ctx.builder;
+    if (isFuncValueType(evaluateExprType(lhs.get())) && isFuncValueType(evaluateExprType(rhs.get()))) {
+        reportError("函数值只能与 nil 比较");
+        return nullptr;
+    }
     llvm::Value* lhsVal = lhs->codeGen(ctx);
     lhsVal = stabilize(lhsVal, lhs.get(), mayRunCode(rhs.get()), ctx);
     llvm::Value* rhsVal = rhs->codeGen(ctx);
@@ -220,6 +224,11 @@ llvm::Value* UnaryExpr::codeGen(CodeGenContext& ctx) const
     }
     if (val->getType()->isIntegerTy()) val = castValueToType(val, promotedIntType(val, val, ctx), ctx);
     if (op == '+') return val;
+    if (op == '~') {
+        if (val->getType()->isIntegerTy()) return ctx.builder.CreateNot(val, "not");
+        reportError("浮点数不支持运算符 ~");
+        return nullptr;
+    }
     return val->getType()->isFloatingPointTy() ? ctx.builder.CreateFNeg(val) : ctx.builder.CreateNeg(val);
 }
 
@@ -292,20 +301,22 @@ llvm::Value* BinaryExpr::codeGen(CodeGenContext& ctx) const
         reportError("二元运算的子表达式生成失败");
         return nullptr;
     }
+    if (isFuncValueType(evaluateExprType(lhs.get())) || isFuncValueType(evaluateExprType(rhs.get()))) {
+        reportError("函数值不支持算术运算");
+        return nullptr;
+    }
     return emitArithmetic(*this, op, lhsVal, rhsVal, ctx);
 }
 
 // ===== 数组下标访问运算节点 =====
-ArraySubscriptExpr::ArraySubscriptExpr(std::unique_ptr<IdentExpr> array, std::vector<std::unique_ptr<Expr>> subscript)
+ArraySubscriptExpr::ArraySubscriptExpr(std::unique_ptr<Expr> array, std::vector<std::unique_ptr<Expr>> subscript)
     : array(std::move(array)), subscript(std::move(subscript)) {}
 
 void ArraySubscriptExpr::print(int indent) const
 {
-    std::cout << std::string(indent, ' ') << "Array Subscript(" << array->ident << "[" << std::endl;
-    for (int i = 0; i < subscript.size(); i++) {
-        subscript[i]->print(indent + 2);
-    }
-    std::cout << std::string(indent, ' ') << "])" << std::endl;
+    std::cout << std::string(indent, ' ') << "Array Subscript" << std::endl;
+    array->print(indent + 2);
+    for (const auto& index : subscript) index->print(indent + 4);
 }
 
 llvm::Value* ArraySubscriptExpr::codeGen(CodeGenContext& ctx) const
@@ -315,32 +326,35 @@ llvm::Value* ArraySubscriptExpr::codeGen(CodeGenContext& ctx) const
 
 llvm::Value* ArraySubscriptExpr::getAddress(CodeGenContext& ctx) const
 {
-    SymbolInfo* symbol = identSymbol(array.get());
-    llvm::Value* base = emitAddress(array.get(), ctx);
-    if (!base) return nullptr;
-    TypeInfo type = typeInfoFromSymbol(symbol);
+    const TypeInfo type = evaluateExprType(array.get());
     auto& b = ctx.builder;
 
-    // 先求值下标再读取基址：下标表达式可能改变变量指向
+    // 被索引的是变量时先求值下标：下标表达式可能改变变量指向。否则按书写顺序求值
+    llvm::Value* base = nullptr;
+    const bool baseFirst = mayRunCode(array.get());
+    if (baseFirst) {
+        const bool indexRuns = std::any_of(subscript.begin(), subscript.end(), [](const auto& e) { return mayRunCode(e.get()); });
+        base = stabilize(array->codeGen(ctx), array.get(), indexRuns, ctx);
+        if (!base) return nullptr;
+    }
     std::vector<llvm::Value*> indices;
     for (const auto& expr : subscript) {
         indices.push_back(emitIndex(expr.get(), type, ctx));
         if (!indices.back()) return nullptr;
     }
+    if (!baseFirst) base = array->codeGen(ctx); // 数组得到的是其地址
+    if (!base) return nullptr;
 
-    if (isContainerType(type)) {
-        return emitElementPointer(b.CreateLoad(b.getPtrTy(), base), type, indices[0], ctx);
-    }
+    if (isContainerType(type)) return emitElementPointer(base, type, indices[0], ctx);
     // new T[n] 返回的堆指针
     if (type.kind == SymbolKind::Pointer && type.pointerLevel > 0) {
         llvm::Type* elemTy = typeInfoToLLVMValueType(subscriptElemType(type), ctx.context);
-        return b.CreateGEP(elemTy, b.CreateLoad(b.getPtrTy(), base), indices, "ptr.elem");
+        return b.CreateGEP(elemTy, base, indices, "ptr.elem");
     }
     if (type.kind != SymbolKind::Array || indices.size() != type.dims.size()) {
-        reportError("数组维度不匹配，无法访问: " + array->ident);
+        reportError("下标数量与数组维度不匹配");
         return nullptr;
     }
-    if (symbol->isFuncParam) base = b.CreateLoad(b.getPtrTy(), base, array->ident + "_loaded");
     indices.insert(indices.begin(), b.getInt64(0));
     return b.CreateGEP(typeInfoToLLVMValueType(type, ctx.context), base, indices, "array_elem");
 }
@@ -386,9 +400,16 @@ llvm::Value* MemberAccessExpr::getPointer(CodeGenContext& ctx, llvm::Value** own
 
 llvm::Value* MemberAccessExpr::codeGen(CodeGenContext& ctx) const
 {
+    if (symbol) {
+        // 模块中的枚举值或函数
+        if (symbol->isConst) return ctx.builder.getInt32(static_cast<uint32_t>(symbol->constIntValue));
+        return emitFunctionValue(*this, symbol, ctx);
+    }
     llvm::Value* ptr = getPointer(ctx);
     if (!ptr) return nullptr;
-    return ctx.builder.CreateLoad(typeInfoToLLVMType(evaluateExprType(this), ctx.context, true), ptr, member->ident);
+    const TypeInfo type = evaluateExprType(this);
+    if (type.kind == SymbolKind::Array) return ptr; // 数组以地址传递
+    return ctx.builder.CreateLoad(typeInfoToLLVMType(type, ctx.context, true), ptr, member->ident);
 }
 
 // ===== 方法调用 =====
@@ -400,7 +421,7 @@ MethodCallExpr::MethodCallExpr(std::unique_ptr<Expr> target, std::unique_ptr<Ide
 void MethodCallExpr::print(int indent) const
 {
     std::cout << std::string(indent, ' ') << "MethodCall" << std::endl;
-    target->print(indent + 2);
+    (fieldCallee ? fieldCallee : target)->print(indent + 2);
     method->print(indent + 2);
     if (args) args->print(indent + 2);
 }
@@ -509,22 +530,28 @@ static llvm::Value* emitStringMethod(const MethodCallExpr& call, CodeGenContext&
     return ctx.builder.CreateCall(ctx.module.getFunction("l25_string_" + name), cArgs);
 }
 
+// 是否有子类重写了 className 的方法
+static bool isOverridden(const std::string& className, const std::string& method, const std::string& impl)
+{
+    auto it = classChildren.find(className);
+    return it != classChildren.end() && std::any_of(it->second.begin(), it->second.end(), [&](const auto& child) {
+        return classMethodImpls[child][method] != impl || isOverridden(child, method, impl);
+    });
+}
+
 llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
 {
-    // 命名空间限定的函数调用（如 std.rand()）
-    if (auto* identTarget = dynamic_cast<IdentExpr*>(target.get())) {
-        SymbolInfo* function = scope->lookup(identTarget->ident + "." + method->ident);
-        if (function && function->kind == SymbolKind::Function) return emitCall(*this, function, args.get(), ctx);
-    }
+    if (function) return emitCall(*this, function, args.get(), ctx); // 模块中的函数（如 std.rand()）
+    if (fieldCallee) return emitValueCall(*this, fieldCallee.get(), args.get(), ctx);
 
-    TypeInfo type = evaluateExprType(target.get());
+    const TypeInfo type = evaluateExprType(target.get());
     if (isContainerType(type)) return emitContainerMethod(*this, type, ctx);
     if (isStringType(type)) return emitStringMethod(*this, ctx);
 
-    std::string funcName = type.className + "." + method->ident;
-    llvm::Function* callee = ctx.module.getFunction(funcName);
+    const std::string& impl = classMethodImpls[type.className][method->ident];
+    llvm::Function* callee = ctx.module.getFunction(impl);
     if (type.kind != SymbolKind::Class || !callee) {
-        reportError("未找到方法定义：" + funcName);
+        reportError("未找到方法定义：" + type.className + "." + method->ident);
         return nullptr;
     }
     llvm::Value* thisPtr = emitObjectPointer(target.get(), ctx);
@@ -533,8 +560,50 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
                                        [](const auto& a) { return mayRunCode(a.get()); });
     if (type.pointerLevel > 0) thisPtr = stabilize(thisPtr, target.get(), argsRun, ctx);
     std::vector<llvm::Value*> callArgs{ thisPtr };
-    if (!emitArguments(*this, args.get(), memberParamTypes[funcName], callArgs, ctx)) return nullptr;
-    return finishCall(ctx.builder.CreateCall(callee, callArgs), evaluateExprType(this), ctx);
+    if (!emitArguments(*this, args.get(), memberParamTypes[impl], callArgs, ctx)) return nullptr;
+
+    // 按值存放的实例类型是确定的；经由指针调用且存在重写时才需要查虚表
+    llvm::Value* code = callee;
+    if (type.pointerLevel > 0 && isOverridden(type.className, method->ident, impl)) {
+        const auto& names = classMethodNames[type.className];
+        const auto slot = static_cast<uint64_t>(std::find(names.begin(), names.end(), method->ident) - names.begin()) + 1;
+        auto* ptrTy = ctx.builder.getPtrTy();
+        llvm::Value* vtable = emitVTable(thisPtr, type.className, false, ctx);
+        code = ctx.builder.CreateLoad(ptrTy, ctx.builder.CreateConstInBoundsGEP1_64(ptrTy, vtable, slot), "virtual");
+    }
+    return finishCall(ctx.builder.CreateCall(callee->getFunctionType(), code, callArgs), evaluateExprType(this), ctx);
+}
+
+// ===== super 调用 =====
+SuperCallExpr::SuperCallExpr(std::string method, std::unique_ptr<ArgList> args)
+    : method(std::move(method)), args(std::move(args)), self(std::make_unique<IdentExpr>("this")) {}
+
+void SuperCallExpr::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "Super(" << method << ")" << std::endl;
+    if (args) args->print(indent + 2);
+}
+
+llvm::Value* SuperCallExpr::codeGen(CodeGenContext& ctx) const
+{
+    std::string impl;
+    if (method.empty()) {
+        const size_t argCount = args ? args->args.size() : 0;
+        const std::string owner = ctorOwner(baseClass, argCount);
+        if (owner.empty()) return ctx.builder.getInt32(0); // 父类没有定义构造函数
+        impl = buildCtorName(owner, argCount);
+    } else {
+        impl = classMethodImpls[baseClass][method];
+    }
+    llvm::Function* callee = ctx.module.getFunction(impl);
+    llvm::Value* thisPtr = self->codeGen(ctx);
+    if (!callee || !thisPtr) {
+        reportError("未找到父类的实现：" + impl);
+        return nullptr;
+    }
+    std::vector<llvm::Value*> callArgs{ thisPtr };
+    if (!emitArguments(*this, args.get(), memberParamTypes[impl], callArgs, ctx)) return nullptr;
+    return finishCall(ctx.builder.CreateCall(callee, callArgs), returnType, ctx);
 }
 
 // ===== new 表达式 =====
@@ -566,7 +635,7 @@ llvm::Value* NewExpr::codeGen(CodeGenContext& ctx) const
     emitInitHeapFields(obj, className->ident, ctx);
 
     size_t argCount = args ? args->args.size() : 0;
-    std::string ctorName = buildCtorName(className->ident, argCount);
+    std::string ctorName = buildCtorName(ctorOwner(className->ident, argCount), argCount);
     if (llvm::Function* ctor = ctx.module.getFunction(ctorName)) {
         std::vector<llvm::Value*> callArgs{ obj };
         if (!emitArguments(*this, args.get(), memberParamTypes[ctorName], callArgs, ctx)) return nullptr;
@@ -644,7 +713,8 @@ llvm::Value* IdentExpr::codeGen(CodeGenContext& ctx) const
         return nullptr;
     }
     if (info->isConst) return ctx.builder.getInt32(static_cast<uint32_t>(info->constIntValue));
-    if (info->kind == SymbolKind::Function || info->kind == SymbolKind::Program) {
+    if (info->kind == SymbolKind::Function) return emitFunctionValue(*this, info, ctx);
+    if (info->kind == SymbolKind::Program || (info->kind == SymbolKind::Class && !info->addr)) {
         reportError("不能作为值使用的标识符: " + ident);
         return nullptr;
     }

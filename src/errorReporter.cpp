@@ -6,19 +6,27 @@
 #include <iostream>
 #include <vector>
 
-extern bool hasError;
 
 namespace {
 
-std::string gCurrentFile;
-std::vector<std::string> gSourceLines;
+struct SourceFile {
+    std::string name;
+    std::vector<std::string> lines;
+};
+std::vector<SourceFile> gFiles;
 
-void printSourceContext(int lineno, int column)
+const SourceFile& sourceFile(int fileId)
 {
-    if (lineno <= 0 || lineno > static_cast<int>(gSourceLines.size()))
+    static const SourceFile unknown{ "<未知文件>", {} };
+    return fileId >= 0 && fileId < static_cast<int>(gFiles.size()) ? gFiles[fileId] : unknown;
+}
+
+void printSourceContext(const std::vector<std::string>& lines, int lineno, int column)
+{
+    if (lineno <= 0 || lineno > static_cast<int>(lines.size()))
         return;
 
-    const std::string& line = gSourceLines[lineno - 1];
+    const std::string& line = lines[lineno - 1];
     std::cerr << "  " << line << '\n' << "  ";
 
     int caretColumn = std::max(column, 1);
@@ -29,61 +37,68 @@ void printSourceContext(int lineno, int column)
     std::cerr << "^" << std::endl;
 }
 
+void printMessage(int fileId, const char* severity, const std::string& category, int lineno, int column, const std::string& msg)
+{
+    const SourceFile& file = sourceFile(fileId);
+    const int safeLine = std::max(lineno, 1);
+    const int safeColumn = std::max(column, 1);
+    std::cerr << file.name << ':' << safeLine << ':' << safeColumn << ": "
+              << severity << ": [" << category << "] " << msg << std::endl;
+    printSourceContext(file.lines, safeLine, safeColumn);
+}
+
+const char* const errorLabel = "\033[1;31merror\033[0m";
+const char* const warningLabel = "\033[1;33mwarning\033[0m";
+
 } // namespace
+
+int currentFileId = -1;
+int errorCount = 0;
 
 bool loadSourceFile(const std::string& filename)
 {
-    gCurrentFile = filename;
-    gSourceLines.clear();
-
     std::ifstream in(filename);
     if (!in.is_open()) {
         std::cerr << "无法读取源文件: " << filename << std::endl;
         return false;
     }
-
+    addBuiltinSource(filename);
     std::string line;
-    while (std::getline(in, line)) {
-        gSourceLines.push_back(line);
-    }
+    while (std::getline(in, line)) gFiles.back().lines.push_back(line);
     return true;
+}
+
+void addBuiltinSource(const std::string& name)
+{
+    gFiles.push_back({ name, {} });
+    currentFileId = static_cast<int>(gFiles.size()) - 1;
 }
 
 const std::string& currentSourceFile()
 {
-    return gCurrentFile;
+    return sourceFile(currentFileId).name;
 }
 
 void reportErrorAt(const std::string& category, int lineno, int column, const std::string& msg)
 {
-    std::string filename = gCurrentFile.empty() ? std::string{"<未知文件>"} : gCurrentFile;
-    int safeLine = std::max(lineno, 1);
-    int safeColumn = std::max(column, 1);
-
-    std::cerr << filename << ':' << safeLine << ':' << safeColumn << ": "
-              << "\033[1;31merror\033[0m: [" << category << "] " << msg << std::endl;
-    printSourceContext(safeLine, safeColumn);
+    printMessage(currentFileId, errorLabel, category, lineno, column, msg);
     hasError = true;
+    ++errorCount;
 }
 
 void reportErrorAt(const ASTNode& node, const std::string& category, const std::string& msg)
 {
-    reportErrorAt(category, node.lineno, node.column, msg);
+    printMessage(node.fileId, errorLabel, category, node.lineno, node.column, msg);
+    hasError = true;
+    ++errorCount;
 }
 
 void reportWarningAt(const std::string& category, int lineno, int column, const std::string& msg)
 {
-    std::string filename = gCurrentFile.empty() ? std::string{"<未知文件>"} : gCurrentFile;
-    int safeLine = std::max(lineno, 1);
-    int safeColumn = std::max(column, 1);
-
-    std::cerr << filename << ':' << safeLine << ':' << safeColumn << ": "
-              << "\033[1;33mwarning\033[0m: [" << category << "] " << msg << std::endl;
-    printSourceContext(safeLine, safeColumn);
+    printMessage(currentFileId, warningLabel, category, lineno, column, msg);
 }
 
 void reportWarningAt(const ASTNode& node, const std::string& category, const std::string& msg)
 {
-    reportWarningAt(category, node.lineno, node.column, msg);
+    printMessage(node.fileId, warningLabel, category, node.lineno, node.column, msg);
 }
-

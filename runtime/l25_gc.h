@@ -48,6 +48,7 @@ void    l25_gc_temp_push(void* ptr);
 int32_t l25_gc_temps_save(void);
 void    l25_gc_temps_restore(int32_t mark);
 void    l25_gc_temps_return(int32_t mark, void* ptr);  // 恢复水位并登记 ptr（函数返回值），两步之间不会触发回收
+void    l25_gc_temps_return_many(int32_t mark, void** ptrs, int32_t count);  // 同上，一次登记多个返回的指针
 
 // ===== 钉住 =====
 // 被钉住的对象不会被回收（用于 spawn 捕获与 channel 传递）

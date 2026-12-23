@@ -58,8 +58,8 @@ llvm::Value* SpawnStmt::codeGen(CodeGenContext& ctx) const
     // ------ 线程入口 ------
     auto* wrapper = llvm::Function::Create(llvm::FunctionType::get(voidTy, { ptrTy }, false),
                                            llvm::Function::InternalLinkage, "__spawn_fn_" + id, ctx.module);
-    std::vector<llvm::Value*> outer;
-    for (auto* symbol : captures) outer.push_back(symbol->addr);
+    std::vector<std::pair<llvm::Value*, llvm::Value*>> outer;
+    for (auto* symbol : captures) outer.emplace_back(symbol->addr, symbol->owner);
 
     TypeInfo voidType;
     voidType.isVoid = true;
@@ -72,6 +72,7 @@ llvm::Value* SpawnStmt::codeGen(CodeGenContext& ctx) const
             bindVariable(local, types[i], ctx);
             emitForEachPointer(local, types[i], "l25_gc_unpin", ctx);
             captures[i]->addr = local;
+            captures[i]->owner = nullptr;
             if (captures[i]->isFuncParam) {
                 captures[i]->addr = createEntryAlloca(ctx, ptrTy, captures[i]->name + ".slot");
                 b.CreateStore(local, captures[i]->addr);
@@ -81,7 +82,10 @@ llvm::Value* SpawnStmt::codeGen(CodeGenContext& ctx) const
         body->codeGen(ctx);
         emitReturn(*this, nullptr, ctx);
     });
-    for (size_t i = 0; i < captures.size(); ++i) captures[i]->addr = outer[i];
+    for (size_t i = 0; i < captures.size(); ++i) {
+        captures[i]->addr = outer[i].first;
+        captures[i]->owner = outer[i].second;
+    }
 
     b.CreateCall(runtimeFn(ctx, "l25_thread_spawn", voidTy, { ptrTy, ptrTy }), { wrapper, capture });
     return nullptr;
