@@ -2,12 +2,14 @@
 %define parse.error verbose
 %define lr.type ielr
 %glr-parser
-%expect-rr 2
+%expect 1
 %code requires {
 #include "ast.h"
 struct ClassMemberAggregate;
+struct TopLevelAggregate;
 struct SpawnStmt;
 struct BreakStmt;
+struct ContinueStmt;
 struct ChannelRecvStmt;
 struct ForRangeChannelStmt;
 struct SelectStmt;
@@ -44,6 +46,14 @@ struct ClassMemberAggregate {
     std::vector<std::unique_ptr<CtorDecl>> ctors;
     std::unique_ptr<DtorDecl> dtor;
 };
+struct TopLevelAggregate {
+    std::vector<std::string> imports;
+    std::vector<std::unique_ptr<EnumDecl>> enums;
+    std::vector<std::unique_ptr<ClassDecl>> classes;
+    std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs;
+    std::vector<std::unique_ptr<Func>> functions;
+    std::unique_ptr<StmtList> main_body;
+};
 extern Program* rootProgram;
 %}
 
@@ -57,6 +67,8 @@ extern Program* rootProgram;
     Stmt* stmt;
     StmtList* stmtList;
     Func* func;
+    ExternFuncDecl* externFunc;
+    TopLevelAggregate* topLevel;
     Program* program;
     std::vector<std::unique_ptr<Func>>* funcList;
     ClassDecl* classDecl;
@@ -87,24 +99,23 @@ extern Program* rootProgram;
 %type <program> input
 
 %type <func> func
-%type <funcList> func_def_list
+%type <externFunc> extern_func_decl
+%type <topLevel> top_level_list top_level_item
 %type <typeInfo> opt_return_type
 %type <classDecl> class_def
-%type <classList> class_def_list opt_class_def_list
 %type <classMembers> class_member_list class_member
 %type <fieldDecl> field_decl
 %type <methodDecl> method_decl
 %type <ctorDecl> ctor_decl
 %type <dtorDecl> dtor_decl
 %type <enumDecl> enum_def
-%type <enumList> enum_def_list opt_enum_def_list
 %type <enumValues> enum_value_list
-%type <importList> import_list opt_import_list
 %type <paramList> param_list
 %type <argList> arg_list
 %type <inputArgList> input_arg_list
 
-%type <stmt> stmt
+%type <stmt> simple_stmt
+%type <stmt> block_stmt
 %type <stmtList> stmt_list
 %type <stmt> declare_stmt
 %type <stmt> assign_stmt
@@ -142,12 +153,12 @@ extern Program* rootProgram;
 %token <strval> STRING_LITERAL
 %token <ident> IDENT
 
-%token PROGRAM FUNC MAIN LET IF ELSE WHILE FOR INPUT OUTPUT RETURN NIL INTSIGN FLOATSIGN STRINGSIGN STRLEN READLN ITOS CLASS EXTENDS THIS NEW DELETE BREAK TRUE_KW FALSE_KW ENUM IMPORT SELECT CASE DEFAULT
+%token PROGRAM FUNC EXTERN MAIN LET IF ELSE WHILE FOR INPUT OUTPUT RETURN NIL INTSIGN I64SIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN STRINGSIGN STRLEN READLN ITOS CLASS EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE
 %token VECTOR MAP DEQUE QUEUE CHANNEL SPAWN IN
 %token PRINTF SCANF
 %token ARROW
-%token PLUS MINUS STAR DIVIDE EQ NEQ LT LE GT GE ASSIGN ANDSIGN MOD DOT TILDE
+%token PLUS MINUS STAR DIVIDE EQ NEQ LT LE GT GE ASSIGN PLUS_ASSIGN MINUS_ASSIGN STAR_ASSIGN DIV_ASSIGN ANDSIGN MOD DOT TILDE
 %token AND OR NOT
 %token LPAREN RPAREN LBRACE RBRACE LBRACKET RBRACKET COLON SEMICOLON COMMA
 %left OR
@@ -163,99 +174,111 @@ extern Program* rootProgram;
 
 %%
 input:
-    PROGRAM IDENT LBRACE opt_import_list opt_enum_def_list opt_class_def_list MAIN LBRACE stmt_list RBRACE RBRACE
+    PROGRAM IDENT LBRACE top_level_list RBRACE
     {
-        $$ = new Program(std::unique_ptr<IdentExpr>(new IdentExpr(*$2)), std::move(*$4), std::move(*$6), std::move(*$5), std::vector<std::unique_ptr<Func>>(), std::unique_ptr<StmtList>($9));
+        auto mainBody = $4->main_body ? std::move($4->main_body)
+                                      : std::make_unique<StmtList>(std::vector<std::unique_ptr<Stmt>>());
+        $$ = new Program(std::make_unique<IdentExpr>(*$2),
+                         std::move($4->imports),
+                         std::move($4->classes),
+                         std::move($4->enums),
+                         std::move($4->functions),
+                         std::move(mainBody),
+                         std::move($4->externFuncs));
         rootProgram = $$;
         $$->lineno = @1.first_line;
         $$->column = @1.first_column;
+        delete $2;
         delete $4;
-        delete $5;
-        delete $6;
     }
-    | PROGRAM IDENT LBRACE opt_import_list opt_enum_def_list opt_class_def_list func_def_list MAIN LBRACE stmt_list RBRACE RBRACE
+    | top_level_list
     {
-        $$ = new Program(std::unique_ptr<IdentExpr>(new IdentExpr(*$2)), std::move(*$4), std::move(*$6), std::move(*$5), std::move(*$7), std::unique_ptr<StmtList>($10));
+        auto mainBody = $1->main_body ? std::move($1->main_body)
+                                      : std::make_unique<StmtList>(std::vector<std::unique_ptr<Stmt>>());
+        $$ = new Program(std::make_unique<IdentExpr>("vLangProgram"),
+                         std::move($1->imports),
+                         std::move($1->classes),
+                         std::move($1->enums),
+                         std::move($1->functions),
+                         std::move(mainBody),
+                         std::move($1->externFuncs));
         rootProgram = $$;
         $$->lineno = @1.first_line;
         $$->column = @1.first_column;
-        delete $4;
-        delete $5;
-        delete $6;
+        delete $1;
     }
     ;
 
-opt_import_list
-    :
-    {
-        $$ = new std::vector<std::string>();
-    }
-    | import_list
+top_level_list
+    : top_level_item
     {
         $$ = $1;
     }
-    ;
-
-import_list
-    : IMPORT IDENT SEMICOLON
+    | top_level_list top_level_item
     {
-        $$ = new std::vector<std::string>();
-        $$->push_back(*$2);
+        $$ = $1;
+        for (auto& imp : $2->imports) $$->imports.push_back(std::move(imp));
+        for (auto& e : $2->enums) $$->enums.push_back(std::move(e));
+        for (auto& c : $2->classes) $$->classes.push_back(std::move(c));
+        for (auto& ef : $2->externFuncs) $$->externFuncs.push_back(std::move(ef));
+        for (auto& f : $2->functions) $$->functions.push_back(std::move(f));
+        if ($2->main_body) {
+            $$->main_body = std::move($2->main_body);
+        }
         delete $2;
     }
-    | import_list IMPORT IDENT SEMICOLON
+    ;
+
+top_level_item
+    : IMPORT IDENT SEMICOLON
     {
-        $$ = $1;
-        $$->push_back(*$3);
+        $$ = new TopLevelAggregate();
+        $$->imports.push_back(*$2);
+        delete $2;
+    }
+    | enum_def
+    {
+        $$ = new TopLevelAggregate();
+        $$->enums.push_back(std::unique_ptr<EnumDecl>($1));
+    }
+    | class_def
+    {
+        $$ = new TopLevelAggregate();
+        $$->classes.push_back(std::unique_ptr<ClassDecl>($1));
+    }
+    | extern_func_decl
+    {
+        $$ = new TopLevelAggregate();
+        $$->externFuncs.push_back(std::unique_ptr<ExternFuncDecl>($1));
+    }
+    | func
+    {
+        $$ = new TopLevelAggregate();
+        $$->functions.push_back(std::unique_ptr<Func>($1));
+    }
+    | MAIN LBRACE stmt_list RBRACE
+    {
+        $$ = new TopLevelAggregate();
+        $$->main_body = std::unique_ptr<StmtList>($3);
+    }
+    ;
+
+extern_func_decl
+    : EXTERN FUNC IDENT LPAREN param_list RPAREN opt_return_type SEMICOLON
+    {
+        $$ = new ExternFuncDecl(std::make_unique<IdentExpr>(*$3), std::unique_ptr<ParamList>($5), *$7);
+        $$->lineno = @1.first_line;
+        $$->column = @1.first_column;
         delete $3;
+        delete $7;
     }
-    ;
-
-func_def_list
-    : func
+    | EXTERN FUNC IDENT LPAREN RPAREN opt_return_type SEMICOLON
     {
-        $$ = new std::vector<std::unique_ptr<Func>>();
-        $$->push_back(std::unique_ptr<Func>($1));
-    }
-    | func_def_list func
-    {
-        $$ = $1;
-        $$->push_back(std::unique_ptr<Func>($2));
-    }
-    ;
-
-opt_class_def_list
-    :
-    {
-        $$ = new std::vector<std::unique_ptr<ClassDecl>>();
-    }
-    | class_def_list
-    {
-        $$ = $1;
-    }
-    ;
-
-opt_enum_def_list
-    :
-    {
-        $$ = new std::vector<std::unique_ptr<EnumDecl>>();
-    }
-    | enum_def_list
-    {
-        $$ = $1;
-    }
-    ;
-
-enum_def_list
-    : enum_def
-    {
-        $$ = new std::vector<std::unique_ptr<EnumDecl>>();
-        $$->push_back(std::unique_ptr<EnumDecl>($1));
-    }
-    | enum_def_list enum_def
-    {
-        $$ = $1;
-        $$->push_back(std::unique_ptr<EnumDecl>($2));
+        $$ = new ExternFuncDecl(std::make_unique<IdentExpr>(*$3), nullptr, *$6);
+        $$->lineno = @1.first_line;
+        $$->column = @1.first_column;
+        delete $3;
+        delete $6;
     }
     ;
 
@@ -282,19 +305,6 @@ enum_value_list
         $$ = $1;
         $$->push_back(*$3);
         delete $3;
-    }
-    ;
-
-class_def_list
-    : class_def
-    {
-        $$ = new std::vector<std::unique_ptr<ClassDecl>>();
-        $$->push_back(std::unique_ptr<ClassDecl>($1));
-    }
-    | class_def_list class_def
-    {
-        $$ = $1;
-        $$->push_back(std::unique_ptr<ClassDecl>($2));
     }
     ;
 
@@ -423,11 +433,20 @@ func:
         $$ = new Func(std::unique_ptr<IdentExpr>(new IdentExpr(*$2)), std::unique_ptr<ParamList>($4), std::unique_ptr<StmtList>($8), nullptr, *$6);
         $$->lineno = @1.first_line;
         $$->column = @1.first_column;
+        delete $2;
         delete $6;
     }
     | FUNC IDENT LPAREN RPAREN opt_return_type LBRACE stmt_list RBRACE
     {
         $$ = new Func(std::unique_ptr<IdentExpr>(new IdentExpr(*$2)), nullptr, std::unique_ptr<StmtList>($7), nullptr, *$5);
+        $$->lineno = @1.first_line;
+        $$->column = @1.first_column;
+        delete $2;
+        delete $5;
+    }
+    | FUNC MAIN LPAREN RPAREN opt_return_type LBRACE stmt_list RBRACE
+    {
+        $$ = new Func(std::unique_ptr<IdentExpr>(new IdentExpr("main")), nullptr, std::unique_ptr<StmtList>($7), nullptr, *$5);
         $$->lineno = @1.first_line;
         $$->column = @1.first_column;
         delete $5;
@@ -516,8 +535,8 @@ input_arg_list:
     }
     ;
 
-stmt:
-    declare_stmt | assign_stmt | if_stmt | while_stmt | for_stmt | for_range_channel_stmt | channel_recv_stmt | input_stmt | output_stmt | printf_stmt | scanf_stmt
+block_stmt:
+    if_stmt | while_stmt | for_stmt | for_range_channel_stmt
     | SELECT LBRACE select_case_list RBRACE
     {
         $$ = new SelectStmt(std::move(*$3));
@@ -525,6 +544,20 @@ stmt:
         $$->column = @1.first_column;
         delete $3;
     }
+    | SPAWN LBRACE stmt_list RBRACE
+    {
+        $$ = new SpawnStmt(std::unique_ptr<StmtList>($3));
+        $$->lineno = @1.first_line;
+        $$->column = @1.first_column;
+    }
+    | nested_func_stmt
+    {
+        $$ = $1;
+    }
+    ;
+
+simple_stmt:
+    declare_stmt | assign_stmt | channel_recv_stmt | input_stmt | output_stmt | printf_stmt | scanf_stmt
     | RETURN expr
     {
         $$ = new ReturnStmt(std::unique_ptr<Expr>($2));
@@ -543,18 +576,14 @@ stmt:
         $$->lineno = @1.first_line;
         $$->column = @1.first_column;
     }
-    | func_call
-    { // func_call是FuncCallStmt类型，到Stmt要隐式转换一次
-        $$ = $1;
-    }
-    | SPAWN LBRACE stmt_list RBRACE
+    | CONTINUE
     {
-        $$ = new SpawnStmt(std::unique_ptr<StmtList>($3));
+        $$ = new ContinueStmt();
         $$->lineno = @1.first_line;
         $$->column = @1.first_column;
     }
-    | nested_func_stmt
-    {
+    | func_call
+    { // func_call是FuncCallStmt类型，到Stmt要隐式转换一次
         $$ = $1;
     }
     | factor DOT IDENT LPAREN RPAREN
@@ -608,7 +637,17 @@ stmt_list:
     {
         $$ = new StmtList(std::vector<std::unique_ptr<Stmt>>());
     }
-    | stmt_list stmt SEMICOLON
+    | stmt_list simple_stmt SEMICOLON
+    {
+        $$ = $1;
+        $$->stmts.push_back(std::unique_ptr<Stmt>($2));
+    }
+    | stmt_list block_stmt
+    {
+        $$ = $1;
+        $$->stmts.push_back(std::unique_ptr<Stmt>($2));
+    }
+    | stmt_list block_stmt SEMICOLON
     {
         $$ = $1;
         $$->stmts.push_back(std::unique_ptr<Stmt>($2));
@@ -627,10 +666,13 @@ declare_stmt:
     }
     | LET IDENT ASSIGN expr
     {
+        TypeInfo inferred{ SymbolKind::Int, {} };
+        inferred.isInferred = true;
         $$ = new DeclareStmt{
-            std::make_unique<IdentExpr>(*$2, TypeInfo{ SymbolKind::Int, {} }), 
-            std::unique_ptr<Expr>($4)        
+            std::make_unique<IdentExpr>(*$2, inferred),
+            std::unique_ptr<Expr>($4)
         };
+        delete $2;
         $$->lineno = @1.first_line;
         $$->column = @1.first_column;
     }
@@ -660,6 +702,46 @@ assign_stmt:
         $$ = new AssignStmt{
             std::unique_ptr<Expr>($1),
             std::unique_ptr<Expr>($3)
+        };
+        $$->lineno = @2.first_line;
+        $$->column = @2.first_column;
+    }
+    | assignable PLUS_ASSIGN expr
+    {
+        $$ = new AssignStmt{
+            std::unique_ptr<Expr>($1),
+            std::unique_ptr<Expr>($3),
+            "+"
+        };
+        $$->lineno = @2.first_line;
+        $$->column = @2.first_column;
+    }
+    | assignable MINUS_ASSIGN expr
+    {
+        $$ = new AssignStmt{
+            std::unique_ptr<Expr>($1),
+            std::unique_ptr<Expr>($3),
+            "-"
+        };
+        $$->lineno = @2.first_line;
+        $$->column = @2.first_column;
+    }
+    | assignable STAR_ASSIGN expr
+    {
+        $$ = new AssignStmt{
+            std::unique_ptr<Expr>($1),
+            std::unique_ptr<Expr>($3),
+            "*"
+        };
+        $$->lineno = @2.first_line;
+        $$->column = @2.first_column;
+    }
+    | assignable DIV_ASSIGN expr
+    {
+        $$ = new AssignStmt{
+            std::unique_ptr<Expr>($1),
+            std::unique_ptr<Expr>($3),
+            "/"
         };
         $$->lineno = @2.first_line;
         $$->column = @2.first_column;
@@ -704,6 +786,18 @@ if_stmt:
     {
         $$ = new IfStmt{
             std::unique_ptr<BoolExpr>($3), std::unique_ptr<StmtList>($6), std::unique_ptr<StmtList>($10)
+        };
+        $$->lineno = @1.first_line;
+        $$->column = @1.first_column;
+    }
+    | IF LPAREN bool_expr RPAREN LBRACE stmt_list RBRACE ELSE if_stmt
+    {
+        std::vector<std::unique_ptr<Stmt>> elseStmts;
+        elseStmts.push_back(std::unique_ptr<Stmt>($9));
+        $$ = new IfStmt{
+            std::unique_ptr<BoolExpr>($3),
+            std::unique_ptr<StmtList>($6),
+            std::make_unique<StmtList>(std::move(elseStmts))
         };
         $$->lineno = @1.first_line;
         $$->column = @1.first_column;
@@ -977,18 +1071,10 @@ bool_expr:
     {
         $$ = $2;
     }
-    | TRUE_KW
+    | expr
     {
         $$ = new BoolExpr{
-            "!=", std::make_unique<NumberExpr>(1), std::make_unique<NumberExpr>(0)
-        };
-        $$->lineno = @1.first_line;
-        $$->column = @1.first_column;
-    }
-    | FALSE_KW
-    {
-        $$ = new BoolExpr{
-            "!=", std::make_unique<NumberExpr>(0), std::make_unique<NumberExpr>(0)
+            "!=", std::unique_ptr<Expr>($1), std::make_unique<NumberExpr>(0)
         };
         $$->lineno = @1.first_line;
         $$->column = @1.first_column;
@@ -1336,6 +1422,27 @@ base_type:
     INTSIGN
     {
         $$ = new TypeInfo{ SymbolKind::Int, {}, 0, false };
+        $$->intBits = 32;
+    }
+    | I64SIGN
+    {
+        $$ = new TypeInfo{ SymbolKind::Int, {}, 0, false };
+        $$->intBits = 64;
+    }
+    | BOOLSIGN
+    {
+        $$ = new TypeInfo{ SymbolKind::Int, {}, 0, false };
+        $$->intBits = 1;
+    }
+    | BYTESIGN
+    {
+        $$ = new TypeInfo{ SymbolKind::Int, {}, 0, false };
+        $$->intBits = 8;
+    }
+    | VOIDSIGN
+    {
+        $$ = new TypeInfo{ SymbolKind::Invalid, {}, 0, false };
+        $$->isVoid = true;
     }
     | FLOATSIGN
     {

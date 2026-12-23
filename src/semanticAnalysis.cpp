@@ -101,6 +101,51 @@ void SemanticAnalyzer::analyzeProgram(Program& program)
         registerBuiltin("net.udp_recvfrom","l25_net_udp_recvfrom",{intType, intType},       stringType);
     }
 
+    // ===== import os: 系统与文件系统库函数 =====
+    bool hasImportOs = false;
+    for (const auto& imp : program.imports) {
+        if (imp == "os") hasImportOs = true;
+    }
+    if (hasImportOs) {
+        registerBuiltin("os.argc",        "l25_os_argc",        {},                       intType);
+        registerBuiltin("os.argv",        "l25_os_argv",        {intType},                stringType);
+        registerBuiltin("os.getenv",      "l25_os_getenv",      {stringType},             stringType);
+        registerBuiltin("os.getpid",      "l25_os_getpid",      {},                       intType);
+        registerBuiltin("os.getcwd",      "l25_os_getcwd",      {},                       stringType);
+        registerBuiltin("os.chdir",       "l25_os_chdir",       {stringType},             intType);
+        registerBuiltin("os.read_file",   "l25_os_read_file",   {stringType},             stringType);
+        registerBuiltin("os.write_file",  "l25_os_write_file",  {stringType, stringType}, intType);
+        registerBuiltin("os.append_file", "l25_os_append_file", {stringType, stringType}, intType);
+        registerBuiltin("os.exists",      "l25_os_exists",      {stringType},             intType);
+        registerBuiltin("os.is_dir",      "l25_os_is_dir",      {stringType},             intType);
+        registerBuiltin("os.file_size",   "l25_os_file_size",   {stringType},             intType);
+        registerBuiltin("os.mkdir",       "l25_os_mkdir",       {stringType},             intType);
+        registerBuiltin("os.remove",      "l25_os_remove",      {stringType},             intType);
+        registerBuiltin("os.rename",      "l25_os_rename",      {stringType, stringType}, intType);
+        registerBuiltin("os.list_dir",    "l25_os_list_dir",    {stringType},             stringType);
+        registerBuiltin("os.spawn",       "l25_os_spawn",       {stringType},             intType);
+    }
+
+    // ===== 注册 extern func C FFI 函数 =====
+    for (auto& ext : program.externFuncs) {
+        ext->scope = currentScope;
+        const std::string& fnName = ext->name->ident;
+        if (checkSameScopeSymbolExists(fnName)) {
+            reportError(*ext, "外部函数 " + fnName + " 重定义");
+            continue;
+        }
+        SymbolInfo info(SymbolKind::Function, fnName);
+        info.llvmName = fnName;
+        info.returnType = ext->returnType;
+        info.isExtern = true;
+        if (ext->params) {
+            for (const auto& p : ext->params->params) {
+                info.paramTypes.push_back(p->type);
+            }
+        }
+        declareSymbol(fnName, info);
+    }
+
     // GC 监测函数
     registerBuiltin("gc_stats",     "l25_gc_stats",     {}, voidType);
     registerBuiltin("gc_count",     "l25_gc_count",     {}, intType);
@@ -329,16 +374,21 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
 {
     stmt.scope = currentScope;
     if (auto decl = dynamic_cast<const DeclareStmt*>(&stmt)) {
+        if (decl->expr) {
+            analyzeExpr(*decl->expr);
+        }
         if (checkSameScopeSymbolExists(decl->name->ident)) {
             reportError(*decl, "变量重定义：" + decl->name->ident);
         } else {
             TypeInfo declType = decl->name->type;
-            // 自动推导：如果类型为默认 Int 且 RHS 是字符串字面量，推导为 String
-            if (declType.kind == SymbolKind::Int && declType.pointerLevel == 0 && decl->expr) {
+            if (decl->expr && (declType.isInferred || (declType.kind == SymbolKind::Int && declType.pointerLevel == 0))) {
                 TypeInfo rhsType = evaluateExprType(decl->expr.get());
-                if (rhsType.kind == SymbolKind::String) {
+                if (declType.isInferred && rhsType.kind != SymbolKind::Invalid && !rhsType.isVoid) {
+                    declType = rhsType;
+                    declType.isInferred = false;
+                    const_cast<IdentExpr*>(decl->name.get())->type = declType;
+                } else if (rhsType.kind == SymbolKind::String) {
                     declType = TypeInfo{ SymbolKind::String, {}, 0, false };
-                    // 同步更新 AST 节点的类型
                     const_cast<IdentExpr*>(decl->name.get())->type = declType;
                 }
             }
@@ -346,7 +396,6 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
             declareSymbol(decl->name->ident, info);
         }
         if (decl->expr) {
-            analyzeExpr(*decl->expr);
             warnZeroAsNil(*decl, decl->name->type, decl->expr.get());
         }
     } else if (auto assign = dynamic_cast<const AssignStmt*>(&stmt)) {
@@ -512,6 +561,10 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
     } else if (dynamic_cast<BreakStmt*>(&stmt)) {
         if (loopDepth <= 0) {
             reportError(stmt, "break 语句只能在循环内使用");
+        }
+    } else if (dynamic_cast<ContinueStmt*>(&stmt)) {
+        if (loopDepth <= 0) {
+            reportError(stmt, "continue 语句只能在循环内使用");
         }
     } else if (auto retStmt = dynamic_cast<ReturnStmt*>(&stmt)) {
         if (funcDepth <= 0) {

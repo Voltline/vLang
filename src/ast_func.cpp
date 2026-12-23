@@ -58,7 +58,10 @@ llvm::Value* Func::codeGen(CodeGenContext& ctx) const
         }
     }
     
-    if (!functionMap.contains(funcName)) {
+    if (funcName == "main" && !functionMap.contains("main")) {
+        functionMap[funcName] = 1;
+        funcSymbol->llvmName = "__vlang_user_main";
+    } else if (!functionMap.contains(funcName)) {
         functionMap[funcName] = 1;
         funcSymbol->llvmName = funcName;
     } else {
@@ -67,8 +70,11 @@ llvm::Value* Func::codeGen(CodeGenContext& ctx) const
         functionMap[funcName]++;
     }
 
-    TypeInfo retTypeInfo = funcSymbol->returnType.kind == SymbolKind::Invalid ? returnType : funcSymbol->returnType;
-    llvm::Type* retLLVMType = typeInfoToLLVMValueType(retTypeInfo, ctx.context);
+    TypeInfo retTypeInfo = funcSymbol->returnType.kind == SymbolKind::Invalid && !funcSymbol->returnType.isVoid
+                               ? returnType : funcSymbol->returnType;
+    bool isVoidRet = retTypeInfo.isVoid;
+    llvm::Type* retLLVMType = isVoidRet ? llvm::Type::getVoidTy(ctx.context)
+                                        : typeInfoToLLVMValueType(retTypeInfo, ctx.context);
     if (!retLLVMType) retLLVMType = llvm::Type::getInt32Ty(ctx.context);
 
     llvm::FunctionType* funcType = llvm::FunctionType::get(
@@ -88,8 +94,12 @@ llvm::Value* Func::codeGen(CodeGenContext& ctx) const
     // Early return 支持：设置统一返回块和返回值存储
     auto* savedReturnBlock = ctx.returnBlock;
     auto* savedRetAlloca = ctx.retAlloca;
-    ctx.retAlloca = ctx.builder.CreateAlloca(retLLVMType, nullptr, "retval");
-    ctx.builder.CreateStore(defaultValueForType(retTypeInfo, ctx), ctx.retAlloca);
+    if (isVoidRet) {
+        ctx.retAlloca = nullptr;
+    } else {
+        ctx.retAlloca = ctx.builder.CreateAlloca(retLLVMType, nullptr, "retval");
+        ctx.builder.CreateStore(defaultValueForType(retTypeInfo, ctx), ctx.retAlloca);
+    }
     ctx.returnBlock = llvm::BasicBlock::Create(ctx.context, "return");
 
     std::vector<std::pair<SymbolInfo*, llvm::Value*>> capturedOriginalAddrs;
@@ -183,8 +193,12 @@ llvm::Value* Func::codeGen(CodeGenContext& ctx) const
     // 插入统一返回块并生成 ret
     ctx.returnBlock->insertInto(function);
     ctx.builder.SetInsertPoint(ctx.returnBlock);
-    llvm::Value* finalRet = ctx.builder.CreateLoad(retLLVMType, ctx.retAlloca, "retval.load");
-    ctx.builder.CreateRet(finalRet);
+    if (isVoidRet) {
+        ctx.builder.CreateRetVoid();
+    } else {
+        llvm::Value* finalRet = ctx.builder.CreateLoad(retLLVMType, ctx.retAlloca, "retval.load");
+        ctx.builder.CreateRet(finalRet);
+    }
 
     // 恢复外层上下文
     ctx.returnBlock = savedReturnBlock;
@@ -236,7 +250,17 @@ llvm::Value* FuncCallStmt::codeGen(CodeGenContext& ctx) const
             llvm::Value* argVal = argExpr->codeGen(ctx);
             if (!argVal) return nullptr;
 
-            if (funcSymbol->isBuiltin && calleeFunc) {
+            if (funcSymbol->isExtern && calleeFunc) {
+                auto* fnTy = calleeFunc->getFunctionType();
+                if (idx < static_cast<int>(fnTy->getNumParams())) {
+                    llvm::Type* targetTy = fnTy->getParamType(idx);
+                    if (argVal->getType() == getL25StringType(ctx.context) && targetTy->isPointerTy()) {
+                        argVal = ctx.builder.CreateExtractValue(argVal, 1, "ffi.cstr");
+                    } else {
+                        argVal = castValueToType(argVal, targetTy, ctx);
+                    }
+                }
+            } else if (funcSymbol->isBuiltin && calleeFunc) {
                 // 内置函数：使用 LLVM 函数签名的参数类型进行 cast
                 auto* fnTy = calleeFunc->getFunctionType();
                 if (idx < static_cast<int>(fnTy->getNumParams())) {
@@ -323,7 +347,17 @@ llvm::Value* FuncCallExpr::codeGen(CodeGenContext& ctx) const
             llvm::Value* argVal = argExpr->codeGen(ctx);
             if (!argVal) return nullptr;
 
-            if (funcSymbol->isBuiltin && calleeFunc) {
+            if (funcSymbol->isExtern && calleeFunc) {
+                auto* fnTy = calleeFunc->getFunctionType();
+                if (idx < static_cast<int>(fnTy->getNumParams())) {
+                    llvm::Type* targetTy = fnTy->getParamType(idx);
+                    if (argVal->getType() == getL25StringType(ctx.context) && targetTy->isPointerTy()) {
+                        argVal = ctx.builder.CreateExtractValue(argVal, 1, "ffi.cstr");
+                    } else {
+                        argVal = castValueToType(argVal, targetTy, ctx);
+                    }
+                }
+            } else if (funcSymbol->isBuiltin && calleeFunc) {
                 // 内置函数：使用 LLVM 函数签名的参数类型进行 cast
                 auto* fnTy = calleeFunc->getFunctionType();
                 if (idx < static_cast<int>(fnTy->getNumParams())) {
@@ -353,6 +387,10 @@ llvm::Value* FuncCallExpr::codeGen(CodeGenContext& ctx) const
         }
     }
 
+    if (calleeFunc->getReturnType()->isVoidTy()) {
+        ctx.builder.CreateCall(calleeFunc, argsV);
+        return llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0);
+    }
     llvm::Value* result = ctx.builder.CreateCall(calleeFunc, argsV, funcName + "_call");
 
     // 内置函数返回 i64 但 L25 int 是 i32：截断

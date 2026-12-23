@@ -113,6 +113,27 @@ void    l25_exit(int code);     /* 进程退出 */
 int     l25_rand(void);         /* 伪随机整数 [0, RAND_MAX] */
 void    l25_srand(int seed);    /* 设置随机种子 */
 
+/* ===== OS & Filesystem API (import os;) ===== */
+
+void    l25_os_init_args(int32_t argc, char** argv);
+int32_t l25_os_argc(void);
+char*   l25_os_argv(int32_t idx, int32_t* out_len);
+char*   l25_os_getenv(const char* name, int32_t* out_len);
+int32_t l25_os_getpid(void);
+char*   l25_os_getcwd(int32_t* out_len);
+int32_t l25_os_chdir(const char* path);
+char*   l25_os_read_file(const char* path, int32_t* out_len);
+int32_t l25_os_write_file(const char* path, const char* data, int32_t len);
+int32_t l25_os_append_file(const char* path, const char* data, int32_t len);
+int32_t l25_os_exists(const char* path);
+int32_t l25_os_is_dir(const char* path);
+int32_t l25_os_file_size(const char* path);
+int32_t l25_os_mkdir(const char* path);
+int32_t l25_os_remove(const char* path);
+int32_t l25_os_rename(const char* old_path, const char* new_path);
+char*   l25_os_list_dir(const char* path, int32_t* out_len);
+int32_t l25_os_spawn(const char* path);
+
 #ifdef __cplusplus
 }
 #endif

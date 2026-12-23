@@ -851,6 +851,112 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
         SymbolInfo* funcSymbol = scope->lookup(qualifiedName);
         if (funcSymbol && funcSymbol->kind == SymbolKind::Function) {
 
+            // ===== os.* 特殊处理（系统与文件系统运行时）=====
+            if (identTarget->ident == "os") {
+                ensureGCRuntimeDeclared(ctx);
+                const std::string& mname = method->ident;
+                auto* i32Ty = llvm::Type::getInt32Ty(ctx.context);
+
+                auto getArg = [&](int idx) -> llvm::Value* {
+                    return args->args[idx]->codeGen(ctx);
+                };
+                auto strData = [&](llvm::Value* strVal) -> llvm::Value* {
+                    return ctx.builder.CreateExtractValue(strVal, 1, "os.str.data");
+                };
+                auto strLen = [&](llvm::Value* strVal) -> llvm::Value* {
+                    return ctx.builder.CreateExtractValue(strVal, 0, "os.str.len");
+                };
+                auto buildString = [&](llvm::Value* len, llvm::Value* data) -> llvm::Value* {
+                    llvm::StructType* strTy = getL25StringType(ctx.context);
+                    llvm::Value* result = llvm::UndefValue::get(strTy);
+                    result = ctx.builder.CreateInsertValue(result, len, 0);
+                    result = ctx.builder.CreateInsertValue(result, data, 1);
+                    return result;
+                };
+
+                if (mname == "argc") {
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_argc"), {}, "os.argc");
+                }
+                if (mname == "getpid") {
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_getpid"), {}, "os.getpid");
+                }
+                if (mname == "argv") {
+                    llvm::Value* idxVal = castValueToType(getArg(0), i32Ty, ctx);
+                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "os.argv.outlen");
+                    llvm::Value* data = ctx.builder.CreateCall(ctx.module.getFunction("l25_os_argv"), {idxVal, outLen}, "os.argv.data");
+                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "os.argv.len");
+                    return buildString(len, data);
+                }
+                if (mname == "getenv") {
+                    llvm::Value* keyStr = getArg(0);
+                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "os.getenv.outlen");
+                    llvm::Value* data = ctx.builder.CreateCall(ctx.module.getFunction("l25_os_getenv"), {strData(keyStr), outLen}, "os.getenv.data");
+                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "os.getenv.len");
+                    return buildString(len, data);
+                }
+                if (mname == "getcwd") {
+                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "os.getcwd.outlen");
+                    llvm::Value* data = ctx.builder.CreateCall(ctx.module.getFunction("l25_os_getcwd"), {outLen}, "os.getcwd.data");
+                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "os.getcwd.len");
+                    return buildString(len, data);
+                }
+                if (mname == "read_file") {
+                    llvm::Value* pathStr = getArg(0);
+                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "os.read.outlen");
+                    llvm::Value* data = ctx.builder.CreateCall(ctx.module.getFunction("l25_os_read_file"), {strData(pathStr), outLen}, "os.read.data");
+                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "os.read.len");
+                    return buildString(len, data);
+                }
+                if (mname == "list_dir") {
+                    llvm::Value* pathStr = getArg(0);
+                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "os.ls.outlen");
+                    llvm::Value* data = ctx.builder.CreateCall(ctx.module.getFunction("l25_os_list_dir"), {strData(pathStr), outLen}, "os.ls.data");
+                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "os.ls.len");
+                    return buildString(len, data);
+                }
+                if (mname == "write_file") {
+                    llvm::Value* pathStr = getArg(0);
+                    llvm::Value* bodyStr = getArg(1);
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_write_file"),
+                        {strData(pathStr), strData(bodyStr), strLen(bodyStr)}, "os.write");
+                }
+                if (mname == "append_file") {
+                    llvm::Value* pathStr = getArg(0);
+                    llvm::Value* bodyStr = getArg(1);
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_append_file"),
+                        {strData(pathStr), strData(bodyStr), strLen(bodyStr)}, "os.append");
+                }
+                if (mname == "chdir") {
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_chdir"), {strData(getArg(0))}, "os.chdir");
+                }
+                if (mname == "exists") {
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_exists"), {strData(getArg(0))}, "os.exists");
+                }
+                if (mname == "is_dir") {
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_is_dir"), {strData(getArg(0))}, "os.is_dir");
+                }
+                if (mname == "file_size") {
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_file_size"), {strData(getArg(0))}, "os.file_size");
+                }
+                if (mname == "mkdir") {
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_mkdir"), {strData(getArg(0))}, "os.mkdir");
+                }
+                if (mname == "remove") {
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_remove"), {strData(getArg(0))}, "os.remove");
+                }
+                if (mname == "rename") {
+                    llvm::Value* oldStr = getArg(0);
+                    llvm::Value* newStr = getArg(1);
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_rename"),
+                        {strData(oldStr), strData(newStr)}, "os.rename");
+                }
+                if (mname == "spawn") {
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_spawn"), {strData(getArg(0))}, "os.spawn");
+                }
+                reportError("未知的系统方法：" + mname);
+                return nullptr;
+            }
+
             // ===== net.* 特殊处理（涉及字符串参数/返回值）=====
             if (identTarget->ident == "net") {
                 ensureGCRuntimeDeclared(ctx);

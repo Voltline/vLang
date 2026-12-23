@@ -40,6 +40,9 @@ struct TypeInfo
     std::string className; // 类名（仅用于类/类指针类型）
     std::vector<TypeInfo> typeParams; // 泛型参数（vector<int> → [Int], map<string,int> → [String, Int]）
     int channelCapacity = 0; // channel 缓冲区容量（0 = 无缓冲，同步 rendezvous）
+    int intBits = 32;        // 整数位宽：1=bool, 8=byte/char, 32=int, 64=i64
+    bool isVoid = false;     // 是否为 void 返回类型
+    bool isInferred = false; // 是否由 let x = expr 省略类型待推断
 
     TypeInfo();
     TypeInfo(SymbolKind kind, std::vector<int> dims, int pointerLevel = 0, bool isFloat = false, std::string className = "");
@@ -69,6 +72,7 @@ struct SymbolInfo
     std::unordered_map<std::string, std::vector<TypeInfo>> methodParamTypes; // 方法参数类型
     std::unordered_map<std::string, TypeInfo> methodReturnTypes; // 方法返回类型
     bool isBuiltin = false;              // 是否为内置函数（skip arg count check for variadic builtins）
+    bool isExtern = false;               // 是否为 extern C FFI 函数声明
     bool isConst = false;                 // 是否为编译期常量（enum 值）
     int constIntValue = 0;               // 编译期常量值
     
