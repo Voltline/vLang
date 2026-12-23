@@ -39,17 +39,66 @@ llvm::Value* EnumDecl::codeGen(CodeGenContext& ctx) const
     return nullptr;
 }
 
+// ===== 外部 C FFI 函数声明节点 =====
+ExternFuncDecl::ExternFuncDecl(std::unique_ptr<IdentExpr> name,
+                               std::unique_ptr<ParamList> params,
+                               TypeInfo returnType)
+    : name(std::move(name))
+    , params(std::move(params))
+    , returnType(std::move(returnType)) {}
+
+void ExternFuncDecl::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "ExternFunc(" << name->ident << ")" << std::endl;
+}
+
+llvm::Value* ExternFuncDecl::codeGen(CodeGenContext& ctx) const
+{
+    const std::string& fnName = name->ident;
+    if (auto* existing = ctx.module.getFunction(fnName)) {
+        return existing;
+    }
+
+    auto* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
+    std::vector<llvm::Type*> argTypes;
+    if (params) {
+        for (const auto& p : params->params) {
+            if (p->type.kind == SymbolKind::String && p->type.pointerLevel == 0) {
+                argTypes.push_back(i8PtrTy);
+            } else {
+                llvm::Type* ty = typeInfoToLLVMValueType(p->type, ctx.context);
+                argTypes.push_back(ty ? ty : llvm::Type::getInt32Ty(ctx.context));
+            }
+        }
+    }
+
+    llvm::Type* retTy = nullptr;
+    if (returnType.isVoid) {
+        retTy = llvm::Type::getVoidTy(ctx.context);
+    } else if (returnType.kind == SymbolKind::String && returnType.pointerLevel == 0) {
+        retTy = i8PtrTy;
+    } else {
+        retTy = typeInfoToLLVMValueType(returnType, ctx.context);
+        if (!retTy) retTy = llvm::Type::getInt32Ty(ctx.context);
+    }
+
+    llvm::FunctionType* fnTy = llvm::FunctionType::get(retTy, argTypes, false);
+    return llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, fnName, ctx.module);
+}
+
 // ===== 程序节点 =====
 Program::Program(std::unique_ptr<IdentExpr> name,
                  std::vector<std::string> imports,
                  std::vector<std::unique_ptr<ClassDecl>> classes,
                  std::vector<std::unique_ptr<EnumDecl>> enums,
                  std::vector<std::unique_ptr<Func>> functions,
-                 std::unique_ptr<StmtList> main_body)
+                 std::unique_ptr<StmtList> main_body,
+                 std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs)
     : name(std::move(name))
     , imports(std::move(imports))
     , classes(std::move(classes))
     , enums(std::move(enums))
+    , externFuncs(std::move(externFuncs))
     , functions(std::move(functions))
     , main_body(std::move(main_body)) {}
 
@@ -96,6 +145,11 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
     // 声明 GC 运行时函数
     ensureGCRuntimeDeclared(ctx);
 
+    // 外部 C FFI 函数声明
+    for (const auto& ext : externFuncs) {
+        ext->codeGen(ctx);
+    }
+
     // 类定义（目前仅占位）
     for (const auto& cls : classes) {
         cls->codeGen(ctx);
@@ -106,13 +160,26 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
         function->codeGen(ctx);
     }
 
-    // main函数
-    llvm::FunctionType* funcType = llvm::FunctionType::get(llvm::Type::getInt32Ty(ctx.context), false);
+    // C 入口 main(int argc, char** argv)
+    auto* i32Ty = llvm::Type::getInt32Ty(ctx.context);
+    auto* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
+    auto* i8PtrPtrTy = llvm::PointerType::get(i8PtrTy, 0);
+    llvm::FunctionType* funcType = llvm::FunctionType::get(i32Ty, {i32Ty, i8PtrPtrTy}, false);
     llvm::Function* mainFunc = llvm::Function::Create(funcType, llvm::Function::ExternalLinkage, "main", ctx.module);
 
     // 入口基本块
     llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx.context, "entry", mainFunc);
     ctx.builder.SetInsertPoint(entry);
+
+    // 注入命令行参数 (argc, argv)
+    {
+        auto argIt = mainFunc->arg_begin();
+        llvm::Value* argcArg = &*argIt;
+        argcArg->setName("argc");
+        llvm::Value* argvArg = &*(argIt + 1);
+        argvArg->setName("argv");
+        ctx.builder.CreateCall(ctx.module.getFunction("l25_os_init_args"), {argcArg, argvArg});
+    }
 
     // GC 初始化
     ctx.builder.CreateCall(ctx.module.getFunction("l25_gc_init"), {});
@@ -129,9 +196,20 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
         ctx.builder.CreateCall(ctx.module.getFunction("l25_thread_pool_init"), {});
     }
 
-    // 生成main_body的IR
+    // 生成 main_body 或调用用户定义的 func main()
     ctx.pushCleanupScope();
-    main_body->codeGen(ctx);
+    llvm::Value* exitCode = llvm::ConstantInt::get(i32Ty, 0);
+    llvm::Function* userMain = ctx.module.getFunction("__vlang_user_main");
+    if (userMain) {
+        if (userMain->getReturnType()->isVoidTy()) {
+            ctx.builder.CreateCall(userMain, {});
+        } else {
+            llvm::Value* r = ctx.builder.CreateCall(userMain, {}, "user_main_ret");
+            exitCode = castValueToType(r, i32Ty, ctx);
+        }
+    } else if (main_body) {
+        main_body->codeGen(ctx);
+    }
 
     // 线程池关闭（等待所有 spawn 完成）—— 必须在 RAII 清理之前，
     // 否则 channel 等资源会在工作线程仍在使用时被销毁
@@ -142,8 +220,8 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
     // GC 关闭（运行最终回收）
     ctx.builder.CreateCall(ctx.module.getFunction("l25_gc_shutdown"), {});
 
-    // 添加默认返回
-    ctx.builder.CreateRet(llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0));
+    // 返回退出码
+    ctx.builder.CreateRet(exitCode);
     return mainFunc;
 }
 

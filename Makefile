@@ -14,15 +14,21 @@ else
   FLEX_INCLUDE := /usr/include
 endif
 
-# 使用 llvm-config 自动获取 LLVM 编译参数，并过滤掉 -std=
-LLVM_CONFIG = llvm-config-18
+# 自动检测 LLVM 工具链（优先 Homebrew LLVM，其次 llvm-config-18，最后系统默认）
+LLVM_CONFIG ?= $(shell \
+  if [ -x /opt/homebrew/opt/llvm/bin/llvm-config ]; then echo /opt/homebrew/opt/llvm/bin/llvm-config; \
+  elif command -v llvm-config-18 >/dev/null 2>&1; then echo llvm-config-18; \
+  else echo llvm-config; fi)
 LLVM_CXXFLAGS_RAW = $(shell $(LLVM_CONFIG) --cxxflags)
 LLVM_CXXFLAGS = $(filter-out -std=%,$(LLVM_CXXFLAGS_RAW))
 LLVM_LDFLAGS = $(shell $(LLVM_CONFIG) --ldflags)
 LLVM_LIBS = $(shell $(LLVM_CONFIG) --libs)
 
 # 编译器
-CXX = clang++-18
+CXX := $(shell \
+  if [ -x /opt/homebrew/opt/llvm/bin/clang++ ]; then echo /opt/homebrew/opt/llvm/bin/clang++; \
+  elif command -v clang++-18 >/dev/null 2>&1; then echo clang++-18; \
+  else echo clang++; fi)
 
 # 目录结构
 SRCDIR = src
@@ -35,11 +41,11 @@ BASE_CXXFLAGS = -std=c++20 -Wall $(LLVM_CXXFLAGS) -I$(FLEX_INCLUDE) -I$(INCDIR) 
 CXXFLAGS ?= $(BASE_CXXFLAGS)
 
 # 默认目标
-all: l25cc libl25rt.a
+all: vlangc libl25rt.a
 
 # debug 目标，附加调试和地址消毒器选项
 debug: CXXFLAGS += -g -fsanitize=address -fno-omit-frame-pointer
-debug: l25cc
+debug: vlangc
 
 # test 目标
 test: all
@@ -50,8 +56,8 @@ AST_OBJS = codegen_utils.o ast_node.o ast_class.o ast_func.o ast_stmt.o ast_expr
 AST_HEADERS = $(INCDIR)/ast.h $(INCDIR)/codegen_utils.h
 
 # 链接
-l25cc: lexer.o parser.o $(AST_OBJS) symbol.o semanticAnalysis.o errorReporter.o main.o
-	$(CXX) $(CXXFLAGS) $(LLVM_LDFLAGS) $(LLVM_LIBS) -o l25cc lexer.o parser.o $(AST_OBJS) symbol.o semanticAnalysis.o errorReporter.o main.o
+vlangc: lexer.o parser.o $(AST_OBJS) symbol.o semanticAnalysis.o errorReporter.o main.o
+	$(CXX) $(CXXFLAGS) $(LLVM_LDFLAGS) $(LLVM_LIBS) -o vlangc lexer.o parser.o $(AST_OBJS) symbol.o semanticAnalysis.o errorReporter.o main.o
 
 # Bison / Flex 生成规则（生成文件留在根目录）
 parser.tab.cpp parser.tab.hpp: $(SRCDIR)/parser.y
@@ -110,7 +116,10 @@ main.o: $(SRCDIR)/main.cpp
 
 # ===== 运行时库 =====
 RUNTIME_DIR = runtime
-CC = clang-18
+CC := $(shell \
+  if [ -x /opt/homebrew/opt/llvm/bin/clang ]; then echo /opt/homebrew/opt/llvm/bin/clang; \
+  elif command -v clang-18 >/dev/null 2>&1; then echo clang-18; \
+  else echo clang; fi)
 
 l25_vector.o: $(RUNTIME_DIR)/l25_vector.c $(RUNTIME_DIR)/l25_runtime.h
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_vector.c -I$(RUNTIME_DIR) -o l25_vector.o
@@ -145,11 +154,14 @@ l25_string.o: $(RUNTIME_DIR)/l25_string.c $(RUNTIME_DIR)/l25_runtime.h
 l25_net.o: $(RUNTIME_DIR)/l25_net.c $(RUNTIME_DIR)/l25_runtime.h
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_net.c -I$(RUNTIME_DIR) -o l25_net.o
 
-libl25rt.a: l25_vector.o l25_map.o l25_gc.o l25_deque.o l25_queue.o l25_thread.o l25_channel.o l25_clock.o l25_stdlib.o l25_string.o l25_net.o
-	ar rcs libl25rt.a l25_vector.o l25_map.o l25_gc.o l25_deque.o l25_queue.o l25_thread.o l25_channel.o l25_clock.o l25_stdlib.o l25_string.o l25_net.o
+l25_os.o: $(RUNTIME_DIR)/l25_os.c $(RUNTIME_DIR)/l25_runtime.h
+	$(CC) -O2 -c $(RUNTIME_DIR)/l25_os.c -I$(RUNTIME_DIR) -o l25_os.o
+
+libl25rt.a: l25_vector.o l25_map.o l25_gc.o l25_deque.o l25_queue.o l25_thread.o l25_channel.o l25_clock.o l25_stdlib.o l25_string.o l25_net.o l25_os.o
+	ar rcs libl25rt.a l25_vector.o l25_map.o l25_gc.o l25_deque.o l25_queue.o l25_thread.o l25_channel.o l25_clock.o l25_stdlib.o l25_string.o l25_net.o l25_os.o
 
 clean:
-	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc l25cc parser.output libl25rt.a bench_gc
+	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc l25cc vlangc parser.output libl25rt.a bench_gc
 
 # ===== GC 基准测试 =====
 BENCHDIR = bench

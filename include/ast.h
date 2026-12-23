@@ -12,6 +12,7 @@
 struct ASTNode;
 struct Program;
 struct Func;
+struct ExternFuncDecl;
 struct ClassDecl;
 struct FieldDecl;
 struct MethodDecl;
@@ -34,6 +35,7 @@ struct PrintfStmt;
 struct ScanfStmt;
 struct SpawnStmt;
 struct BreakStmt;
+struct ContinueStmt;
 struct ReturnStmt;
 struct ChannelRecvStmt;
 struct ForRangeChannelStmt;
@@ -100,8 +102,9 @@ struct CodeGenContext
         }
     }
 
-    // break 目标栈：循环 push 对应的 afterBlock，break 跳转到栈顶
+    // break / continue 目标栈
     std::vector<llvm::BasicBlock*> breakTargets;
+    std::vector<llvm::BasicBlock*> continueTargets;
 
     // early return 支持：函数级别的返回块和返回值存储
     llvm::BasicBlock* returnBlock = nullptr;
@@ -148,6 +151,20 @@ struct EnumDecl: public ASTNode
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
+// 外部 C FFI 函数声明节点
+struct ExternFuncDecl: public ASTNode
+{
+    std::unique_ptr<IdentExpr> name;
+    std::unique_ptr<ParamList> params;
+    TypeInfo returnType;
+
+    ExternFuncDecl(std::unique_ptr<IdentExpr> name,
+                   std::unique_ptr<ParamList> params,
+                   TypeInfo returnType);
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
 // 程序节点
 struct Program: public ASTNode
 {
@@ -155,6 +172,7 @@ struct Program: public ASTNode
     std::vector<std::string> imports;
     std::vector<std::unique_ptr<ClassDecl>> classes;
     std::vector<std::unique_ptr<EnumDecl>> enums;
+    std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs;
     std::vector<std::unique_ptr<Func>> functions;
     std::unique_ptr<StmtList> main_body;
 
@@ -163,7 +181,8 @@ struct Program: public ASTNode
             std::vector<std::unique_ptr<ClassDecl>> classes,
             std::vector<std::unique_ptr<EnumDecl>> enums,
             std::vector<std::unique_ptr<Func>> functions,
-            std::unique_ptr<StmtList> main_body);
+            std::unique_ptr<StmtList> main_body,
+            std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs = {});
 
     void print(int indent = 0) const override;
 
@@ -302,8 +321,9 @@ struct AssignStmt: public Stmt
 {
     std::unique_ptr<Expr> name;
     std::unique_ptr<Expr> expr;
+    std::string compoundOp; // "", "+", "-", "*", "/"
 
-    AssignStmt(std::unique_ptr<Expr> name, std::unique_ptr<Expr> expr);
+    AssignStmt(std::unique_ptr<Expr> name, std::unique_ptr<Expr> expr, std::string compoundOp = "");
 
     void print(int indent = 0) const override;
 
@@ -446,6 +466,13 @@ struct DeleteStmt: public Stmt
 struct BreakStmt: public Stmt
 {
     BreakStmt() = default;
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+struct ContinueStmt: public Stmt
+{
+    ContinueStmt() = default;
     void print(int indent = 0) const override;
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };

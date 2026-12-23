@@ -30,6 +30,7 @@ ident {letter}({letter}|[0-9])*
 
 "program"   { updateLocationAndColumn(); return PROGRAM; }
 "func"      { updateLocationAndColumn(); return FUNC; }
+"extern"    { updateLocationAndColumn(); return EXTERN; }
 "main"      { updateLocationAndColumn(); return MAIN; }
 "class"     { updateLocationAndColumn(); return CLASS; }
 "extends"   { updateLocationAndColumn(); return EXTENDS; }
@@ -39,6 +40,7 @@ ident {letter}({letter}|[0-9])*
 "while"     { updateLocationAndColumn(); return WHILE; }
 "for"       { updateLocationAndColumn(); return FOR; }
 "break"     { updateLocationAndColumn(); return BREAK; }
+"continue"  { updateLocationAndColumn(); return CONTINUE; }
 "enum"      { updateLocationAndColumn(); return ENUM; }
 "import"    { updateLocationAndColumn(); return IMPORT; }
 "select"    { updateLocationAndColumn(); return SELECT; }
@@ -55,6 +57,12 @@ ident {letter}({letter}|[0-9])*
 "true"      { updateLocationAndColumn(); return TRUE_KW; }
 "false"     { updateLocationAndColumn(); return FALSE_KW; }
 "int"       { updateLocationAndColumn(); return INTSIGN; }
+"i64"       { updateLocationAndColumn(); return I64SIGN; }
+"long"      { updateLocationAndColumn(); return I64SIGN; }
+"bool"      { updateLocationAndColumn(); return BOOLSIGN; }
+"byte"      { updateLocationAndColumn(); return BYTESIGN; }
+"char"      { updateLocationAndColumn(); return BYTESIGN; }
+"void"      { updateLocationAndColumn(); return VOIDSIGN; }
 "float"     { updateLocationAndColumn(); return FLOATSIGN; }
 "string"    { updateLocationAndColumn(); return STRINGSIGN; }
 "strlen"    { updateLocationAndColumn(); return STRLEN; }
@@ -114,6 +122,10 @@ ident {letter}({letter}|[0-9])*
 ">="        { updateLocationAndColumn(); return GE; }
 "<"         { updateLocationAndColumn(); return LT; }
 ">"         { updateLocationAndColumn(); return GT; }
+"+="        { updateLocationAndColumn(); return PLUS_ASSIGN; }
+"-="        { updateLocationAndColumn(); return MINUS_ASSIGN; }
+"*="        { updateLocationAndColumn(); return STAR_ASSIGN; }
+"/="        { updateLocationAndColumn(); return DIV_ASSIGN; }
 "="         { updateLocationAndColumn(); return ASSIGN; }
 "&"         { updateLocationAndColumn(); return ANDSIGN; }
 "+"         { updateLocationAndColumn(); return PLUS; }
@@ -136,8 +148,14 @@ ident {letter}({letter}|[0-9])*
 "."         { updateLocationAndColumn(); return DOT; }
 
 [ \t]+      { yycolumn += yyleng; }       // 空格和 Tab 只更新列号
-\n          { yycolumn = 1; }  // 换行时更新行号，重置列号
-"//".*"\n"  { yycolumn = 1; }        // 单行注释也更新列号
+\r?\n       { yycolumn = 1; }             // 换行时更新行号，重置列号
+"//".*      { /* 单行注释（兼容文件末尾无换行） */ }
+"/*"([^*]|\*+[^*/])*\*+"/" {
+                for (int i = 0; i < yyleng; ++i) {
+                    if (yytext[i] == '\n') yycolumn = 1;
+                    else yycolumn++;
+                }
+            }
 
 .           {
                 std::string msg = std::string{"未知字符 '"} + yytext + "'";

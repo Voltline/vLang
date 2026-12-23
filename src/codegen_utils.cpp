@@ -128,10 +128,23 @@ llvm::Type* buildArrayType(llvm::Type* elementType, const std::vector<int>& dims
 
 llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx, bool decayArrayToPointer)
 {
+    if (typeInfo.isVoid && typeInfo.pointerLevel == 0) {
+        return llvm::Type::getVoidTy(ctx);
+    }
+
     llvm::Type* baseType = nullptr;
-    llvm::Type* scalarType = (typeInfo.kind == SymbolKind::Float || typeInfo.isFloat)
-        ? llvm::Type::getFloatTy(ctx)
-        : llvm::Type::getInt32Ty(ctx);
+    llvm::Type* scalarType = nullptr;
+    if (typeInfo.kind == SymbolKind::Float || typeInfo.isFloat) {
+        scalarType = llvm::Type::getFloatTy(ctx);
+    } else if (typeInfo.intBits == 1) {
+        scalarType = llvm::Type::getInt1Ty(ctx);
+    } else if (typeInfo.intBits == 8) {
+        scalarType = llvm::Type::getInt8Ty(ctx);
+    } else if (typeInfo.intBits == 64) {
+        scalarType = llvm::Type::getInt64Ty(ctx);
+    } else {
+        scalarType = llvm::Type::getInt32Ty(ctx);
+    }
 
     if (typeInfo.kind == SymbolKind::Int || typeInfo.kind == SymbolKind::Float) {
         baseType = scalarType;
@@ -1173,6 +1186,81 @@ void ensureGCRuntimeDeclared(CodeGenContext& ctx)
         auto* i32PtrTy = llvm::PointerType::get(i32Ty, 0);
         ctx.module.getOrInsertFunction("l25_net_udp_recvfrom",
             llvm::FunctionType::get(i8PtrTy, {i32Ty, i32Ty, i32PtrTy}, false));
+    }
+
+    // ===== OS & Filesystem 运行时函数 (import os;) =====
+    auto* i32PtrTy = llvm::PointerType::get(i32Ty, 0);
+    if (!ctx.module.getFunction("l25_os_init_args")) {
+        ctx.module.getOrInsertFunction("l25_os_init_args",
+            llvm::FunctionType::get(voidTy, {i32Ty, i8PtrPtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_argc")) {
+        ctx.module.getOrInsertFunction("l25_os_argc",
+            llvm::FunctionType::get(i32Ty, {}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_argv")) {
+        ctx.module.getOrInsertFunction("l25_os_argv",
+            llvm::FunctionType::get(i8PtrTy, {i32Ty, i32PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_getenv")) {
+        ctx.module.getOrInsertFunction("l25_os_getenv",
+            llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i32PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_getpid")) {
+        ctx.module.getOrInsertFunction("l25_os_getpid",
+            llvm::FunctionType::get(i32Ty, {}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_getcwd")) {
+        ctx.module.getOrInsertFunction("l25_os_getcwd",
+            llvm::FunctionType::get(i8PtrTy, {i32PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_chdir")) {
+        ctx.module.getOrInsertFunction("l25_os_chdir",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_read_file")) {
+        ctx.module.getOrInsertFunction("l25_os_read_file",
+            llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i32PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_write_file")) {
+        ctx.module.getOrInsertFunction("l25_os_write_file",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy, i8PtrTy, i32Ty}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_append_file")) {
+        ctx.module.getOrInsertFunction("l25_os_append_file",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy, i8PtrTy, i32Ty}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_exists")) {
+        ctx.module.getOrInsertFunction("l25_os_exists",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_is_dir")) {
+        ctx.module.getOrInsertFunction("l25_os_is_dir",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_file_size")) {
+        ctx.module.getOrInsertFunction("l25_os_file_size",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_mkdir")) {
+        ctx.module.getOrInsertFunction("l25_os_mkdir",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_remove")) {
+        ctx.module.getOrInsertFunction("l25_os_remove",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_rename")) {
+        ctx.module.getOrInsertFunction("l25_os_rename",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy, i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_list_dir")) {
+        ctx.module.getOrInsertFunction("l25_os_list_dir",
+            llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i32PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_spawn")) {
+        ctx.module.getOrInsertFunction("l25_os_spawn",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
     }
 }
 

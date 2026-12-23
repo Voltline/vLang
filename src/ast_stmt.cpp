@@ -209,8 +209,8 @@ llvm::Value* DeclareStmt::codeGen(CodeGenContext& ctx) const
 }
 
 // ===== 赋值语句节点 =====
-AssignStmt::AssignStmt(std::unique_ptr<Expr> name, std::unique_ptr<Expr> expr)
-    : name(std::move(name)), expr(std::move(expr)) {}
+AssignStmt::AssignStmt(std::unique_ptr<Expr> name, std::unique_ptr<Expr> expr, std::string compoundOp)
+    : name(std::move(name)), expr(std::move(expr)), compoundOp(std::move(compoundOp)) {}
 
 void AssignStmt::print(int indent) const  
 {
@@ -311,6 +311,22 @@ llvm::Value* AssignStmt::codeGen(CodeGenContext& ctx) const
 
     llvm::Type* targetType = typeInfoToLLVMValueType(lhsType, ctx.context);
     llvm::Value* storedValue = castValueToType(rhs, targetType, ctx);
+
+    if (!compoundOp.empty()) {
+        llvm::Value* oldVal = ctx.builder.CreateLoad(targetType, lhsAddr, "compound.old");
+        if (targetType->isFloatingPointTy()) {
+            if (compoundOp == "+")      storedValue = ctx.builder.CreateFAdd(oldVal, storedValue, "fadd.eq");
+            else if (compoundOp == "-") storedValue = ctx.builder.CreateFSub(oldVal, storedValue, "fsub.eq");
+            else if (compoundOp == "*") storedValue = ctx.builder.CreateFMul(oldVal, storedValue, "fmul.eq");
+            else if (compoundOp == "/") storedValue = ctx.builder.CreateFDiv(oldVal, storedValue, "fdiv.eq");
+        } else if (targetType->isIntegerTy()) {
+            if (compoundOp == "+")      storedValue = ctx.builder.CreateAdd(oldVal, storedValue, "add.eq");
+            else if (compoundOp == "-") storedValue = ctx.builder.CreateSub(oldVal, storedValue, "sub.eq");
+            else if (compoundOp == "*") storedValue = ctx.builder.CreateMul(oldVal, storedValue, "mul.eq");
+            else if (compoundOp == "/") storedValue = ctx.builder.CreateSDiv(oldVal, storedValue, "div.eq");
+        }
+    }
+
     ctx.builder.CreateStore(storedValue, lhsAddr);
 
     // GC 模式下无需自动移动语义，多个引用可安全共存
@@ -435,6 +451,7 @@ llvm::Value* WhileStmt::codeGen(CodeGenContext& ctx) const
     ctx.currentBlock = bodyBlock;
 
     ctx.breakTargets.push_back(afterBlock);
+    ctx.continueTargets.push_back(condBlock);
     ctx.pushCleanupScope();
     loop_body->codeGen(ctx);
 
@@ -445,6 +462,7 @@ llvm::Value* WhileStmt::codeGen(CodeGenContext& ctx) const
     } else {
         ctx.popCleanupScope();
     }
+    ctx.continueTargets.pop_back();
     ctx.breakTargets.pop_back();
 
     // 必须插入 afterBlock，不然后续的代码可能跳不到这里
@@ -507,6 +525,7 @@ llvm::Value* ForStmt::codeGen(CodeGenContext& ctx) const
     ctx.currentBlock = bodyBlock;
 
     ctx.breakTargets.push_back(afterBlock);
+    ctx.continueTargets.push_back(stepBlock);
     ctx.pushCleanupScope();
     loop_body->codeGen(ctx);
 
@@ -517,6 +536,7 @@ llvm::Value* ForStmt::codeGen(CodeGenContext& ctx) const
     } else {
         ctx.popCleanupScope();
     }
+    ctx.continueTargets.pop_back();
     ctx.breakTargets.pop_back();
 
     // stepBlock: 步进语句
@@ -560,6 +580,28 @@ llvm::Value* BreakStmt::codeGen(CodeGenContext& ctx) const
     return nullptr;
 }
 
+// ===== Continue语句节点 =====
+void ContinueStmt::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "continue" << std::endl;
+}
+
+llvm::Value* ContinueStmt::codeGen(CodeGenContext& ctx) const
+{
+    if (ctx.continueTargets.empty()) {
+        reportError("continue 语句只能在循环内使用");
+        return nullptr;
+    }
+    llvm::BasicBlock* target = ctx.continueTargets.back();
+    emitScopeCleanup(ctx);
+    ctx.builder.CreateBr(target);
+    llvm::Function* func = ctx.builder.GetInsertBlock()->getParent();
+    llvm::BasicBlock* deadBlock = llvm::BasicBlock::Create(ctx.context, "continue.dead", func);
+    ctx.builder.SetInsertPoint(deadBlock);
+    ctx.currentBlock = deadBlock;
+    return nullptr;
+}
+
 // ===== Return语句节点 (早期 return) =====
 ReturnStmt::ReturnStmt(std::unique_ptr<Expr> value)
     : value(std::move(value)) {}
@@ -572,14 +614,14 @@ void ReturnStmt::print(int indent) const
 
 llvm::Value* ReturnStmt::codeGen(CodeGenContext& ctx) const
 {
-    if (!ctx.returnBlock || !ctx.retAlloca) {
+    if (!ctx.returnBlock) {
         reportError("return 语句只能在函数内使用");
         return nullptr;
     }
 
     // 计算返回值
     llvm::Value* retVal = nullptr;
-    if (value) {
+    if (value && ctx.retAlloca) {
         retVal = value->codeGen(ctx);
         if (!retVal) return nullptr;
 
