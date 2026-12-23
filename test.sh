@@ -1,6 +1,7 @@
 #!/bin/bash
 # 编译 test/ 下所有用例到 LLVM IR。
 # error_* 用例应当报错（退出码 1），其余应当编译成功（退出码 0）。
+# 存在同名 .expected 文件的用例还会链接运行，并比对标准输出。
 
 cd "$(dirname "$0")" || exit 1
 
@@ -9,6 +10,26 @@ if [ ! -x "$COMPILER" ]; then
     echo "未找到 $COMPILER，请先运行 make vlangc" >&2
     exit 1
 fi
+
+RUNTIME="./libl25rt.a"
+CLANG="$(command -v clang-18 || command -v clang || true)"
+if [ -z "$CLANG" ] || [ ! -f "$RUNTIME" ]; then
+    echo "运行用例需要 clang 与 $RUNTIME，请先运行 make all" >&2
+    exit 1
+fi
+
+# 链接并运行，超过 60 秒视为挂死；输出差异或失败原因
+run_case() {
+    local ll="$1" expected="$2" bin="${1%.ll}"
+    "$CLANG" -w "$ll" "$RUNTIME" -lpthread -lm -o "$bin" || return 1
+    perl -e 'alarm 60; exec @ARGV' "$bin" </dev/null >"$bin.out"
+    local status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "运行失败 (exit=$status)"
+        return 1
+    fi
+    diff "$expected" "$bin.out"
+}
 
 OUT_DIR="$(mktemp -d)"
 trap 'rm -rf "$OUT_DIR"' EXIT
@@ -23,8 +44,11 @@ for f in test/*.l25; do
 
     log=$("$COMPILER" "$f" -emit-ir -o "$OUT_DIR/$name.ll" 2>&1)
     actual=$?
+    if [ "$actual" -eq "$expected" ] && [ -f "test/$name.expected" ]; then
+        log=$(run_case "$OUT_DIR/$name.ll" "test/$name.expected" 2>&1) || actual=运行
+    fi
 
-    if [ "$actual" -eq "$expected" ]; then
+    if [ "$actual" = "$expected" ]; then
         echo "[PASS] $f"
         PASS=$((PASS + 1))
     else

@@ -1,0 +1,70 @@
+// GC 根：构造期间分配、递归传参、临时对象、析构中分配/释放、环、delete 后的别名
+class Pair {
+    let a: *Pair;
+    let b: *Pair;
+    let v: int;
+    Pair(v: int, depth: int) {
+        this.v = v;
+        if (depth > 0) {
+            this.a = new Pair(v + 1, depth - 1);
+            this.b = new Pair(v + 2, depth - 1);
+        }
+    }
+    func sum() -> int {
+        let s = this.v;
+        if (this.a != nil) { s += this.a.sum() + this.b.sum(); }
+        return s;
+    }
+}
+
+class Noisy {
+    let child: *Pair;
+    let other: *Noisy;
+    let label: string;
+    Noisy() { this.child = new Pair(1, 0); this.label = "noisy"; }
+    ~Noisy() { delete this.child; let p: *Pair = new Pair(2, 1); }
+}
+
+class Slot { let p: *Pair; let v: vector<*Pair>; }
+
+func fill(v: int) -> Slot {
+    let s: Slot;
+    s.p = new Pair(v, 1);
+    s.v.push(new Pair(v, 0));
+    return s;
+}
+
+func descend(p: *Pair, n: int) -> int {
+    if (n == 0) { return p.sum(); }
+    let junk: *Pair = new Pair(n, 3);
+    return descend(new Pair(p.v, 2), n - 1);
+}
+
+func main() -> int {
+    output(new Pair(1, 10).sum());
+    output(descend(new Pair(3, 1), 500));
+    for (let i = 0; i < 3000; i += 1) {
+        let x: *Noisy = new Noisy();
+        let y: *Noisy = new Noisy();
+        x.other = y;
+        y.other = x;
+    }
+    gc_collect();
+    gc_collect();
+    if (gc_count() < 100) { output("collected"); }
+
+    let n: *Noisy = new Noisy();
+    let alias = n;
+    delete n;
+    if (n == nil && alias != nil && alias.label == "") { output("deleted"); }
+
+    let ok = 1;
+    for (let i = 0; i < 300; i += 1) {
+        let s = fill(i);
+        let t = fill(i + 1);
+        descend(t.p, 3);
+        if (s.p.sum() != 3 * i + 3 || t.v.get(0).v != i + 1) { ok = 0; }
+    }
+    output(ok);
+    return 0;
+}

@@ -85,7 +85,7 @@ ident {letter}({letter}|[0-9])*
 "scanf"     { updateLocationAndColumn(); return SCANF; }
 
 {floatnumber} { updateLocationAndColumn(); yylval.fnum = atof(yytext); return FLOATNUMBER; }
-{number}    { updateLocationAndColumn(); yylval.num = atoi(yytext); return NUMBER; }
+{number}    { updateLocationAndColumn(); yylval.num = atoll(yytext); return NUMBER; }
 
 \"([^\"\\]|\\.)*\"  {
                 updateLocationAndColumn();

@@ -17,27 +17,64 @@ typedef struct GCObject {
     struct GCObject* gray_next;  // 灰色队列链表指针
     size_t           size;       // 用户数据大小（不含头部）
     uint8_t          color;      // 三色标记（GC_WHITE / GC_GRAY / GC_BLACK）
-    uint8_t          dead;       // delete 已调用析构（sweep 时跳过 dtor）
+    uint8_t          dead;       // 析构已执行（sweep 时跳过 dtor）
+    uint8_t          deleted;    // 已被 delete：析构已执行，内存在不可达后由 sweep 释放
+    uint32_t         pins;       // 钉住计数：被 spawn 捕获 / 位于 channel 中的对象视为根
+    uintptr_t        magic;      // 对象头校验值，用于识别非 GC 指针（如 &局部变量）
     l25_gc_scan_fn   scan_fn;    // 扫描函数（NULL = 无指针字段）
     l25_gc_dtor_fn   dtor_fn;    // 析构函数（NULL = 无需析构）
 } GCObject;
 
 // ===== 每线程根栈 =====
 typedef struct {
-    void*           stack[L25_ROOT_STACK_MAX];
+    void***         stack;      // 根 slot 地址（变量地址），按需扩容
     int32_t         sp;
-    pthread_mutex_t lock;   // 保护 stack/sp 的一致性（GC 扫描 vs 线程 push/pop）
+    int32_t         cap;
+    void**          temps;      // 临时值根：尚未存入任何变量的对象指针
+    int32_t         tsp;
+    int32_t         tcap;
+    pthread_mutex_t lock;       // 保护以上字段的一致性（GC 扫描 vs 线程 push/pop）
 } ThreadRootStack;
 
 // TLS：当前线程的根栈指针
 static __thread ThreadRootStack* tls_roots = NULL;
 
-// 全局线程根栈注册表（受 gc_lock 保护）
-static ThreadRootStack* all_roots[L25_MAX_THREADS];
-static int              all_roots_count = 0;
+// 全局线程根栈注册表（受 gc_lock 保护，按需扩容）
+static ThreadRootStack** all_roots = NULL;
+static int               all_roots_count = 0;
+static int               all_roots_cap = 0;
 
-// ===== GC 全局互斥锁 =====
-static pthread_mutex_t gc_lock = PTHREAD_MUTEX_INITIALIZER;
+// ===== 追踪器：持有 GC 指针的非 GC 内存（容器），受 gc_lock 保护 =====
+typedef struct GCTracer {
+    void*            obj;
+    l25_gc_scan_fn   fn;
+    struct GCTracer* next;
+    struct GCTracer* prev;
+} GCTracer;
+static GCTracer* tracers = NULL;
+
+// ===== GC 全局互斥锁（同一线程可重入） =====
+// 析构函数在持锁期间执行，其中允许再次 new / delete，因此必须可重入。
+// 加锁顺序：gc_lock → 线程根栈 lock，不得反向。
+static pthread_mutex_t gc_mutex = PTHREAD_MUTEX_INITIALIZER;
+static __thread int    gc_lock_depth = 0;
+
+void l25_gc_lock(void) {
+    if (gc_lock_depth++ == 0) pthread_mutex_lock(&gc_mutex);
+}
+
+void l25_gc_unlock(void) {
+    if (--gc_lock_depth == 0) pthread_mutex_unlock(&gc_mutex);
+}
+
+static void* xrealloc(void* p, size_t n) {
+    void* r = realloc(p, n);
+    if (!r) {
+        fprintf(stderr, "l25 runtime panic: out of memory\n");
+        abort();
+    }
+    return r;
+}
 
 // ===== GC 状态机 =====
 typedef enum {
@@ -65,6 +102,8 @@ typedef struct {
     size_t     total_collections;// 总 GC 回收周期数
     size_t     total_freed;      // 总释放字节数
     int        paused;           // GC 暂停标志（>0 表示暂停）
+    size_t     deleted_bytes;    // 已 delete 但内存尚未释放的字节数（计入触发压力）
+    int        busy;             // 正在推进回收周期（析构函数内的分配不得重入推进）
 } GCState;
 
 static GCState gc = {0};
@@ -82,6 +121,23 @@ static inline void* get_user_ptr(GCObject* obj) {
     return (void*)((char*)obj + sizeof(GCObject));
 }
 
+#define GC_MAGIC ((uintptr_t)0x4C32354743ULL)
+static inline uintptr_t object_magic(const GCObject* obj) {
+    return GC_MAGIC ^ (uintptr_t)obj;
+}
+
+// 用户指针 → 对象头；不是 GC 分配的指针（&局部变量、C 库指针）返回 NULL
+static GCObject* lookup_object(void* ptr) {
+    if (!ptr || ((uintptr_t)ptr & (sizeof(void*) - 1))) return NULL;
+    GCObject* obj = get_header(ptr);
+    return obj->magic == object_magic(obj) ? obj : NULL;
+}
+
+// 触发 GC 的内存压力
+static inline size_t gc_pressure(void) {
+    return gc.bytes_allocated + gc.deleted_bytes;
+}
+
 // 将对象加入灰色队列（如果尚未灰色/黑色）
 static void shade_gray(GCObject* obj) {
     if (obj->color != GC_WHITE) return;
@@ -93,13 +149,13 @@ static void shade_gray(GCObject* obj) {
 // 供 scan_fn 回调使用的标记函数：将用户指针对应的对象标灰
 static void mark_gray(void* ptr) {
     if (!ptr) return;
-    GCObject* obj = get_header(ptr);
-    shade_gray(obj);
+    GCObject* obj = lookup_object(ptr);
+    if (obj) shade_gray(obj);
 }
 
 // ===== 初始化 =====
 void l25_gc_init(void) {
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     gc.objects        = NULL;
     gc.bytes_allocated = 0;
     gc.next_gc        = GC_INITIAL_THRESHOLD;
@@ -112,8 +168,9 @@ void l25_gc_init(void) {
     gc.total_collections = 0;
     gc.total_freed    = 0;
     gc.paused         = 0;
-    all_roots_count   = 0;
-    pthread_mutex_unlock(&gc_lock);
+    gc.deleted_bytes  = 0;
+    gc.busy           = 0;
+    l25_gc_unlock();
 
     // 注册主线程
     l25_gc_thread_init();
@@ -122,16 +179,18 @@ void l25_gc_init(void) {
 // ===== 线程注册/注销 =====
 void l25_gc_thread_init(void) {
     if (tls_roots) return; // 已注册
-    ThreadRootStack* rs = (ThreadRootStack*)calloc(1, sizeof(ThreadRootStack));
-    rs->sp = 0;
+    ThreadRootStack* rs = (ThreadRootStack*)xrealloc(NULL, sizeof(ThreadRootStack));
+    memset(rs, 0, sizeof(*rs));
     pthread_mutex_init(&rs->lock, NULL);
     tls_roots = rs;
 
-    pthread_mutex_lock(&gc_lock);
-    if (all_roots_count < L25_MAX_THREADS) {
-        all_roots[all_roots_count++] = rs;
+    l25_gc_lock();
+    if (all_roots_count == all_roots_cap) {
+        all_roots_cap = all_roots_cap ? all_roots_cap * 2 : 16;
+        all_roots = (ThreadRootStack**)xrealloc(all_roots, (size_t)all_roots_cap * sizeof(*all_roots));
     }
-    pthread_mutex_unlock(&gc_lock);
+    all_roots[all_roots_count++] = rs;
+    l25_gc_unlock();
 }
 
 void l25_gc_thread_fini(void) {
@@ -139,35 +198,129 @@ void l25_gc_thread_fini(void) {
     ThreadRootStack* rs = tls_roots;
     tls_roots = NULL;
 
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     for (int i = 0; i < all_roots_count; i++) {
         if (all_roots[i] == rs) {
             all_roots[i] = all_roots[--all_roots_count];
             break;
         }
     }
-    pthread_mutex_unlock(&gc_lock);
+    if (all_roots_count == 0) {
+        free(all_roots);
+        all_roots = NULL;
+        all_roots_cap = 0;
+    }
+    l25_gc_unlock();
     pthread_mutex_destroy(&rs->lock);
+    free(rs->stack);
+    free(rs->temps);
     free(rs);
 }
 
-// ===== 根栈操作（线程安全：per-thread mutex 保护 sp/stack 一致性） =====
+// ===== 根栈操作（线程安全：per-thread mutex 保护一致性） =====
 void l25_gc_root_push(void** slot) {
-    if (!tls_roots) return;
-    pthread_mutex_lock(&tls_roots->lock);
-    if (tls_roots->sp < L25_ROOT_STACK_MAX) {
-        tls_roots->stack[tls_roots->sp++] = (void*)slot;
+    ThreadRootStack* rs = tls_roots;
+    if (!rs) return;
+    pthread_mutex_lock(&rs->lock);
+    if (rs->sp == rs->cap) {
+        rs->cap = rs->cap ? rs->cap * 2 : 256;
+        rs->stack = (void***)xrealloc(rs->stack, (size_t)rs->cap * sizeof(*rs->stack));
     }
-    pthread_mutex_unlock(&tls_roots->lock);
+    rs->stack[rs->sp++] = slot;
+    pthread_mutex_unlock(&rs->lock);
 }
 
 void l25_gc_root_pop(void) {
-    if (!tls_roots) return;
-    pthread_mutex_lock(&tls_roots->lock);
-    if (tls_roots->sp > 0) {
-        tls_roots->sp--;
+    ThreadRootStack* rs = tls_roots;
+    if (!rs) return;
+    pthread_mutex_lock(&rs->lock);
+    if (rs->sp > 0) rs->sp--;
+    pthread_mutex_unlock(&rs->lock);
+}
+
+// ===== 临时值根 =====
+void l25_gc_temp_push(void* ptr) {
+    ThreadRootStack* rs = tls_roots;
+    if (!rs || !ptr) return;
+    pthread_mutex_lock(&rs->lock);
+    if (rs->tsp == rs->tcap) {
+        rs->tcap = rs->tcap ? rs->tcap * 2 : 64;
+        rs->temps = (void**)xrealloc(rs->temps, (size_t)rs->tcap * sizeof(*rs->temps));
     }
-    pthread_mutex_unlock(&tls_roots->lock);
+    rs->temps[rs->tsp++] = ptr;
+    pthread_mutex_unlock(&rs->lock);
+}
+
+int32_t l25_gc_temps_save(void) {
+    return tls_roots ? tls_roots->tsp : 0;
+}
+
+void l25_gc_temps_restore(int32_t mark) {
+    ThreadRootStack* rs = tls_roots;
+    if (!rs) return;
+    pthread_mutex_lock(&rs->lock);
+    if (mark < rs->tsp) rs->tsp = mark;
+    pthread_mutex_unlock(&rs->lock);
+}
+
+void l25_gc_temps_return(int32_t mark, void* ptr) {
+    ThreadRootStack* rs = tls_roots;
+    if (!rs) return;
+    pthread_mutex_lock(&rs->lock);
+    if (mark < rs->tsp) {
+        rs->tsp = mark;
+        if (ptr) rs->temps[rs->tsp++] = ptr;  // 刚腾出的空间，无需扩容
+        pthread_mutex_unlock(&rs->lock);
+        return;
+    }
+    pthread_mutex_unlock(&rs->lock);
+    l25_gc_temp_push(ptr);
+}
+
+// ===== 钉住 =====
+void l25_gc_pin(void* ptr) {
+    if (!ptr) return;
+    l25_gc_lock();
+    GCObject* obj = lookup_object(ptr);
+    if (obj) obj->pins++;
+    l25_gc_unlock();
+}
+
+void l25_gc_unpin(void* ptr) {
+    if (!ptr) return;
+    l25_gc_lock();
+    GCObject* obj = lookup_object(ptr);
+    if (obj && obj->pins > 0) obj->pins--;
+    l25_gc_unlock();
+}
+
+int32_t l25_gc_is_object(void* ptr) {
+    return lookup_object(ptr) != NULL;
+}
+
+// ===== 追踪器注册 =====
+void l25_gc_add_tracer(void* obj, l25_gc_scan_fn fn) {
+    GCTracer* t = (GCTracer*)xrealloc(NULL, sizeof(GCTracer));
+    t->obj  = obj;
+    t->fn   = fn;
+    t->prev = NULL;
+    l25_gc_lock();
+    t->next = tracers;
+    if (tracers) tracers->prev = t;
+    tracers = t;
+    l25_gc_unlock();
+}
+
+void l25_gc_remove_tracer(void* obj) {
+    l25_gc_lock();
+    for (GCTracer* t = tracers; t; t = t->next) {
+        if (t->obj != obj) continue;
+        if (t->prev) t->prev->next = t->next; else tracers = t->next;
+        if (t->next) t->next->prev = t->prev;
+        free(t);
+        break;
+    }
+    l25_gc_unlock();
 }
 
 // ===== 增量标记：处理 N 个灰色对象 =====
@@ -186,32 +339,42 @@ static void incremental_mark(size_t steps) {
     }
 }
 
+// ===== 扫描全部根，将直接可达的白色对象标灰 =====
+static void shade_roots(void) {
+    for (int t = 0; t < all_roots_count; t++) {
+        ThreadRootStack* rs = all_roots[t];
+        pthread_mutex_lock(&rs->lock);
+        for (int32_t i = 0; i < rs->sp; i++) mark_gray(*rs->stack[i]);
+        for (int32_t i = 0; i < rs->tsp; i++) mark_gray(rs->temps[i]);
+        pthread_mutex_unlock(&rs->lock);
+    }
+    for (GCTracer* t = tracers; t; t = t->next) t->fn(t->obj, mark_gray);
+}
+
 // ===== 开始新的 GC 周期 =====
 static void gc_start_cycle(void) {
-    // 1. 将所有对象设为白色
+    // 1. 将所有对象设为白色（被钉住的对象在 gc_finish_marking 中标灰）
+    gc.gray_list = NULL;
     for (GCObject* obj = gc.objects; obj; obj = obj->next) {
         obj->color     = GC_WHITE;
         obj->gray_next = NULL;
     }
-    gc.gray_list = NULL;
-
-    // 2. 从所有线程的根栈出发将直接可达对象标灰
-    //    锁定每个线程的根栈 mutex，防止 push/pop 与扫描并发
-    for (int t = 0; t < all_roots_count; t++) {
-        ThreadRootStack* rs = all_roots[t];
-        if (!rs) continue;
-        pthread_mutex_lock(&rs->lock);
-        for (int32_t i = 0; i < rs->sp; i++) {
-            void** slot = (void**)rs->stack[i];
-            void* ptr = *slot;
-            if (ptr) {
-                shade_gray(get_header(ptr));
-            }
-        }
-        pthread_mutex_unlock(&rs->lock);
-    }
-
+    // 2. 从根出发标灰
+    shade_roots();
     gc.phase = GC_PHASE_MARKING;
+}
+
+// ===== 结束标记：原子地重扫根 =====
+// 增量标记期间局部变量的写入没有屏障，必须在进入清除前重扫所有根，
+// 否则「从堆字段读到局部变量、再清空该字段」的对象会被误回收。
+static void gc_finish_marking(void) {
+    shade_roots();
+    for (GCObject* obj = gc.objects; obj; obj = obj->next) {
+        if (obj->pins > 0) shade_gray(obj);
+    }
+    incremental_mark(SIZE_MAX);
+    gc.phase        = GC_PHASE_SWEEP_DTORS;
+    gc.sweep_cursor = gc.objects;
 }
 
 // ===== 清除第 1 阶段（调用析构器，不释放内存） =====
@@ -220,8 +383,8 @@ static void gc_sweep_dtors_step(size_t steps) {
     while (steps > 0 && gc.sweep_cursor) {
         GCObject* obj = gc.sweep_cursor;
         if (obj->color == GC_WHITE && !obj->dead && obj->dtor_fn) {
+            obj->dead = 1;  // 先置位：析构中重复 delete 不会再次执行
             obj->dtor_fn(get_user_ptr(obj));
-            obj->dead = 1;
         }
         gc.sweep_cursor = obj->next;
         steps--;
@@ -245,9 +408,15 @@ static void gc_sweep_free_step(size_t steps) {
             gc.sweep_cursor = obj->next;
 
             size_t freed_size = sizeof(GCObject) + obj->size;
-            gc.bytes_allocated -= freed_size;
+            if (obj->deleted) {
+                // 计数已在 delete 时扣除
+                gc.deleted_bytes -= freed_size;
+            } else {
+                gc.bytes_allocated -= freed_size;
+                gc.object_count--;
+            }
             gc.total_freed += freed_size;
-            gc.object_count--;
+            obj->magic = 0;
             free(obj);
         } else {
             // 可达：重置为白色（为下一轮做准备）
@@ -261,6 +430,7 @@ static void gc_sweep_free_step(size_t steps) {
     if (!gc.sweep_cursor) {
         // 清除完毕
         gc.phase = GC_PHASE_IDLE;
+        gc.total_collections++;
         // 动态调整阈值
         gc.next_gc = gc.bytes_allocated * GC_GROW_FACTOR;
         if (gc.next_gc < GC_INITIAL_THRESHOLD) {
@@ -271,21 +441,21 @@ static void gc_sweep_free_step(size_t steps) {
 
 // ===== 增量推进 =====
 static void gc_step(size_t steps) {
-    if (gc.paused) return;
+    if (gc.paused || gc.busy) return;
     if (gc.phase == GC_PHASE_IDLE) {
-        if (gc.bytes_allocated >= gc.next_gc) {
+        if (gc_pressure() >= gc.next_gc) {
             gc_start_cycle();
         } else {
             return;
         }
     }
+    gc.busy = 1;
 
     if (gc.phase == GC_PHASE_MARKING) {
         incremental_mark(steps);
         if (!gc.gray_list) {
             // 标记完毕，进入清除第 1 阶段（析构）
-            gc.phase        = GC_PHASE_SWEEP_DTORS;
-            gc.sweep_cursor = gc.objects;
+            gc_finish_marking();
         }
     }
 
@@ -296,98 +466,91 @@ static void gc_step(size_t steps) {
     if (gc.phase == GC_PHASE_SWEEP_FREE) {
         gc_sweep_free_step(steps);
     }
+    gc.busy = 0;
 }
 
 // ===== 完整回收（STW）—— 内部版本，调用方已持有 gc_lock =====
-static void gc_collect_locked(void) {
-    // 如果有进行中的增量周期，先完成它
-    if (gc.phase != GC_PHASE_IDLE) {
-        if (gc.phase == GC_PHASE_MARKING) {
-            incremental_mark(SIZE_MAX);
-            gc.phase        = GC_PHASE_SWEEP_DTORS;
-            gc.sweep_cursor = gc.objects;
-        }
-        if (gc.phase == GC_PHASE_SWEEP_DTORS) {
-            gc_sweep_dtors_step(SIZE_MAX);
-        }
-        if (gc.phase == GC_PHASE_SWEEP_FREE) {
-            gc_sweep_free_step(SIZE_MAX);
-        }
-        return;
+static void gc_finish_cycle(void) {
+    if (gc.busy) return;  // 析构函数内触发：由外层继续推进
+    gc.busy = 1;
+    if (gc.phase == GC_PHASE_MARKING) {
+        incremental_mark(SIZE_MAX);
+        gc_finish_marking();
     }
+    if (gc.phase == GC_PHASE_SWEEP_DTORS) gc_sweep_dtors_step(SIZE_MAX);
+    if (gc.phase == GC_PHASE_SWEEP_FREE)  gc_sweep_free_step(SIZE_MAX);
+    gc.busy = 0;
+}
 
-    // 开始新的完整周期
+static void gc_collect_locked(void) {
+    if (gc.busy) return;
+    // 进行中的增量周期可能保留了浮动垃圾：先完成它，再做一个完整周期
+    if (gc.phase != GC_PHASE_IDLE) gc_finish_cycle();
     gc_start_cycle();
-    incremental_mark(SIZE_MAX);
-
-    // 两阶段 sweep：先析构，再释放
-    gc.phase        = GC_PHASE_SWEEP_DTORS;
-    gc.sweep_cursor = gc.objects;
-    gc_sweep_dtors_step(SIZE_MAX);
-
-    // Phase 2: free
-    gc_sweep_free_step(SIZE_MAX);
-
-    gc.total_collections++;
+    gc_finish_cycle();
 }
 
 void l25_gc_collect(void) {
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     gc_collect_locked();
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
 }
 
 // ===== 关闭 =====
 void l25_gc_shutdown(void) {
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
 
     // 先完成完整 GC
     gc_collect_locked();
 
     // 释放所有剩余对象（两阶段：先调析构，再释放）
+    gc.busy = 1;
     for (GCObject* obj = gc.objects; obj; obj = obj->next) {
         if (!obj->dead && obj->dtor_fn) {
-            obj->dtor_fn(get_user_ptr(obj));
             obj->dead = 1;
+            obj->dtor_fn(get_user_ptr(obj));
         }
     }
+    gc.busy = 0;
     GCObject* obj = gc.objects;
     while (obj) {
         GCObject* next = obj->next;
+        obj->magic = 0;
         free(obj);
         obj = next;
     }
     gc.objects       = NULL;
     gc.object_count  = 0;
     gc.bytes_allocated = 0;
+    gc.deleted_bytes = 0;
 
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
 
     // 注销主线程
     l25_gc_thread_fini();
 }
 
 // ===== 分配 GC 管理的对象（线程安全） =====
-void* l25_gc_alloc(size_t size, l25_gc_scan_fn scan_fn, l25_gc_dtor_fn dtor_fn) {
-    pthread_mutex_lock(&gc_lock);
+static void* gc_alloc_impl(size_t size, l25_gc_scan_fn scan_fn, l25_gc_dtor_fn dtor_fn, int temp) {
+    l25_gc_lock();
 
     // 自适应步进
     size_t steps = GC_MARK_STEPS_PER_ALLOC;
     if (gc.next_gc > 0) {
         size_t threshold_75 = gc.next_gc / 4 * 3;
-        if (gc.bytes_allocated >= threshold_75) {
+        if (gc_pressure() >= threshold_75) {
             steps = GC_MARK_STEPS_PER_ALLOC * 8;
         }
-        if (gc.bytes_allocated >= gc.next_gc && gc.phase != GC_PHASE_IDLE) {
-            gc_collect_locked();
+        if (gc_pressure() >= gc.next_gc && gc.phase != GC_PHASE_IDLE && !gc.paused) {
+            gc_finish_cycle();
         }
     }
     gc_step(steps);
 
     GCObject* o = (GCObject*)malloc(sizeof(GCObject) + size);
     if (!o) {
-        pthread_mutex_unlock(&gc_lock);
-        return NULL;
+        fprintf(stderr, "l25 runtime panic: out of memory\n");
+        abort();
     }
 
     memset(o, 0, sizeof(GCObject) + size);
@@ -395,7 +558,7 @@ void* l25_gc_alloc(size_t size, l25_gc_scan_fn scan_fn, l25_gc_dtor_fn dtor_fn) 
     o->scan_fn   = scan_fn;
     o->dtor_fn   = dtor_fn;
     o->gray_next = NULL;
-    o->dead      = 0;
+    o->magic     = object_magic(o);
 
     if (gc.phase != GC_PHASE_IDLE) {
         o->color = GC_BLACK;
@@ -404,6 +567,10 @@ void* l25_gc_alloc(size_t size, l25_gc_scan_fn scan_fn, l25_gc_dtor_fn dtor_fn) 
     }
 
     o->next    = gc.objects;
+    // 释放阶段的前驱若仍指向链表头，需改指新对象，否则后续摘链会把它一并丢掉
+    if (gc.phase == GC_PHASE_SWEEP_FREE && gc.sweep_prev == &gc.objects) {
+        gc.sweep_prev = &o->next;
+    }
     gc.objects = o;
 
     gc.bytes_allocated += sizeof(GCObject) + size;
@@ -411,8 +578,25 @@ void* l25_gc_alloc(size_t size, l25_gc_scan_fn scan_fn, l25_gc_dtor_fn dtor_fn) 
     gc.total_allocs++;
 
     void* result = get_user_ptr(o);
-    pthread_mutex_unlock(&gc_lock);
+    if (temp) l25_gc_temp_push(result);  // 持锁登记，避免返回前被其他线程回收
+    l25_gc_unlock();
     return result;
+}
+
+void* l25_gc_alloc(size_t size, l25_gc_scan_fn scan_fn, l25_gc_dtor_fn dtor_fn) {
+    return gc_alloc_impl(size, scan_fn, dtor_fn, 0);
+}
+
+void* l25_gc_alloc_temp(size_t size, l25_gc_scan_fn scan_fn, l25_gc_dtor_fn dtor_fn) {
+    return gc_alloc_impl(size, scan_fn, dtor_fn, 1);
+}
+
+void* l25_gc_alloc_array(int64_t count, int64_t elem_size) {
+    if (count < 0 || count > (INT64_MAX - (int64_t)sizeof(GCObject)) / elem_size) {
+        fprintf(stderr, "l25 runtime panic: invalid array size %lld\n", (long long)count);
+        abort();
+    }
+    return gc_alloc_impl((size_t)(count * elem_size), NULL, NULL, 1);
 }
 
 // ===== 兼容接口 =====
@@ -424,131 +608,94 @@ void l25_gc_remove_root(void** root) {
     l25_gc_root_pop();
 }
 
-// ===== 确定性析构并释放（delete 语句，线程安全） =====
+// ===== 确定性析构（delete 语句，线程安全） =====
+// 立即执行析构并从统计中扣除；内存在不再可达后由 sweep 释放，
+// 因此其他变量、字段或线程中残留的别名仍可安全访问（字符串与容器字段已清空）。
 void l25_gc_free(void* ptr) {
     if (!ptr) return;
 
-    pthread_mutex_lock(&gc_lock);
-
-    GCObject* obj = get_header(ptr);
-
-    // 调用析构器（如果尚未调用）
-    if (!obj->dead && obj->dtor_fn) {
-        obj->dtor_fn(ptr);
-    }
-    obj->dead = 1;
-
-    // 从 GC 链表中移除
-    GCObject** prev = &gc.objects;
-    for (GCObject* cur = gc.objects; cur; cur = cur->next) {
-        if (cur == obj) {
-            *prev = cur->next;
-            break;
-        }
-        prev = &cur->next;
+    l25_gc_lock();
+    GCObject* obj = lookup_object(ptr);
+    if (!obj) {
+        fprintf(stderr, "l25 runtime panic: delete of a pointer not allocated by new\n");
+        abort();
     }
 
-    // 如果 sweep 游标正指向此对象，需要推进
-    if (gc.sweep_cursor == obj) {
-        gc.sweep_cursor = obj->next;
+    if (!obj->dead) {
+        obj->dead = 1;
+        if (obj->dtor_fn) obj->dtor_fn(ptr);
     }
-
-    // 从灰色队列中移除
-    if (obj->color == GC_GRAY) {
-        if (gc.gray_list == obj) {
-            gc.gray_list = obj->gray_next;
-        } else {
-            for (GCObject* g = gc.gray_list; g; g = g->gray_next) {
-                if (g->gray_next == obj) {
-                    g->gray_next = obj->gray_next;
-                    break;
-                }
-            }
-        }
+    if (!obj->deleted) {
+        obj->deleted = 1;
+        size_t bytes = sizeof(GCObject) + obj->size;
+        gc.bytes_allocated -= bytes;
+        gc.deleted_bytes   += bytes;
+        gc.object_count--;
     }
-
-    // 扫描所有线程根栈：将指向此对象的 slot 置 null
-    for (int t = 0; t < all_roots_count; t++) {
-        ThreadRootStack* rs = all_roots[t];
-        if (!rs) continue;
-        for (int32_t i = 0; i < rs->sp; i++) {
-            void** slot = (void**)rs->stack[i];
-            if (*slot == ptr) {
-                *slot = NULL;
-            }
-        }
-    }
-
-    gc.bytes_allocated -= (sizeof(GCObject) + obj->size);
-    gc.object_count--;
-
-    free(obj);
-
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
 }
 
 // ===== 写屏障（线程安全） =====
 void l25_gc_write_barrier(void* new_ptr) {
     if (!new_ptr) return;
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     if (gc.phase == GC_PHASE_MARKING) {
-        GCObject* obj = get_header(new_ptr);
-        shade_gray(obj);
+        mark_gray(new_ptr);
     }
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
 }
 
 // ===== GC 监测 API =====
 int32_t l25_gc_count(void) {
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     int32_t val = (int32_t)gc.object_count;
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
     return val;
 }
 
 int64_t l25_gc_bytes(void) {
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     int64_t val = (int64_t)gc.bytes_allocated;
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
     return val;
 }
 
 int64_t l25_gc_threshold(void) {
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     int64_t val = (int64_t)gc.next_gc;
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
     return val;
 }
 
 void l25_gc_set_threshold(int64_t bytes) {
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     if (bytes > 0) gc.next_gc = (size_t)bytes;
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
 }
 
 int64_t l25_gc_total_allocs(void) {
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     int64_t val = (int64_t)gc.total_allocs;
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
     return val;
 }
 
 int64_t l25_gc_total_collections(void) {
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     int64_t val = (int64_t)gc.total_collections;
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
     return val;
 }
 
 int64_t l25_gc_total_freed(void) {
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     int64_t val = (int64_t)gc.total_freed;
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
     return val;
 }
 
 void l25_gc_stats(void) {
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     fprintf(stderr, "===== L25 GC Stats =====\n");
     fprintf(stderr, "  Live objects:       %zu\n", gc.object_count);
     fprintf(stderr, "  Bytes allocated:    %zu\n", gc.bytes_allocated);
@@ -564,17 +711,22 @@ void l25_gc_stats(void) {
     fprintf(stderr, "  Paused:             %s\n", gc.paused ? "yes" : "no");
     fprintf(stderr, "  Active threads:     %d\n", all_roots_count);
     fprintf(stderr, "========================\n");
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
 }
 
 void l25_gc_pause(void) {
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     gc.paused++;
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
 }
 
 void l25_gc_resume(void) {
-    pthread_mutex_lock(&gc_lock);
+    l25_gc_lock();
     if (gc.paused > 0) gc.paused--;
-    pthread_mutex_unlock(&gc_lock);
+    l25_gc_unlock();
 }
+
+
+// ===== 阻塞提示钩子（由线程池安装；无线程池的平台保持为空） =====
+void (*l25_block_begin_hook)(void) = NULL;
+void (*l25_block_end_hook)(void)   = NULL;

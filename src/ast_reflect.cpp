@@ -124,7 +124,7 @@ llvm::Value* FieldNameExpr::codeGen(CodeGenContext& ctx) const
 
     // 编译期常量快速路径
     if (auto numExpr = dynamic_cast<const NumberExpr*>(index.get())) {
-        int idx = numExpr->value;
+        int64_t idx = numExpr->value;
         if (idx < 0 || idx >= fieldCount) {
             reportError("fieldname 索引越界：" + std::to_string(idx));
             return buildStringConstant(ctx, "");
@@ -140,9 +140,7 @@ llvm::Value* FieldNameExpr::codeGen(CodeGenContext& ctx) const
         reportError("fieldname 索引表达式生成失败");
         return buildStringConstant(ctx, "");
     }
-    if (idxVal->getType()->isIntegerTy(32)) {
-        idxVal = ctx.builder.CreateSExt(idxVal, llvm::Type::getInt64Ty(ctx.context), "idx_ext");
-    }
+    idxVal = castValueToType(idxVal, llvm::Type::getInt64Ty(ctx.context), ctx);
 
     llvm::StructType* strTy = getL25StringType(ctx.context);
     auto* arrTy = llvm::ArrayType::get(strTy, fieldCount);
@@ -183,7 +181,7 @@ llvm::Value* MethodNameExpr::codeGen(CodeGenContext& ctx) const
 
     // 编译期常量快速路径
     if (auto numExpr = dynamic_cast<const NumberExpr*>(index.get())) {
-        int idx = numExpr->value;
+        int64_t idx = numExpr->value;
         if (idx < 0 || idx >= methodCount) {
             reportError("methodname 索引越界：" + std::to_string(idx));
             return buildStringConstant(ctx, "");
@@ -199,9 +197,7 @@ llvm::Value* MethodNameExpr::codeGen(CodeGenContext& ctx) const
         reportError("methodname 索引表达式生成失败");
         return buildStringConstant(ctx, "");
     }
-    if (idxVal->getType()->isIntegerTy(32)) {
-        idxVal = ctx.builder.CreateSExt(idxVal, llvm::Type::getInt64Ty(ctx.context), "idx_ext");
-    }
+    idxVal = castValueToType(idxVal, llvm::Type::getInt64Ty(ctx.context), ctx);
 
     llvm::StructType* strTy = getL25StringType(ctx.context);
     auto* arrTy = llvm::ArrayType::get(strTy, methodCount);
@@ -236,146 +232,81 @@ llvm::Value* InvokeExpr::codeGen(CodeGenContext& ctx) const
         return llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0);
     }
 
-    // 2. 获取方法名字符串并提取 char*
-    llvm::Value* nameVal = methodName->codeGen(ctx);
-    if (!nameVal) {
-        reportError("invoke 方法名表达式生成失败");
-        return llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0);
-    }
-    llvm::Value* namePtr = ctx.builder.CreateExtractValue(nameVal, 1, "invoke_name_ptr");
-
-    // 3. 获取 this 指针（复用 MethodCallExpr 的逻辑）
-    TypeInfo baseType = evaluateExprType(target.get());
-    llvm::Value* baseValue = nullptr;
-    if (auto ident = dynamic_cast<IdentExpr*>(target.get())) {
-        if (SymbolInfo* symbol = ident->scope->lookup(ident->ident)) {
-            if (symbol->kind == SymbolKind::Class && symbol->pointerLevel == 0) {
-                baseValue = symbol->addr;
-            }
+    // 2. 依次求值对象、方法名与参数
+    auto& b = ctx.builder;
+    const size_t argCount = args ? args->args.size() : 0;
+    auto laterRuns = [&](size_t from) {
+        for (size_t i = from; i < argCount; ++i) {
+            if (mayRunCode(args->args[i].get())) return true;
         }
-    } else if (auto memberAccess = dynamic_cast<MemberAccessExpr*>(target.get())) {
-        baseValue = memberAccess->getPointer(ctx);
-    } else if (auto arrayAccess = dynamic_cast<ArraySubscriptExpr*>(target.get())) {
-        baseValue = arrayAccess->getAddress(ctx);
-    }
-    if (!baseValue) {
-        baseValue = target->codeGen(ctx);
-    }
-
-    llvm::StructType* classTy = classStructTypes[baseType.className];
-    if (!classTy) {
-        reportError("invoke: 无法找到类类型");
-        return llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0);
-    }
-    llvm::Value* thisPtr = baseValue;
-    if (!thisPtr->getType()->isPointerTy()) {
-        auto* tmp = ctx.builder.CreateAlloca(thisPtr->getType());
-        ctx.builder.CreateStore(thisPtr, tmp);
-        thisPtr = tmp;
-    }
-    llvm::PointerType* targetPtrTy = llvm::PointerType::get(classTy, 0);
-    if (thisPtr->getType() != targetPtrTy) {
-        thisPtr = ctx.builder.CreateBitCast(thisPtr, targetPtrTy);
-    }
-
-    // 4. 预先生成额外参数
-    std::vector<llvm::Value*> extraArgs;
-    if (args) {
-        for (const auto& arg : args->args) {
-            extraArgs.push_back(arg->codeGen(ctx));
-        }
-    }
-    size_t extraArgCount = extraArgs.size();
-
-    // 5. 确保 strcmp 存在
-    ensureStringRuntimeDeclared(ctx);
-    llvm::Function* strcmpFn = ctx.module.getFunction("strcmp");
-
-    // 6. 收集匹配 arity 的方法
-    auto mnIt = classMethodNames.find(className);
-    if (mnIt == classMethodNames.end() || mnIt->second.empty()) {
-        reportError("invoke: 类 " + className + " 无方法");
-        return llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0);
-    }
-
-    struct MethodCandidate {
-        std::string name;
-        llvm::Function* func;
+        return false;
     };
-    std::vector<MethodCandidate> candidates;
-    for (const auto& mname : mnIt->second) {
-        std::string funcName = className + "." + mname;
-        llvm::Function* fn = ctx.module.getFunction(funcName);
-        if (!fn) continue;
-        size_t paramCount = fn->arg_size() - 1; // 减去 this
-        if (paramCount == extraArgCount) {
-            candidates.push_back({mname, fn});
-        }
+    llvm::Value* thisPtr = emitObjectPointer(target.get(), ctx);
+    if (!thisPtr) return nullptr;
+    thisPtr = stabilize(thisPtr, target.get(), mayRunCode(methodName.get()) || laterRuns(0), ctx);
+    llvm::Value* nameVal = methodName->codeGen(ctx);
+    if (!nameVal || !isStringType(evaluateExprType(methodName.get()))) {
+        reportError("invoke 方法名必须是字符串");
+        return nullptr;
+    }
+    nameVal = stabilize(nameVal, methodName.get(), laterRuns(0), ctx);
+    std::vector<llvm::Value*> argValues;
+    for (size_t i = 0; i < argCount; ++i) {
+        const Expr* arg = args->args[i].get();
+        llvm::Value* val = arg->codeGen(ctx);
+        if (!val) return nullptr;
+        argValues.push_back(stabilize(val, arg, isStringType(evaluateExprType(arg)) || laterRuns(i + 1), ctx));
     }
 
+    // 3. 参数数量与类型均匹配的方法
+    std::vector<std::string> candidates;
+    for (const auto& name : classMethodNames[className]) {
+        const auto& types = memberParamTypes[className + "." + name];
+        bool matches = types.size() == argCount;
+        for (size_t i = 0; matches && i < argCount; ++i) {
+            llvm::Type* expected = typeInfoToLLVMType(types[i], ctx.context, true);
+            llvm::Type* actual = argValues[i]->getType();
+            matches = expected == actual
+                || (!expected->isAggregateType() && !actual->isAggregateType()
+                    && expected->isPointerTy() == actual->isPointerTy());
+        }
+        if (matches) candidates.push_back(name);
+    }
     if (candidates.empty()) {
-        reportError("invoke: 未找到参数数量为 " + std::to_string(extraArgCount) + " 的方法");
-        return llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0);
+        reportError("invoke: 未找到参数数量与类型匹配的方法（" + std::to_string(argCount) + " 个参数）");
+        return nullptr;
     }
 
-    // 7. 创建 result 变量
-    auto* i32Ty = llvm::Type::getInt32Ty(ctx.context);
-    llvm::AllocaInst* resultAlloca = ctx.builder.CreateAlloca(i32Ty, nullptr, "invoke_result");
-    ctx.builder.CreateStore(llvm::ConstantInt::get(i32Ty, 0), resultAlloca);
+    // 4. 按名字分发
+    auto* i32Ty = b.getInt32Ty();
+    auto* ptrTy = llvm::PointerType::get(ctx.context, 0);
+    llvm::AllocaInst* result = createEntryAlloca(ctx, i32Ty, "invoke_result");
+    b.CreateStore(b.getInt32(0), result);
+    llvm::Function* function = b.GetInsertBlock()->getParent();
+    llvm::BasicBlock* endBB = llvm::BasicBlock::Create(ctx.context, "invoke_end", function);
+    for (const auto& name : candidates) {
+        llvm::Value* isMatch = b.CreateCall(runtimeFn(ctx, "l25_string_eq", i32Ty, { ptrTy, i32Ty, ptrTy, i32Ty }),
+            { stringData(nameVal, ctx), stringLen(nameVal, ctx),
+              b.CreateGlobalString(name, ".invoke_name"), b.getInt32(static_cast<uint32_t>(name.size())) });
+        auto* callBB = llvm::BasicBlock::Create(ctx.context, "invoke_call_" + name, function);
+        auto* nextBB = llvm::BasicBlock::Create(ctx.context, "invoke_next", function);
+        b.CreateCondBr(b.CreateIsNotNull(isMatch), callBB, nextBB);
 
-    // 8. 生成 if-else strcmp 分发链
-    llvm::Function* currentFunc = ctx.builder.GetInsertBlock()->getParent();
-    llvm::BasicBlock* endBB = llvm::BasicBlock::Create(ctx.context, "invoke_end", currentFunc);
-
-    for (size_t ci = 0; ci < candidates.size(); ++ci) {
-        auto& cand = candidates[ci];
-
-        llvm::Constant* nameStr = ctx.builder.CreateGlobalString(cand.name, ".invoke_cmp_" + cand.name);
-        llvm::Value* cmpResult = ctx.builder.CreateCall(strcmpFn, {namePtr, nameStr}, "strcmp_res");
-        llvm::Value* isMatch = ctx.builder.CreateICmpEQ(cmpResult, llvm::ConstantInt::get(i32Ty, 0), "is_match");
-
-        llvm::BasicBlock* callBB = llvm::BasicBlock::Create(ctx.context, "invoke_call_" + cand.name, currentFunc);
-        llvm::BasicBlock* nextBB = (ci + 1 < candidates.size())
-            ? llvm::BasicBlock::Create(ctx.context, "invoke_next", currentFunc)
-            : endBB;
-
-        ctx.builder.CreateCondBr(isMatch, callBB, nextBB);
-
-        // 生成调用块
-        ctx.builder.SetInsertPoint(callBB);
-        std::vector<llvm::Value*> callArgs;
-        callArgs.push_back(thisPtr);
-
-        // 参数类型转换
-        auto fnArgIt = cand.func->arg_begin();
-        ++fnArgIt; // 跳过 this
-        for (size_t ai = 0; ai < extraArgCount; ++ai, ++fnArgIt) {
-            llvm::Value* argVal = extraArgs[ai];
-            llvm::Type* expectedTy = fnArgIt->getType();
-            argVal = castValueToType(argVal, expectedTy, ctx);
-            callArgs.push_back(argVal);
+        b.SetInsertPoint(callBB);
+        llvm::Function* callee = ctx.module.getFunction(className + "." + name);
+        std::vector<llvm::Value*> callArgs{ thisPtr };
+        for (size_t i = 0; i < argCount; ++i) {
+            callArgs.push_back(castValueToType(argValues[i], callee->getArg(static_cast<unsigned>(i + 1))->getType(), ctx));
         }
-
-        llvm::Value* callResult = ctx.builder.CreateCall(cand.func, callArgs, "invoke_ret");
-
-        // 将结果转为 i32
-        llvm::Value* i32Result;
-        if (callResult->getType()->isIntegerTy(32)) {
-            i32Result = callResult;
-        } else if (callResult->getType()->isFloatTy() || callResult->getType()->isDoubleTy()) {
-            i32Result = ctx.builder.CreateFPToSI(callResult, i32Ty, "fp_to_i32");
-        } else {
-            i32Result = llvm::ConstantInt::get(i32Ty, 0);
+        // 仅数值结果可以返回；其余结果在语句结束时释放
+        llvm::Value* ret = finishCall(b.CreateCall(callee, callArgs), classMethodReturnTypes[className][name], ctx);
+        if (ret->getType()->isIntegerTy() || ret->getType()->isFloatTy()) {
+            b.CreateStore(castValueToType(ret, i32Ty, ctx), result);
         }
-
-        ctx.builder.CreateStore(i32Result, resultAlloca);
-        ctx.builder.CreateBr(endBB);
-
-        if (nextBB != endBB) {
-            ctx.builder.SetInsertPoint(nextBB);
-        }
+        b.CreateBr(endBB);
+        b.SetInsertPoint(nextBB);
     }
-
-    ctx.builder.SetInsertPoint(endBB);
-    return ctx.builder.CreateLoad(i32Ty, resultAlloca, "invoke_result_val");
+    b.CreateBr(endBB);
+    b.SetInsertPoint(endBB);
+    return b.CreateLoad(i32Ty, result, "invoke_result_val");
 }

@@ -25,10 +25,9 @@ void Func::print(int indent) const
     }
 }
 
-llvm::Value* Func::codeGen(CodeGenContext& ctx) const  
+llvm::Value* Func::codeGen(CodeGenContext& ctx) const
 {
-    const std::string funcName= name->ident;
-
+    const std::string& funcName = name->ident;
     SymbolInfo* funcSymbol = scope->lookup(funcName);
     if (!funcSymbol) {
         reportError("函数符号 " + funcName + " 不存在");
@@ -36,179 +35,46 @@ llvm::Value* Func::codeGen(CodeGenContext& ctx) const
     }
 
     std::vector<llvm::Type*> argTypes;
-    for (const auto& typeInfo: funcSymbol->paramTypes) {
-        llvm::Type* argType = nullptr;
-        if (typeInfo.kind == SymbolKind::Array) {
-            argType = typeInfoToLLVMType(typeInfo, ctx.context, true);
-        } else {
-            argType = typeInfoToLLVMValueType(typeInfo, ctx.context);
-        }
-        argTypes.push_back(argType);
-    }
-
-    // 隐式捕获参数（以指针方式传递）
-    for (auto* captured : captures) {
-        if (!captured) continue;
-        if (captured->kind == SymbolKind::Array) {
-            TypeInfo captureType{ SymbolKind::Array, captured->dimensions, 1, captured->isFloat };
-            argTypes.push_back(typeInfoToLLVMType(captureType, ctx.context, true));
-        } else {
-            TypeInfo captureType{ captured->kind, {}, captured->pointerLevel + 1, captured->isFloat };
-            argTypes.push_back(typeInfoToLLVMValueType(captureType, ctx.context));
+    for (const auto& type : funcSymbol->paramTypes) {
+        argTypes.push_back(typeInfoToLLVMType(type, ctx.context, true));
+        if (!argTypes.back()) {
+            reportError("函数 " + funcName + " 的参数类型未知");
+            return nullptr;
         }
     }
-    
-    if (funcName == "main" && !functionMap.contains("main")) {
-        functionMap[funcName] = 1;
-        funcSymbol->llvmName = "__vlang_user_main";
-    } else if (!functionMap.contains(funcName)) {
-        functionMap[funcName] = 1;
-        funcSymbol->llvmName = funcName;
-    } else {
-        std::string tmpName = funcName + "." + std::to_string(functionMap[funcName]);
-        funcSymbol->llvmName = tmpName;
-        functionMap[funcName]++;
-    }
+    // 隐式捕获参数（传递变量地址）
+    argTypes.insert(argTypes.end(), captures.size(), llvm::PointerType::get(ctx.context, 0));
 
-    TypeInfo retTypeInfo = funcSymbol->returnType.kind == SymbolKind::Invalid && !funcSymbol->returnType.isVoid
-                               ? returnType : funcSymbol->returnType;
-    bool isVoidRet = retTypeInfo.isVoid;
-    llvm::Type* retLLVMType = isVoidRet ? llvm::Type::getVoidTy(ctx.context)
-                                        : typeInfoToLLVMValueType(retTypeInfo, ctx.context);
-    if (!retLLVMType) retLLVMType = llvm::Type::getInt32Ty(ctx.context);
-
-    llvm::FunctionType* funcType = llvm::FunctionType::get(
-        retLLVMType, argTypes, false
-    );
-
-    std::string funcLLVMName = funcSymbol->llvmName;
+    // C 入口占用 main 这一名称；其余重名由 LLVM 自动加后缀
+    std::string llvmName = funcName;
+    if (funcName == "main") llvmName = scope->getParent() ? "main.nested" : "__vlang_user_main";
     llvm::Function* function = llvm::Function::Create(
-        funcType, llvm::Function::ExternalLinkage, funcLLVMName, ctx.module
-    );
+        llvm::FunctionType::get(returnLLVMType(returnType, ctx), argTypes, false),
+        llvm::Function::ExternalLinkage, llvmName, ctx.module);
+    funcSymbol->llvmName = function->getName().str();
+    funcSymbol->value = function;
 
-    funcSymbol->value = function; // 更新函数指针
+    std::vector<llvm::Value*> outerAddrs;
+    for (auto* captured : captures) outerAddrs.push_back(captured->addr);
 
-    llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx.context, "entry", function);
-    ctx.builder.SetInsertPoint(entry);
-
-    // Early return 支持：设置统一返回块和返回值存储
-    auto* savedReturnBlock = ctx.returnBlock;
-    auto* savedRetAlloca = ctx.retAlloca;
-    if (isVoidRet) {
-        ctx.retAlloca = nullptr;
-    } else {
-        ctx.retAlloca = ctx.builder.CreateAlloca(retLLVMType, nullptr, "retval");
-        ctx.builder.CreateStore(defaultValueForType(retTypeInfo, ctx), ctx.retAlloca);
-    }
-    ctx.returnBlock = llvm::BasicBlock::Create(ctx.context, "return");
-
-    std::vector<std::pair<SymbolInfo*, llvm::Value*>> capturedOriginalAddrs;
-
-    int idx = 0;
-    for (auto& arg: function->args()) {
-        if (params && idx < static_cast<int>(params->params.size())) {
-            arg.setName(params->params[idx]->ident); // 设置形参名
-            SymbolInfo* argInfo = body_scope->lookupLocal(params->params[idx]->ident);
-
-            if (argInfo->kind == SymbolKind::Array) {
-                argInfo->isFuncParam = true;
-                auto* placeholder = ctx.builder.CreateAlloca(arg.getType(), nullptr, arg.getName() + ".addr");
-                ctx.builder.CreateStore(&arg, placeholder);
-                argInfo->addr = placeholder;
-            } else {
-                llvm::AllocaInst* alloca = ctx.builder.CreateAlloca(arg.getType(), nullptr, arg.getName());
-                ctx.builder.CreateStore(&arg, alloca);
-                argInfo->addr = alloca;
-                // GC: 类指针参数注册为根（内联根栈 push）
-                if (arg.getType()->isPointerTy() && params->params[idx]->type.kind == SymbolKind::Class
-                    && params->params[idx]->type.pointerLevel > 0) {
-                    emitInlineRootPush(alloca, ctx);
-                    ctx.registerCleanup(alloca, CleanupKind::GCRoot);
-                }
-            }
-            argInfo->value = &arg;
-        } else {
-            int captureIndex = idx - (params ? static_cast<int>(params->params.size()) : 0);
-            if (captureIndex >= 0 && captureIndex < static_cast<int>(captures.size())) {
-                SymbolInfo* capturedInfo = captures[captureIndex];
-                std::string captureName = capturedInfo ? capturedInfo->name + "_capture" : "capture";
-                arg.setName(captureName);
-                if (capturedInfo) {
-                    capturedOriginalAddrs.emplace_back(capturedInfo, capturedInfo->addr);
-                    capturedInfo->addr = &arg;
-                    capturedInfo->value = &arg;
-                }
+    emitFunctionBody(ctx, function, returnType, [&] {
+        size_t idx = 0;
+        if (params) {
+            for (const auto& param : params->params) {
+                bindParameter(*function->getArg(idx++), body_scope->lookupLocal(param->ident), param->type, ctx);
             }
         }
-        idx++;
-    }
-
-    ctx.pushCleanupScope();
-    for (const auto& stmt: stmts->stmts) {
-        if (dynamic_cast<const Func*>(stmt.get())) {
-            llvm::IRBuilder<>::InsertPoint savedIP = ctx.builder.saveIP();
-            stmt->codeGen(ctx);
-            ctx.builder.restoreIP(savedIP);
-        } else {
-            stmt->codeGen(ctx);
+        for (auto* captured : captures) {
+            llvm::Argument* arg = function->getArg(idx++);
+            arg->setName(captured->name + "_capture");
+            captured->addr = arg;
         }
-    }
+        stmts->codeGen(ctx);
+        emitReturn(*this, return_value.get(), ctx);
+    });
 
-    // 处理 opt_return（函数末尾的返回值表达式）
-    if (!hasBlockTerminator(ctx.builder.GetInsertBlock())) {
-        llvm::Value* retVal = return_value ? return_value->codeGen(ctx) : nullptr;
-
-        // 如果返回字符串变量，先将其数据置空以阻止清理释放返回值
-        if (return_value && retVal) {
-            if (retTypeInfo.kind == SymbolKind::String && retTypeInfo.pointerLevel == 0) {
-                if (auto* identRet = dynamic_cast<IdentExpr*>(return_value.get())) {
-                    SymbolInfo* sym = body_scope->lookup(identRet->ident);
-                    if (sym && sym->addr) {
-                        llvm::StructType* strTy = getL25StringType(ctx.context);
-                        ctx.builder.CreateStore(llvm::ConstantAggregateZero::get(strTy), sym->addr);
-                    }
-                } else if (!isOwnedStringExpr(return_value.get())) {
-                    retVal = emitStringDeepCopy(retVal, ctx);
-                }
-            } else if (retTypeInfo.kind == SymbolKind::Class && retTypeInfo.pointerLevel > 0) {
-                if (auto* identRet = dynamic_cast<IdentExpr*>(return_value.get())) {
-                    SymbolInfo* sym = body_scope->lookup(identRet->ident);
-                    if (sym && sym->addr) {
-                        llvm::Type* ptrTy = retVal->getType();
-                        ctx.builder.CreateStore(llvm::ConstantPointerNull::get(static_cast<llvm::PointerType*>(ptrTy)), sym->addr);
-                    }
-                }
-            }
-            retVal = castValueToType(retVal, retLLVMType, ctx);
-            ctx.builder.CreateStore(retVal, ctx.retAlloca);
-        }
-
-        emitScopeCleanup(ctx);
-        ctx.builder.CreateBr(ctx.returnBlock);
-    } else {
-        // 当前块已被终结（如所有路径均已 return），仅弹出清理作用域保持平衡
-        ctx.popCleanupScope();
-    }
-
-    // 插入统一返回块并生成 ret
-    ctx.returnBlock->insertInto(function);
-    ctx.builder.SetInsertPoint(ctx.returnBlock);
-    if (isVoidRet) {
-        ctx.builder.CreateRetVoid();
-    } else {
-        llvm::Value* finalRet = ctx.builder.CreateLoad(retLLVMType, ctx.retAlloca, "retval.load");
-        ctx.builder.CreateRet(finalRet);
-    }
-
-    // 恢复外层上下文
-    ctx.returnBlock = savedReturnBlock;
-    ctx.retAlloca = savedRetAlloca;
-
-    // 生成完毕后恢复捕获符号的原始地址
-    for (auto& [symbol, originalAddr] : capturedOriginalAddrs) {
-        symbol->addr = originalAddr;
-    }
-
+    // 恢复捕获符号在外层函数中的地址
+    for (size_t i = 0; i < captures.size(); ++i) captures[i]->addr = outerAddrs[i];
     return function;
 }
 
@@ -225,73 +91,14 @@ void FuncCallStmt::print(int indent) const
     }
 }
 
-llvm::Value* FuncCallStmt::codeGen(CodeGenContext& ctx) const  
+llvm::Value* FuncCallStmt::codeGen(CodeGenContext& ctx) const
 {
-    const std::string& funcName = name->ident;
-
-    SymbolInfo* funcSymbol = scope->lookup(funcName);
-    if (!funcSymbol || funcSymbol->kind != SymbolKind::Function) {
-        reportError("函数: " + funcName + " 未定义");
+    SymbolInfo* function = scope->lookup(name->ident);
+    if (!function || function->kind != SymbolKind::Function) {
+        reportError("函数: " + name->ident + " 未定义");
         return nullptr;
     }
-    std::string funcLLVMName = funcSymbol->llvmName;
-    llvm::Function* calleeFunc = ctx.module.getFunction(funcLLVMName);
-
-    // 内置函数：确保 LLVM 声明存在
-    if (funcSymbol->isBuiltin && !calleeFunc) {
-        ensureGCRuntimeDeclared(ctx);
-        calleeFunc = ctx.module.getFunction(funcLLVMName);
-    }
-
-    std::vector<llvm::Value*> argsV;
-    if (args) {
-        int idx = 0;
-        for (const auto& argExpr: args->args) {
-            llvm::Value* argVal = argExpr->codeGen(ctx);
-            if (!argVal) return nullptr;
-
-            if (funcSymbol->isExtern && calleeFunc) {
-                auto* fnTy = calleeFunc->getFunctionType();
-                if (idx < static_cast<int>(fnTy->getNumParams())) {
-                    llvm::Type* targetTy = fnTy->getParamType(idx);
-                    if (argVal->getType() == getL25StringType(ctx.context) && targetTy->isPointerTy()) {
-                        argVal = ctx.builder.CreateExtractValue(argVal, 1, "ffi.cstr");
-                    } else {
-                        argVal = castValueToType(argVal, targetTy, ctx);
-                    }
-                }
-            } else if (funcSymbol->isBuiltin && calleeFunc) {
-                // 内置函数：使用 LLVM 函数签名的参数类型进行 cast
-                auto* fnTy = calleeFunc->getFunctionType();
-                if (idx < static_cast<int>(fnTy->getNumParams())) {
-                    argVal = castValueToType(argVal, fnTy->getParamType(idx), ctx);
-                }
-            } else if (idx < static_cast<int>(funcSymbol->paramTypes.size())) {
-                const TypeInfo& expected = funcSymbol->paramTypes[idx];
-                llvm::Type* expectedType = expected.kind == SymbolKind::Array
-                    ? typeInfoToLLVMType(expected, ctx.context, true)
-                    : typeInfoToLLVMValueType(expected, ctx.context);
-                argVal = castValueToType(argVal, expectedType, ctx);
-            }
-            argsV.push_back(argVal);
-            idx++;
-        }
-    }
-
-    if (funcSymbol->funcDef) {
-        for (auto* captured : funcSymbol->funcDef->captures) {
-            if (!captured) continue;
-            SymbolInfo* callerSymbol = scope->lookup(captured->name);
-            if (!callerSymbol || !callerSymbol->addr) {
-                reportError("捕获变量: " + captured->name + " 在调用点不可用");
-                return nullptr;
-            }
-            argsV.push_back(callerSymbol->addr);
-        }
-    }
-
-    ctx.builder.CreateCall(calleeFunc, argsV);
-    return nullptr; // 作为语句，不返回值
+    return emitCall(*this, function, args.get(), ctx);
 }
 
 // ===== 表达式语句节点 =====
@@ -322,81 +129,12 @@ void FuncCallExpr::print(int indent) const
     }
 }
 
-llvm::Value* FuncCallExpr::codeGen(CodeGenContext& ctx) const  
+llvm::Value* FuncCallExpr::codeGen(CodeGenContext& ctx) const
 {
-    const std::string& funcName = name->ident;
-
-    SymbolInfo* funcSymbol = scope->lookup(funcName);
-    if (!funcSymbol || funcSymbol->kind != SymbolKind::Function) {
-        reportError("函数: " + funcName + " 未定义");
+    SymbolInfo* function = scope->lookup(name->ident);
+    if (!function || function->kind != SymbolKind::Function) {
+        reportError("函数: " + name->ident + " 未定义");
         return nullptr;
     }
-    std::string funcLLVMName = funcSymbol->llvmName;
-    llvm::Function* calleeFunc = ctx.module.getFunction(funcLLVMName);
-
-    // 内置函数：确保 LLVM 声明存在
-    if (funcSymbol->isBuiltin && !calleeFunc) {
-        ensureGCRuntimeDeclared(ctx);
-        calleeFunc = ctx.module.getFunction(funcLLVMName);
-    }
-
-    std::vector<llvm::Value*> argsV;
-    if (args) {
-        int idx = 0;
-        for (const auto& argExpr: args->args) {
-            llvm::Value* argVal = argExpr->codeGen(ctx);
-            if (!argVal) return nullptr;
-
-            if (funcSymbol->isExtern && calleeFunc) {
-                auto* fnTy = calleeFunc->getFunctionType();
-                if (idx < static_cast<int>(fnTy->getNumParams())) {
-                    llvm::Type* targetTy = fnTy->getParamType(idx);
-                    if (argVal->getType() == getL25StringType(ctx.context) && targetTy->isPointerTy()) {
-                        argVal = ctx.builder.CreateExtractValue(argVal, 1, "ffi.cstr");
-                    } else {
-                        argVal = castValueToType(argVal, targetTy, ctx);
-                    }
-                }
-            } else if (funcSymbol->isBuiltin && calleeFunc) {
-                // 内置函数：使用 LLVM 函数签名的参数类型进行 cast
-                auto* fnTy = calleeFunc->getFunctionType();
-                if (idx < static_cast<int>(fnTy->getNumParams())) {
-                    argVal = castValueToType(argVal, fnTy->getParamType(idx), ctx);
-                }
-            } else if (idx < static_cast<int>(funcSymbol->paramTypes.size())) {
-                const TypeInfo& expected = funcSymbol->paramTypes[idx];
-                llvm::Type* expectedType = expected.kind == SymbolKind::Array
-                    ? typeInfoToLLVMType(expected, ctx.context, true)
-                    : typeInfoToLLVMValueType(expected, ctx.context);
-                argVal = castValueToType(argVal, expectedType, ctx);
-            }
-            argsV.push_back(argVal);
-            idx++;
-        }
-    }
-
-    if (funcSymbol->funcDef) {
-        for (auto* captured : funcSymbol->funcDef->captures) {
-            if (!captured) continue;
-            SymbolInfo* callerSymbol = scope->lookup(captured->name);
-            if (!callerSymbol || !callerSymbol->addr) {
-                reportError("捕获变量: " + captured->name + " 在调用点不可用");
-                return nullptr;
-            }
-            argsV.push_back(callerSymbol->addr);
-        }
-    }
-
-    if (calleeFunc->getReturnType()->isVoidTy()) {
-        ctx.builder.CreateCall(calleeFunc, argsV);
-        return llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0);
-    }
-    llvm::Value* result = ctx.builder.CreateCall(calleeFunc, argsV, funcName + "_call");
-
-    // 内置函数返回 i64 但 L25 int 是 i32：截断
-    if (funcSymbol->isBuiltin && result->getType()->isIntegerTy(64)) {
-        result = ctx.builder.CreateTrunc(result, llvm::Type::getInt32Ty(ctx.context), funcName + "_trunc");
-    }
-
-    return result;
+    return emitCall(*this, function, args.get(), ctx);
 }
