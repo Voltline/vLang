@@ -7,6 +7,9 @@
 #include <map>
 #include <memory>
 #include <set>
+#if defined(VOS_NATIVE_DRIVER) && defined(__riscv)
+#include <unistd.h>
+#endif
 
 #include <llvm/IR/Function.h>
 #include <llvm/IR/LLVMContext.h>
@@ -30,6 +33,30 @@ extern void scanText(const char* text);
 extern bool usesBuiltinError;          // 源码中出现过 error
 Program* rootProgram = nullptr;
 bool hasError = false;
+
+#if defined(VOS_NATIVE_DRIVER) && defined(__riscv)
+static int vosSpawnAndWait(const char* path, const char* const* argv)
+{
+    register long a0 __asm__("a0") = reinterpret_cast<long>(path);
+    register long a1 __asm__("a1") = reinterpret_cast<long>(argv);
+    register long a7 __asm__("a7") = 400; // SYS_vos_spawn
+    __asm__ __volatile__("ecall" : "+r"(a0) : "r"(a1), "r"(a7) : "memory");
+    if (a0 <= 0) {
+        return -1;
+    }
+    int wstatus = 0;
+    register long w0 __asm__("a0") = a0;
+    register long w1 __asm__("a1") = reinterpret_cast<long>(&wstatus);
+    register long w2 __asm__("a2") = 0;
+    register long w3 __asm__("a3") = 0;
+    register long w7 __asm__("a7") = 260; // SYS_wait4
+    __asm__ __volatile__("ecall" : "+r"(w0) : "r"(w1), "r"(w2), "r"(w3), "r"(w7) : "memory");
+    if (w0 < 0) {
+        return -1;
+    }
+    return (wstatus >> 8) & 0xff;
+}
+#endif
 
 std::string findCommand(const std::vector<std::string>& candidates)
 {
@@ -247,6 +274,64 @@ int main(int argc, const char* argv[])
         }
         out.flush();
     } else {
+#if defined(VOS_NATIVE_DRIVER) && defined(__riscv)
+        // Native vOS one-command driver: emit LLVM IR -> /bin/llc -> /bin/ld.lld
+        std::string pidStr = std::to_string(static_cast<long>(getpid()));
+        std::string llFile = "/tmp/__vlangc_" + pidStr + ".ll";
+        std::string objFile = "/tmp/__vlangc_" + pidStr + ".o";
+
+        {
+            std::error_code EC;
+            llvm::raw_fd_ostream out(llFile, EC, llvm::sys::fs::OF_None);
+            if (EC) {
+                std::cerr << "无法写入临时 IR 文件: " << llFile << " (" << EC.message() << ")\n";
+                return 1;
+            }
+            module.print(out, nullptr);
+            out.flush();
+        }
+
+        const char* llcArgv[] = {
+            "/bin/llc",
+            "-mtriple=riscv64-unknown-linux-musl",
+            "-march=riscv64",
+            "-mattr=+m,+a,+f,+d,+c",
+            "-filetype=obj",
+            llFile.c_str(),
+            "-o",
+            objFile.c_str(),
+            nullptr
+        };
+        int llcRet = vosSpawnAndWait("/bin/llc", llcArgv);
+        if (llcRet != 0) {
+            std::cerr << "vlangc: /bin/llc failed (exit=" << llcRet << ")\n";
+            std::filesystem::remove(llFile);
+            return 1;
+        }
+
+        const char* lldArgv[] = {
+            "/bin/ld.lld",
+            "-static",
+            "--gc-sections",
+            "/usr/lib/crt1.o",
+            "/usr/lib/crti.o",
+            objFile.c_str(),
+            "/usr/lib/libl25rt.a",
+            "/usr/lib/libc.a",
+            "/usr/lib/libclang_rt.builtins.a",
+            "/usr/lib/crtn.o",
+            "-o",
+            outputFile.c_str(),
+            nullptr
+        };
+        int lldRet = vosSpawnAndWait("/bin/ld.lld", lldArgv);
+        std::filesystem::remove(llFile);
+        std::filesystem::remove(objFile);
+        if (lldRet != 0) {
+            std::cerr << "vlangc: /bin/ld.lld failed (exit=" << lldRet << ")\n";
+            return 1;
+        }
+#else
         // 如果用户希望得到可执行文件
         std::string llFile = "tmp.ll";
         std::string bcFile = "tmp.bc";
@@ -293,6 +378,7 @@ int main(int argc, const char* argv[])
 
         std::filesystem::remove(llFile);
         std::filesystem::remove(bcFile);
+#endif
     }
 
     return 0;
