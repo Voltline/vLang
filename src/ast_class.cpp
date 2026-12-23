@@ -197,7 +197,7 @@ void ClassDecl::declareType(CodeGenContext& ctx) const
 static void emitNameTable(const std::string& tableName, const std::vector<std::string>& names, CodeGenContext& ctx)
 {
     if (names.empty()) return;
-    llvm::StructType* strTy = getL25StringType(ctx.context);
+    llvm::StructType* strTy = getVlangStringType(ctx.context);
     std::vector<llvm::Constant*> elements;
     for (const auto& text : names) {
         auto* data = llvm::ConstantDataArray::getString(ctx.context, text, true);
@@ -237,8 +237,8 @@ void ClassDecl::declareMembers(CodeGenContext& ctx) const
         declareMember(*method, className + "." + method->name->ident, method->params.get(),
                       returnLLVMType(method->returnType, ctx), ctx);
     }
-    emitNameTable("__l25_reflect_fields_" + className, fieldNames, ctx);
-    emitNameTable("__l25_reflect_methods_" + className, classMethodNames[className], ctx);
+    emitNameTable("__vlang_reflect_fields_" + className, fieldNames, ctx);
+    emitNameTable("__vlang_reflect_methods_" + className, classMethodNames[className], ctx);
 }
 
 llvm::Value* ClassDecl::codeGen(CodeGenContext& ctx) const

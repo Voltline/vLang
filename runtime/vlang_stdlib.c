@@ -1,5 +1,5 @@
 /*
- * l25_stdlib.c  –  系统调用相关的内置函数
+ * vlang_stdlib.c  –  系统调用相关的内置函数
  *
  * sleep_ms(int ms)     – 毫秒级休眠
  * exit(int code)       – 进程退出
@@ -7,7 +7,7 @@
  * srand(int seed)      – 设置随机种子
  */
 
-#include "l25_runtime.h"
+#include "vlang_runtime.h"
 #include <stdlib.h>
 #include <time.h>
 
@@ -17,7 +17,7 @@
 #include <unistd.h>
 #endif
 
-void l25_sleep_ms(int ms)
+void vlang_sleep_ms(int ms)
 {
 #ifdef _WIN32
     Sleep(ms);
@@ -25,23 +25,23 @@ void l25_sleep_ms(int ms)
     struct timespec ts;
     ts.tv_sec  = ms / 1000;
     ts.tv_nsec = (ms % 1000) * 1000000L;
-    L25_BLOCK_BEGIN();
+    VLANG_BLOCK_BEGIN();
     nanosleep(&ts, NULL);
-    L25_BLOCK_END();
+    VLANG_BLOCK_END();
 #endif
 }
 
-void l25_exit(int code)
+void vlang_exit(int code)
 {
     exit(code);
 }
 
-int l25_rand(void)
+int vlang_rand(void)
 {
     return rand();
 }
 
-void l25_srand(int seed)
+void vlang_srand(int seed)
 {
     srand((unsigned int)seed);
 }

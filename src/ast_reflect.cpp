@@ -15,10 +15,10 @@ static std::string resolveClassNameFromExpr(const Expr* expr)
     return "";
 }
 
-// ===== 反射：辅助函数 - 生成 __l25_string 常量值 =====
+// ===== 反射：辅助函数 - 生成 __vlang_string 常量值 =====
 static llvm::Value* buildStringConstant(CodeGenContext& ctx, const std::string& str)
 {
-    llvm::StructType* strTy = getL25StringType(ctx.context);
+    llvm::StructType* strTy = getVlangStringType(ctx.context);
     llvm::Constant* strConst = ctx.builder.CreateGlobalString(str, ".reflect_str");
     llvm::Value* result = llvm::UndefValue::get(strTy);
     llvm::Value* lenVal = llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context),
@@ -47,7 +47,7 @@ static llvm::Value* loadInfo(llvm::Value* info, unsigned field, CodeGenContext& 
 static llvm::Value* emitNameLookup(llvm::Value* table, llvm::Value* count, llvm::Value* index, CodeGenContext& ctx)
 {
     auto& b = ctx.builder;
-    llvm::StructType* strTy = getL25StringType(ctx.context);
+    llvm::StructType* strTy = getVlangStringType(ctx.context);
     index = castValueToType(index, b.getInt64Ty(), ctx);
     llvm::Value* inRange = b.CreateICmpULT(index, b.CreateZExt(count, b.getInt64Ty()));
     llvm::AllocaInst* empty = createEntryAlloca(ctx, strTy, "reflect.empty");
@@ -195,7 +195,7 @@ llvm::Value* FieldNameExpr::codeGen(CodeGenContext& ctx) const
         reportError("fieldname 仅支持类类型参数");
         return buildStringConstant(ctx, "");
     }
-    return emitName(*this, "fieldname", target.get(), index.get(), fieldNamesOf(className), "__l25_reflect_fields_", 1, ctx);
+    return emitName(*this, "fieldname", target.get(), index.get(), fieldNamesOf(className), "__vlang_reflect_fields_", 1, ctx);
 }
 
 // ===== 反射：methodname(expr, index) =====
@@ -216,7 +216,7 @@ llvm::Value* MethodNameExpr::codeGen(CodeGenContext& ctx) const
         reportError("methodname 仅支持类类型参数");
         return buildStringConstant(ctx, "");
     }
-    return emitName(*this, "methodname", target.get(), index.get(), classMethodNames[className], "__l25_reflect_methods_", 3, ctx);
+    return emitName(*this, "methodname", target.get(), index.get(), classMethodNames[className], "__vlang_reflect_methods_", 3, ctx);
 }
 
 // ===== 反射：invoke(obj, name_expr [, args...]) =====
@@ -303,7 +303,7 @@ llvm::Value* InvokeExpr::codeGen(CodeGenContext& ctx) const
             }
             if (!matches) continue;
             found = true;
-            llvm::Value* isMatch = b.CreateCall(runtimeFn(ctx, "l25_string_eq", i32Ty, { ptrTy, i32Ty, ptrTy, i32Ty }),
+            llvm::Value* isMatch = b.CreateCall(runtimeFn(ctx, "vlang_string_eq", i32Ty, { ptrTy, i32Ty, ptrTy, i32Ty }),
                 { stringData(nameVal, ctx), stringLen(nameVal, ctx),
                   b.CreateGlobalString(name, ".invoke_name"), b.getInt32(static_cast<uint32_t>(name.size())) });
             auto* callBB = llvm::BasicBlock::Create(ctx.context, "invoke_call_" + name, function);

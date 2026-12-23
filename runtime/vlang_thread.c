@@ -1,5 +1,5 @@
 /*
- * L25 Runtime — Thread Pool (goroutine-like spawn support)
+ * vLang Runtime — Thread Pool (goroutine-like spawn support)
  *
  * 工作线程池，通过任务队列调度 spawn 块。
  * 线程按需创建：未阻塞的线程数以 CPU 核心数为上限；当任务阻塞在 channel、
@@ -7,8 +7,8 @@
  * 能够唤醒它们的任务将永远得不到执行。
  * 主线程在程序退出前等待所有未完成的任务。
  */
-#include "l25_runtime.h"
-#include "l25_gc.h"
+#include "vlang_runtime.h"
+#include "vlang_gc.h"
 #include <pthread.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -59,7 +59,7 @@ static void maybe_grow(void) {
     if (pthread_create(&pool->threads[pool->num_threads], NULL, worker_main, NULL) == 0) {
         pool->num_threads++;
     } else if (pool->num_threads == 0) {
-        fprintf(stderr, "l25 runtime panic: cannot create worker thread\n");
+        fprintf(stderr, "vlang runtime panic: cannot create worker thread\n");
         abort();
     }
     /* 其余情况：达到系统线程上限，任务留在队列中等待现有线程 */
@@ -86,7 +86,7 @@ static void* worker_main(void* arg) {
     (void)arg;
     is_worker = 1;
     /* 注册当前工作线程到 GC（根栈生命周期 = 线程生命周期） */
-    l25_gc_thread_init();
+    vlang_gc_thread_init();
 
     pthread_mutex_lock(&pool->mutex);
     for (;;) {
@@ -108,7 +108,7 @@ static void* worker_main(void* arg) {
         /* 执行任务 */
         task->fn(task->arg);
         free(task);
-        l25_gc_temps_restore(0);
+        vlang_gc_temps_restore(0);
 
         /* 完成计数 */
         pthread_mutex_lock(&pool->mutex);
@@ -120,13 +120,13 @@ static void* worker_main(void* arg) {
     pthread_mutex_unlock(&pool->mutex);
 
     /* 注销当前工作线程的 GC 根栈 */
-    l25_gc_thread_fini();
+    vlang_gc_thread_fini();
     return NULL;
 }
 
 /* ===== 公共 API ===== */
 
-void l25_thread_pool_init(void) {
+void vlang_thread_pool_init(void) {
     if (pool) return;
 
     pool = (ThreadPool*)calloc(1, sizeof(ThreadPool));
@@ -138,12 +138,12 @@ void l25_thread_pool_init(void) {
     pthread_cond_init(&pool->has_task, NULL);
     pthread_cond_init(&pool->all_done, NULL);
 
-    l25_block_begin_hook = on_block_begin;
-    l25_block_end_hook   = on_block_end;
+    vlang_block_begin_hook = on_block_begin;
+    vlang_block_end_hook   = on_block_end;
 }
 
-void l25_thread_spawn(void (*fn)(void*), void* arg) {
-    if (!pool) l25_thread_pool_init();
+void vlang_thread_spawn(void (*fn)(void*), void* arg) {
+    if (!pool) vlang_thread_pool_init();
 
     Task* task  = (Task*)malloc(sizeof(Task));
     task->fn    = fn;
@@ -164,7 +164,7 @@ void l25_thread_spawn(void (*fn)(void*), void* arg) {
     pthread_mutex_unlock(&pool->mutex);
 }
 
-void l25_thread_pool_shutdown(void) {
+void vlang_thread_pool_shutdown(void) {
     if (!pool) return;
 
     /* 先等待所有任务完成 */
@@ -181,8 +181,8 @@ void l25_thread_pool_shutdown(void) {
         pthread_join(pool->threads[i], NULL);
     }
 
-    l25_block_begin_hook = NULL;
-    l25_block_end_hook   = NULL;
+    vlang_block_begin_hook = NULL;
+    vlang_block_end_hook   = NULL;
     pthread_mutex_destroy(&pool->mutex);
     pthread_cond_destroy(&pool->has_task);
     pthread_cond_destroy(&pool->all_done);

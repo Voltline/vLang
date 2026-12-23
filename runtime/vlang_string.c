@@ -1,17 +1,17 @@
-#include "l25_runtime.h"
+#include "vlang_runtime.h"
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <stdio.h>
 
 /* ===== String methods runtime =====
- * L25 strings are { i32 len, i8* data }.
+ * vLang strings are { i32 len, i8* data }.
  * Functions that return a new string return a malloc'd char*
  * and write the new length to *out_len.
  */
 
 /* substr(data, data_len, pos, sub_len, out_len) → char*  */
-char* l25_string_substr(const char* data, int32_t data_len,
+char* vlang_string_substr(const char* data, int32_t data_len,
                         int32_t pos, int32_t sub_len,
                         int32_t* out_len)
 {
@@ -32,7 +32,7 @@ char* l25_string_substr(const char* data, int32_t data_len,
 }
 
 /* find(haystack, haystack_len, needle, needle_len) → int32_t index, -1 if not found */
-int32_t l25_string_find(const char* haystack, int32_t haystack_len,
+int32_t vlang_string_find(const char* haystack, int32_t haystack_len,
                         const char* needle, int32_t needle_len)
 {
     (void)haystack_len;
@@ -43,14 +43,14 @@ int32_t l25_string_find(const char* haystack, int32_t haystack_len,
 }
 
 /* char_at(data, data_len, index) → int32_t ASCII value, -1 if out of range */
-int32_t l25_string_char_at(const char* data, int32_t data_len, int32_t index)
+int32_t vlang_string_char_at(const char* data, int32_t data_len, int32_t index)
 {
     if (index < 0 || index >= data_len) return -1;
     return (int32_t)(unsigned char)data[index];
 }
 
 /* to_upper(data, data_len, out_len) → char* (malloc'd) */
-char* l25_string_to_upper(const char* data, int32_t data_len, int32_t* out_len)
+char* vlang_string_to_upper(const char* data, int32_t data_len, int32_t* out_len)
 {
     *out_len = data_len;
     char* r = (char*)malloc((size_t)data_len + 1);
@@ -61,7 +61,7 @@ char* l25_string_to_upper(const char* data, int32_t data_len, int32_t* out_len)
 }
 
 /* to_lower(data, data_len, out_len) → char* (malloc'd) */
-char* l25_string_to_lower(const char* data, int32_t data_len, int32_t* out_len)
+char* vlang_string_to_lower(const char* data, int32_t data_len, int32_t* out_len)
 {
     *out_len = data_len;
     char* r = (char*)malloc((size_t)data_len + 1);
@@ -73,7 +73,7 @@ char* l25_string_to_lower(const char* data, int32_t data_len, int32_t* out_len)
 
 /* replace(data, data_len, old_s, old_len, new_s, new_len, out_len) → char*
  * Replaces the FIRST occurrence of old_s in data. Returns data copy if not found. */
-char* l25_string_replace(const char* data, int32_t data_len,
+char* vlang_string_replace(const char* data, int32_t data_len,
                          const char* old_s, int32_t old_len,
                          const char* new_s, int32_t new_len,
                          int32_t* out_len)
@@ -98,7 +98,7 @@ char* l25_string_replace(const char* data, int32_t data_len,
 }
 
 /* contains(haystack, haystack_len, needle, needle_len) → int32_t (0 or 1) */
-int32_t l25_string_contains(const char* haystack, int32_t haystack_len,
+int32_t vlang_string_contains(const char* haystack, int32_t haystack_len,
                             const char* needle, int32_t needle_len)
 {
     (void)haystack_len;
@@ -107,7 +107,7 @@ int32_t l25_string_contains(const char* haystack, int32_t haystack_len,
 }
 
 /* readln(out_len) → char*  — reads one line from stdin */
-char* l25_readln(int32_t* out_len)
+char* vlang_readln(int32_t* out_len)
 {
     char buf[4096];
     if (!fgets(buf, sizeof(buf), stdin)) {
@@ -127,7 +127,7 @@ char* l25_readln(int32_t* out_len)
 }
 
 /* itos(val, out_len) → char*  — convert int to string */
-char* l25_itos(int32_t val, int32_t* out_len)
+char* vlang_itos(int32_t val, int32_t* out_len)
 {
     char buf[32];
     int n = snprintf(buf, sizeof(buf), "%d", val);
@@ -140,7 +140,7 @@ char* l25_itos(int32_t val, int32_t* out_len)
 }
 
 /* i64 → string */
-char* l25_i64tos(int64_t val, int32_t* out_len)
+char* vlang_i64tos(int64_t val, int32_t* out_len)
 {
     char buf[32];
     int n = snprintf(buf, sizeof(buf), "%lld", (long long)val);
@@ -151,7 +151,7 @@ char* l25_i64tos(int64_t val, int32_t* out_len)
 }
 
 /* 深拷贝；空串（data == NULL）仍为 NULL */
-char* l25_string_dup(const char* data, int32_t len)
+char* vlang_string_dup(const char* data, int32_t len)
 {
     if (!data) return NULL;
     char* r = (char*)malloc((size_t)len + 1);
@@ -161,7 +161,7 @@ char* l25_string_dup(const char* data, int32_t len)
 }
 
 /* 拼接；任一侧可为空串 */
-char* l25_string_concat(const char* a, int32_t a_len, const char* b, int32_t b_len, int32_t* out_len)
+char* vlang_string_concat(const char* a, int32_t a_len, const char* b, int32_t b_len, int32_t* out_len)
 {
     if (!a) a_len = 0;
     if (!b) b_len = 0;
@@ -174,7 +174,7 @@ char* l25_string_concat(const char* a, int32_t a_len, const char* b, int32_t b_l
 }
 
 /* 相等比较；NULL 与 "" 相等 */
-int32_t l25_string_eq(const char* a, int32_t a_len, const char* b, int32_t b_len)
+int32_t vlang_string_eq(const char* a, int32_t a_len, const char* b, int32_t b_len)
 {
     if (!a) a_len = 0;
     if (!b) b_len = 0;

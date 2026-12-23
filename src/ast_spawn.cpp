@@ -52,7 +52,7 @@ llvm::Value* SpawnStmt::codeGen(CodeGenContext& ctx) const
         llvm::Value* val = takeOwned(b.CreateLoad(fieldTypes[i], source), types[i], ctx);
         llvm::Value* field = b.CreateStructGEP(captureTy, capture, static_cast<unsigned>(i), "cap." + captures[i]->name);
         b.CreateStore(val, field);
-        emitForEachPointer(field, types[i], "l25_gc_pin", ctx);
+        emitForEachPointer(field, types[i], "vlang_gc_pin", ctx);
     }
 
     // ------ 线程入口 ------
@@ -70,7 +70,7 @@ llvm::Value* SpawnStmt::codeGen(CodeGenContext& ctx) const
             llvm::AllocaInst* local = createEntryAlloca(ctx, fieldTypes[i], captures[i]->name + ".local");
             b.CreateStore(b.CreateLoad(fieldTypes[i], field), local);
             bindVariable(local, types[i], ctx);
-            emitForEachPointer(local, types[i], "l25_gc_unpin", ctx);
+            emitForEachPointer(local, types[i], "vlang_gc_unpin", ctx);
             captures[i]->addr = local;
             captures[i]->owner = nullptr;
             if (captures[i]->isFuncParam) {
@@ -87,6 +87,6 @@ llvm::Value* SpawnStmt::codeGen(CodeGenContext& ctx) const
         captures[i]->owner = outer[i].second;
     }
 
-    b.CreateCall(runtimeFn(ctx, "l25_thread_spawn", voidTy, { ptrTy, ptrTy }), { wrapper, capture });
+    b.CreateCall(runtimeFn(ctx, "vlang_thread_spawn", voidTy, { ptrTy, ptrTy }), { wrapper, capture });
     return nullptr;
 }

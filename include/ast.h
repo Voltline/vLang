@@ -1017,5 +1017,5 @@ struct InvokeExpr: public Expr
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
-// 获取或创建 L25 字符串结构体类型 %__l25_string = type { i32, i8* }
-llvm::StructType* getL25StringType(llvm::LLVMContext& ctx);
+// 获取或创建 vLang 字符串结构体类型 %__vlang_string = type { i32, i8* }
+llvm::StructType* getVlangStringType(llvm::LLVMContext& ctx);

@@ -187,22 +187,22 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
         argcArg->setName("argc");
         llvm::Value* argvArg = &*(argIt + 1);
         argvArg->setName("argv");
-        ctx.builder.CreateCall(ctx.module.getFunction("l25_os_init_args"), {argcArg, argvArg});
+        ctx.builder.CreateCall(ctx.module.getFunction("vlang_os_init_args"), {argcArg, argvArg});
     }
 
     // GC 初始化
-    ctx.builder.CreateCall(ctx.module.getFunction("l25_gc_init"), {});
+    ctx.builder.CreateCall(ctx.module.getFunction("vlang_gc_init"), {});
 
     // 线程池初始化
     {
         auto* voidTy = llvm::Type::getVoidTy(ctx.context);
-        if (!ctx.module.getFunction("l25_thread_pool_init"))
-            ctx.module.getOrInsertFunction("l25_thread_pool_init",
+        if (!ctx.module.getFunction("vlang_thread_pool_init"))
+            ctx.module.getOrInsertFunction("vlang_thread_pool_init",
                 llvm::FunctionType::get(voidTy, {}, false));
-        if (!ctx.module.getFunction("l25_thread_pool_shutdown"))
-            ctx.module.getOrInsertFunction("l25_thread_pool_shutdown",
+        if (!ctx.module.getFunction("vlang_thread_pool_shutdown"))
+            ctx.module.getOrInsertFunction("vlang_thread_pool_shutdown",
                 llvm::FunctionType::get(voidTy, {}, false));
-        ctx.builder.CreateCall(ctx.module.getFunction("l25_thread_pool_init"), {});
+        ctx.builder.CreateCall(ctx.module.getFunction("vlang_thread_pool_init"), {});
     }
 
     // 生成 main_body 或调用用户定义的 func main()
@@ -225,12 +225,12 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
 
     // 线程池关闭（等待所有 spawn 完成）—— 必须在 RAII 清理之前，
     // 否则 channel 等资源会在工作线程仍在使用时被销毁
-    ctx.builder.CreateCall(ctx.module.getFunction("l25_thread_pool_shutdown"), {});
+    ctx.builder.CreateCall(ctx.module.getFunction("vlang_thread_pool_shutdown"), {});
 
     emitScopeCleanup(ctx);
 
     // GC 关闭（运行最终回收）
-    ctx.builder.CreateCall(ctx.module.getFunction("l25_gc_shutdown"), {});
+    ctx.builder.CreateCall(ctx.module.getFunction("vlang_gc_shutdown"), {});
 
     // 返回退出码
     ctx.builder.CreateRet(exitCode);

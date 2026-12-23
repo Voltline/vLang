@@ -1,5 +1,5 @@
 /*
- * L25 Runtime — Channel (goroutine 间通信)
+ * vLang Runtime — Channel (goroutine 间通信)
  *
  * 支持两种模式：
  *   - 无缓冲 channel (capacity=0)：同步 rendezvous，发送者阻塞直到接收者到来
@@ -16,8 +16,8 @@
  * 元素所有权：send 成功即转移给 channel，再由 recv 转移给接收者。
  * 在途的对象指针会被钉住，避免被 GC 回收。
  */
-#include "l25_runtime.h"
-#include "l25_container.h"
+#include "vlang_runtime.h"
+#include "vlang_container.h"
 #include <pthread.h>
 #include <sched.h>
 #include <stdlib.h>
@@ -39,13 +39,13 @@ typedef struct { Waiter* head; Waiter* tail; } WaitQueue;
 
 /* ===== Channel 内部结构 ===== */
 typedef struct {
-    L25Container    base;    /* 必须是首字段 */
+    VlangContainer    base;    /* 必须是首字段 */
     char*           buffer;      /* 循环缓冲区（有缓冲模式） */
     int64_t         elem_size;   /* 元素字节大小 */
     int64_t         capacity;    /* 缓冲区容量（0 = 无缓冲） */
     int64_t         head;        /* 读位置 */
     int64_t         count;       /* 当前元素数量 */
-    int32_t         kind;        /* L25_ELEM_* */
+    int32_t         kind;        /* VLANG_ELEM_* */
     int             closed;      /* 是否已关闭 */
     pthread_mutex_t mutex;
     WaitQueue       senders;     /* 阻塞的发送者（仅当缓冲区满） */
@@ -96,13 +96,13 @@ static void waiter_wait(Channel* ch, Waiter* w) {
     __atomic_sub_fetch(&spinners, 1, __ATOMIC_RELAXED);
     if (w->state != WAIT_PENDING) return;
 
-    L25_BLOCK_BEGIN();
+    VLANG_BLOCK_BEGIN();
     while (w->state == WAIT_PENDING) pthread_cond_wait(&w->cond, &ch->mutex);
-    L25_BLOCK_END();
+    VLANG_BLOCK_END();
 }
 
 static void panic(const char* msg) {
-    fprintf(stderr, "l25 runtime panic: %s\n", msg);
+    fprintf(stderr, "vlang runtime panic: %s\n", msg);
     abort();
 }
 
@@ -112,14 +112,14 @@ static void channel_free(void* ptr) {
     for (int64_t i = 0; i < ch->count; i++) {
         void* slot = ch->buffer + ((ch->head + i) % ch->capacity) * ch->elem_size;
         elem_drop(ch->kind, slot);
-        if (ch->kind == L25_ELEM_GCPTR) l25_gc_unpin(*(void**)slot);
+        if (ch->kind == VLANG_ELEM_GCPTR) vlang_gc_unpin(*(void**)slot);
     }
     pthread_mutex_destroy(&ch->mutex);
     free(ch->buffer);
     free(ch);
 }
 
-void* l25_channel_create(int64_t elem_size, int64_t capacity) {
+void* vlang_channel_create(int64_t elem_size, int64_t capacity) {
     if (capacity < 0) capacity = 0;
     Channel* ch   = (Channel*)calloc(1, sizeof(Channel));
     container_init(&ch->base, channel_free);
@@ -130,12 +130,12 @@ void* l25_channel_create(int64_t elem_size, int64_t capacity) {
     return ch;
 }
 
-void l25_channel_set_kind(void* ptr, int32_t kind) {
+void vlang_channel_set_kind(void* ptr, int32_t kind) {
     ((Channel*)ptr)->kind = kind;
 }
 
-void l25_channel_destroy(void* ptr) {
-    l25_container_release(ptr);
+void vlang_channel_destroy(void* ptr) {
+    vlang_container_release(ptr);
 }
 
 /* ===== 立即完成的收发（须持有 ch->mutex），返回 1 = 已完成 ===== */
@@ -178,11 +178,11 @@ static int recv_now(Channel* ch, void* out) {
 
 /* 在途对象指针的钉住 / 交接（不持有 ch->mutex 时调用） */
 static void pin_elem(Channel* ch, const void* elem) {
-    if (ch->kind == L25_ELEM_GCPTR) l25_gc_pin(*(void* const*)elem);
+    if (ch->kind == VLANG_ELEM_GCPTR) vlang_gc_pin(*(void* const*)elem);
 }
 
 static void unpin_elem(Channel* ch, const void* elem) {
-    if (ch->kind == L25_ELEM_GCPTR) l25_gc_unpin(*(void* const*)elem);
+    if (ch->kind == VLANG_ELEM_GCPTR) vlang_gc_unpin(*(void* const*)elem);
 }
 
 static void accept_elem(Channel* ch, void* out) {
@@ -191,7 +191,7 @@ static void accept_elem(Channel* ch, void* out) {
 }
 
 /* ===== 发送（阻塞） ===== */
-void l25_channel_send(void* ptr, const void* elem) {
+void vlang_channel_send(void* ptr, const void* elem) {
     Channel* ch = (Channel*)ptr;
     pin_elem(ch, elem);
     pthread_mutex_lock(&ch->mutex);
@@ -208,7 +208,7 @@ void l25_channel_send(void* ptr, const void* elem) {
 }
 
 /* ===== 接收（阻塞），返回 ok 标志 ===== */
-int32_t l25_channel_recv_ok(void* ptr, void* out) {
+int32_t vlang_channel_recv_ok(void* ptr, void* out) {
     Channel* ch = (Channel*)ptr;
     int32_t ok = 1;
     pthread_mutex_lock(&ch->mutex);
@@ -231,12 +231,12 @@ int32_t l25_channel_recv_ok(void* ptr, void* out) {
 }
 
 /* ===== 接收（阻塞，兼容旧接口） ===== */
-void l25_channel_recv(void* ptr, void* out) {
-    l25_channel_recv_ok(ptr, out);
+void vlang_channel_recv(void* ptr, void* out) {
+    vlang_channel_recv_ok(ptr, out);
 }
 
 /* ===== 缓冲区长度 ===== */
-int64_t l25_channel_len(void* ptr) {
+int64_t vlang_channel_len(void* ptr) {
     Channel* ch = (Channel*)ptr;
     pthread_mutex_lock(&ch->mutex);
     int64_t len = ch->count;
@@ -245,7 +245,7 @@ int64_t l25_channel_len(void* ptr) {
 }
 
 /* ===== 关闭 ===== */
-void l25_channel_close(void* ptr) {
+void vlang_channel_close(void* ptr) {
     Channel* ch = (Channel*)ptr;
     pthread_mutex_lock(&ch->mutex);
 
@@ -260,7 +260,7 @@ void l25_channel_close(void* ptr) {
 }
 
 /* ===== 查询是否已关闭 ===== */
-int32_t l25_channel_closed(void* ptr) {
+int32_t vlang_channel_closed(void* ptr) {
     Channel* ch = (Channel*)ptr;
     pthread_mutex_lock(&ch->mutex);
     int32_t c = ch->closed;
@@ -271,7 +271,7 @@ int32_t l25_channel_closed(void* ptr) {
 /* ===== 非阻塞尝试发送（用于 select） =====
  * 返回 0 时元素所有权仍归调用者。
  */
-int32_t l25_channel_try_send(void* ptr, const void* elem) {
+int32_t vlang_channel_try_send(void* ptr, const void* elem) {
     Channel* ch = (Channel*)ptr;
     pin_elem(ch, elem);
     pthread_mutex_lock(&ch->mutex);
@@ -288,8 +288,8 @@ int32_t l25_channel_try_send(void* ptr, const void* elem) {
  */
 #define OFFER_NANOS 200000L
 
-int32_t l25_channel_select_send(void* ptr, const void* elem, int32_t round) {
-    if (round == 0) return l25_channel_try_send(ptr, elem);
+int32_t vlang_channel_select_send(void* ptr, const void* elem, int32_t round) {
+    if (round == 0) return vlang_channel_try_send(ptr, elem);
     Channel* ch = (Channel*)ptr;
     pin_elem(ch, elem);
     pthread_mutex_lock(&ch->mutex);
@@ -305,11 +305,11 @@ int32_t l25_channel_select_send(void* ptr, const void* elem, int32_t round) {
         until.tv_nsec += OFFER_NANOS;
         if (until.tv_nsec >= 1000000000L) { until.tv_nsec -= 1000000000L; until.tv_sec++; }
 
-        L25_BLOCK_BEGIN();
+        VLANG_BLOCK_BEGIN();
         while (w.state == WAIT_PENDING) {
             if (pthread_cond_timedwait(&w.cond, &ch->mutex, &until) != 0) break;
         }
-        L25_BLOCK_END();
+        VLANG_BLOCK_END();
         if (w.state == WAIT_PENDING) queue_remove(&ch->senders, &w);
         pthread_cond_destroy(&w.cond);
         if (w.state == WAIT_CLOSED) panic("send on closed channel");
@@ -323,7 +323,7 @@ int32_t l25_channel_select_send(void* ptr, const void* elem, int32_t round) {
 /* ===== 非阻塞尝试接收（用于 select） =====
  * 返回: 1 = 就绪（收到数据，或 channel 已关闭且空 → 零值）, 0 = 需要等待
  */
-int32_t l25_channel_try_recv(void* ptr, void* out) {
+int32_t vlang_channel_try_recv(void* ptr, void* out) {
     Channel* ch = (Channel*)ptr;
     pthread_mutex_lock(&ch->mutex);
     int got    = recv_now(ch, out);
@@ -338,14 +338,14 @@ int32_t l25_channel_try_recv(void* ptr, void* out) {
 }
 
 /* ===== select 一轮均未就绪时退避：先让出 CPU，再逐步休眠至 1ms ===== */
-void l25_select_idle(int32_t round) {
+void vlang_select_idle(int32_t round) {
     if (round < 16) {
         sched_yield();
         return;
     }
     int32_t shift = (round - 16) / 8;
     struct timespec ts = { 0, shift >= 5 ? 1000000L : (31250L << shift) };
-    L25_BLOCK_BEGIN();
+    VLANG_BLOCK_BEGIN();
     nanosleep(&ts, NULL);
-    L25_BLOCK_END();
+    VLANG_BLOCK_END();
 }

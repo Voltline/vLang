@@ -1,4 +1,4 @@
-#include "l25_runtime.h"
+#include "vlang_runtime.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -12,7 +12,7 @@
 
 /* ===== TCP API ===== */
 
-int32_t l25_net_tcp_listen(int32_t port)
+int32_t vlang_net_tcp_listen(int32_t port)
 {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -37,17 +37,17 @@ int32_t l25_net_tcp_listen(int32_t port)
     return (int32_t)fd;
 }
 
-int32_t l25_net_tcp_accept(int32_t listen_fd)
+int32_t vlang_net_tcp_accept(int32_t listen_fd)
 {
     struct sockaddr_in client_addr;
     socklen_t len = sizeof(client_addr);
-    L25_BLOCK_BEGIN();
+    VLANG_BLOCK_BEGIN();
     int fd = accept(listen_fd, (struct sockaddr*)&client_addr, &len);
-    L25_BLOCK_END();
+    VLANG_BLOCK_END();
     return (int32_t)fd;
 }
 
-int32_t l25_net_tcp_connect(const char* host, int32_t port)
+int32_t vlang_net_tcp_connect(const char* host, int32_t port)
 {
     struct addrinfo hints, *res;
     memset(&hints, 0, sizeof(hints));
@@ -71,19 +71,19 @@ int32_t l25_net_tcp_connect(const char* host, int32_t port)
     return (int32_t)fd;
 }
 
-int32_t l25_net_tcp_send(int32_t fd, const char* data, int32_t len)
+int32_t vlang_net_tcp_send(int32_t fd, const char* data, int32_t len)
 {
     ssize_t n = send(fd, data, (size_t)len, 0);
     return (int32_t)n;
 }
 
-char* l25_net_tcp_recv(int32_t fd, int32_t max_len, int32_t* out_len)
+char* vlang_net_tcp_recv(int32_t fd, int32_t max_len, int32_t* out_len)
 {
     char* buf = (char*)malloc((size_t)max_len + 1);
     if (!buf) { *out_len = 0; return (char*)malloc(1); }
-    L25_BLOCK_BEGIN();
+    VLANG_BLOCK_BEGIN();
     ssize_t n = recv(fd, buf, (size_t)max_len, 0);
-    L25_BLOCK_END();
+    VLANG_BLOCK_END();
     if (n <= 0) {
         free(buf);
         *out_len = 0;
@@ -96,20 +96,20 @@ char* l25_net_tcp_recv(int32_t fd, int32_t max_len, int32_t* out_len)
     return buf;
 }
 
-void l25_net_close(int32_t fd)
+void vlang_net_close(int32_t fd)
 {
     close(fd);
 }
 
 /* ===== UDP API ===== */
 
-int32_t l25_net_udp_socket(void)
+int32_t vlang_net_udp_socket(void)
 {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     return (int32_t)fd;
 }
 
-int32_t l25_net_udp_bind(int32_t fd, int32_t port)
+int32_t vlang_net_udp_bind(int32_t fd, int32_t port)
 {
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -122,7 +122,7 @@ int32_t l25_net_udp_bind(int32_t fd, int32_t port)
     return 0;
 }
 
-int32_t l25_net_udp_sendto(int32_t fd, const char* host, int32_t port,
+int32_t vlang_net_udp_sendto(int32_t fd, const char* host, int32_t port,
                            const char* data, int32_t len)
 {
     struct sockaddr_in addr;
@@ -136,17 +136,17 @@ int32_t l25_net_udp_sendto(int32_t fd, const char* host, int32_t port,
     return (int32_t)n;
 }
 
-char* l25_net_udp_recvfrom(int32_t fd, int32_t max_len, int32_t* out_len)
+char* vlang_net_udp_recvfrom(int32_t fd, int32_t max_len, int32_t* out_len)
 {
     char* buf = (char*)malloc((size_t)max_len + 1);
     if (!buf) { *out_len = 0; return (char*)malloc(1); }
 
     struct sockaddr_in from_addr;
     socklen_t from_len = sizeof(from_addr);
-    L25_BLOCK_BEGIN();
+    VLANG_BLOCK_BEGIN();
     ssize_t n = recvfrom(fd, buf, (size_t)max_len, 0,
                          (struct sockaddr*)&from_addr, &from_len);
-    L25_BLOCK_END();
+    VLANG_BLOCK_END();
     if (n <= 0) {
         free(buf);
         *out_len = 0;

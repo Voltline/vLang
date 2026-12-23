@@ -112,17 +112,17 @@ void SemanticAnalyzer::registerBuiltins()
         addBuiltin(*rootScope, name, llvmName, params, returnType);
     };
     // GC 监测函数（统计值为 i64，由代码生成截断）
-    declareBuiltin("gc_stats",     "l25_gc_stats",     {}, voidType);
-    declareBuiltin("gc_count",     "l25_gc_count",     {}, intType);
-    declareBuiltin("gc_bytes",     "l25_gc_bytes",     {}, intType);
-    declareBuiltin("gc_threshold", "l25_gc_threshold", {}, intType);
-    declareBuiltin("gc_set_threshold", "l25_gc_set_threshold", {intType}, voidType);
-    declareBuiltin("gc_total_allocs",     "l25_gc_total_allocs",     {}, intType);
-    declareBuiltin("gc_total_collections","l25_gc_total_collections",{}, intType);
-    declareBuiltin("gc_total_freed",      "l25_gc_total_freed",      {}, intType);
-    declareBuiltin("gc_collect",   "l25_gc_collect",   {}, voidType);
-    declareBuiltin("gc_pause",     "l25_gc_pause",     {}, voidType);
-    declareBuiltin("gc_resume",    "l25_gc_resume",    {}, voidType);
+    declareBuiltin("gc_stats",     "vlang_gc_stats",     {}, voidType);
+    declareBuiltin("gc_count",     "vlang_gc_count",     {}, intType);
+    declareBuiltin("gc_bytes",     "vlang_gc_bytes",     {}, intType);
+    declareBuiltin("gc_threshold", "vlang_gc_threshold", {}, intType);
+    declareBuiltin("gc_set_threshold", "vlang_gc_set_threshold", {intType}, voidType);
+    declareBuiltin("gc_total_allocs",     "vlang_gc_total_allocs",     {}, intType);
+    declareBuiltin("gc_total_collections","vlang_gc_total_collections",{}, intType);
+    declareBuiltin("gc_total_freed",      "vlang_gc_total_freed",      {}, intType);
+    declareBuiltin("gc_collect",   "vlang_gc_collect",   {}, voidType);
+    declareBuiltin("gc_pause",     "vlang_gc_pause",     {}, voidType);
+    declareBuiltin("gc_resume",    "vlang_gc_resume",    {}, voidType);
 }
 
 void SemanticAnalyzer::importBuiltinModule(const std::string& name)
@@ -132,43 +132,43 @@ void SemanticAnalyzer::importBuiltinModule(const std::string& name)
         addBuiltin(*moduleScope, fnName, llvmName, params, returnType);
     };
     if (name == "std") {
-        declareBuiltin("std.clock_ms", "l25_clock_ms", {}, floatType);
-        declareBuiltin("std.sleep_ms", "l25_sleep_ms", {intType}, voidType);
-        declareBuiltin("std.exit",     "l25_exit",     {intType}, voidType);
-        declareBuiltin("std.rand",     "l25_rand",     {},        intType);
-        declareBuiltin("std.srand",    "l25_srand",    {intType}, voidType);
+        declareBuiltin("std.clock_ms", "vlang_clock_ms", {}, floatType);
+        declareBuiltin("std.sleep_ms", "vlang_sleep_ms", {intType}, voidType);
+        declareBuiltin("std.exit",     "vlang_exit",     {intType}, voidType);
+        declareBuiltin("std.rand",     "vlang_rand",     {},        intType);
+        declareBuiltin("std.srand",    "vlang_srand",    {intType}, voidType);
     } else if (name == "net") {
-        declareBuiltin("net.tcp_listen",  "l25_net_tcp_listen",  {intType},               intType);
-        declareBuiltin("net.tcp_accept",  "l25_net_tcp_accept",  {intType},               intType);
-        declareBuiltin("net.tcp_connect", "l25_net_tcp_connect", {stringType, intType},    intType);
-        declareBuiltin("net.tcp_send",    "l25_net_tcp_send",    {intType, stringType},    intType);
-        declareBuiltin("net.tcp_recv",    "l25_net_tcp_recv",    {intType, intType},       stringType);
-        declareBuiltin("net.close",       "l25_net_close",       {intType},               voidType);
-        declareBuiltin("net.udp_socket",  "l25_net_udp_socket",  {},                      intType);
-        declareBuiltin("net.udp_bind",    "l25_net_udp_bind",    {intType, intType},       intType);
-        declareBuiltin("net.udp_sendto",  "l25_net_udp_sendto",  {intType, stringType, intType, stringType}, intType);
-        declareBuiltin("net.udp_recvfrom","l25_net_udp_recvfrom",{intType, intType},       stringType);
+        declareBuiltin("net.tcp_listen",  "vlang_net_tcp_listen",  {intType},               intType);
+        declareBuiltin("net.tcp_accept",  "vlang_net_tcp_accept",  {intType},               intType);
+        declareBuiltin("net.tcp_connect", "vlang_net_tcp_connect", {stringType, intType},    intType);
+        declareBuiltin("net.tcp_send",    "vlang_net_tcp_send",    {intType, stringType},    intType);
+        declareBuiltin("net.tcp_recv",    "vlang_net_tcp_recv",    {intType, intType},       stringType);
+        declareBuiltin("net.close",       "vlang_net_close",       {intType},               voidType);
+        declareBuiltin("net.udp_socket",  "vlang_net_udp_socket",  {},                      intType);
+        declareBuiltin("net.udp_bind",    "vlang_net_udp_bind",    {intType, intType},       intType);
+        declareBuiltin("net.udp_sendto",  "vlang_net_udp_sendto",  {intType, stringType, intType, stringType}, intType);
+        declareBuiltin("net.udp_recvfrom","vlang_net_udp_recvfrom",{intType, intType},       stringType);
     } else if (name == "os") {
-        declareBuiltin("os.argc",        "l25_os_argc",        {},                       intType);
-        declareBuiltin("os.argv",        "l25_os_argv",        {intType},                stringType);
-        declareBuiltin("os.getenv",      "l25_os_getenv",      {stringType},             stringType);
-        declareBuiltin("os.getpid",      "l25_os_getpid",      {},                       intType);
-        declareBuiltin("os.getcwd",      "l25_os_getcwd",      {},                       stringType);
-        declareBuiltin("os.chdir",       "l25_os_chdir",       {stringType},             intType);
-        declareBuiltin("os.read_file",   "l25_os_read_file",   {stringType},             stringType);
-        declareBuiltin("os.write_file",  "l25_os_write_file",  {stringType, stringType}, intType);
-        declareBuiltin("os.append_file", "l25_os_append_file", {stringType, stringType}, intType);
-        declareBuiltin("os.exists",      "l25_os_exists",      {stringType},             intType);
-        declareBuiltin("os.is_dir",      "l25_os_is_dir",      {stringType},             intType);
-        declareBuiltin("os.file_size",   "l25_os_file_size",   {stringType},             intType);
-        declareBuiltin("os.mkdir",       "l25_os_mkdir",       {stringType},             intType);
-        declareBuiltin("os.remove",      "l25_os_remove",      {stringType},             intType);
-        declareBuiltin("os.rename",      "l25_os_rename",      {stringType, stringType}, intType);
-        declareBuiltin("os.list_dir",    "l25_os_list_dir",    {stringType},             stringType);
-        declareBuiltin("os.spawn",       "l25_os_spawn",       {stringType},             intType);
-        declareBuiltin("os.read_stdin",  "l25_os_read_stdin",  {},                       stringType);
-        declareBuiltin("os.stoi",        "l25_os_stoi",        {stringType},             intType);
-        declareBuiltin("os.print",       "l25_os_print",       {stringType},             intType);
+        declareBuiltin("os.argc",        "vlang_os_argc",        {},                       intType);
+        declareBuiltin("os.argv",        "vlang_os_argv",        {intType},                stringType);
+        declareBuiltin("os.getenv",      "vlang_os_getenv",      {stringType},             stringType);
+        declareBuiltin("os.getpid",      "vlang_os_getpid",      {},                       intType);
+        declareBuiltin("os.getcwd",      "vlang_os_getcwd",      {},                       stringType);
+        declareBuiltin("os.chdir",       "vlang_os_chdir",       {stringType},             intType);
+        declareBuiltin("os.read_file",   "vlang_os_read_file",   {stringType},             stringType);
+        declareBuiltin("os.write_file",  "vlang_os_write_file",  {stringType, stringType}, intType);
+        declareBuiltin("os.append_file", "vlang_os_append_file", {stringType, stringType}, intType);
+        declareBuiltin("os.exists",      "vlang_os_exists",      {stringType},             intType);
+        declareBuiltin("os.is_dir",      "vlang_os_is_dir",      {stringType},             intType);
+        declareBuiltin("os.file_size",   "vlang_os_file_size",   {stringType},             intType);
+        declareBuiltin("os.mkdir",       "vlang_os_mkdir",       {stringType},             intType);
+        declareBuiltin("os.remove",      "vlang_os_remove",      {stringType},             intType);
+        declareBuiltin("os.rename",      "vlang_os_rename",      {stringType, stringType}, intType);
+        declareBuiltin("os.list_dir",    "vlang_os_list_dir",    {stringType},             stringType);
+        declareBuiltin("os.spawn",       "vlang_os_spawn",       {stringType},             intType);
+        declareBuiltin("os.read_stdin",  "vlang_os_read_stdin",  {},                       stringType);
+        declareBuiltin("os.stoi",        "vlang_os_stoi",        {stringType},             intType);
+        declareBuiltin("os.print",       "vlang_os_print",       {stringType},             intType);
     }
 }
 

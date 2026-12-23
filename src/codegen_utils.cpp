@@ -37,11 +37,11 @@ static llvm::StructType* classStruct(const TypeInfo& type, llvm::LLVMContext& ct
     return classStructTypes[type.className] = llvm::StructType::create(ctx, fields, type.className);
 }
 
-// ===== L25 String 结构体类型 { i32 len, i8* data } =====
-llvm::StructType* getL25StringType(llvm::LLVMContext& ctx) {
-    llvm::StructType* ty = llvm::StructType::getTypeByName(ctx, "__l25_string");
+// ===== vLang String 结构体类型 { i32 len, i8* data } =====
+llvm::StructType* getVlangStringType(llvm::LLVMContext& ctx) {
+    llvm::StructType* ty = llvm::StructType::getTypeByName(ctx, "__vlang_string");
     if (!ty) {
-        ty = llvm::StructType::create(ctx, "__l25_string");
+        ty = llvm::StructType::create(ctx, "__vlang_string");
         ty->setBody({
             llvm::Type::getInt32Ty(ctx),
             llvm::PointerType::get(llvm::Type::getInt8Ty(ctx), 0)
@@ -84,49 +84,49 @@ void ensureStringRuntimeDeclared(CodeGenContext& ctx) {
     // ===== String method runtime functions =====
     auto* i32PtrTy = llvm::PointerType::get(i32Ty, 0);
 
-    // l25_string_substr(data: i8*, data_len: i32, pos: i32, sub_len: i32, out_len: i32*) -> i8*
-    if (!ctx.module.getFunction("l25_string_substr")) {
-        ctx.module.getOrInsertFunction("l25_string_substr",
+    // vlang_string_substr(data: i8*, data_len: i32, pos: i32, sub_len: i32, out_len: i32*) -> i8*
+    if (!ctx.module.getFunction("vlang_string_substr")) {
+        ctx.module.getOrInsertFunction("vlang_string_substr",
             llvm::FunctionType::get(i8PtrTy, { i8PtrTy, i32Ty, i32Ty, i32Ty, i32PtrTy }, false));
     }
-    // l25_string_find(haystack: i8*, h_len: i32, needle: i8*, n_len: i32) -> i32
-    if (!ctx.module.getFunction("l25_string_find")) {
-        ctx.module.getOrInsertFunction("l25_string_find",
+    // vlang_string_find(haystack: i8*, h_len: i32, needle: i8*, n_len: i32) -> i32
+    if (!ctx.module.getFunction("vlang_string_find")) {
+        ctx.module.getOrInsertFunction("vlang_string_find",
             llvm::FunctionType::get(i32Ty, { i8PtrTy, i32Ty, i8PtrTy, i32Ty }, false));
     }
-    // l25_string_char_at(data: i8*, data_len: i32, index: i32) -> i32
-    if (!ctx.module.getFunction("l25_string_char_at")) {
-        ctx.module.getOrInsertFunction("l25_string_char_at",
+    // vlang_string_char_at(data: i8*, data_len: i32, index: i32) -> i32
+    if (!ctx.module.getFunction("vlang_string_char_at")) {
+        ctx.module.getOrInsertFunction("vlang_string_char_at",
             llvm::FunctionType::get(i32Ty, { i8PtrTy, i32Ty, i32Ty }, false));
     }
-    // l25_string_to_upper(data: i8*, data_len: i32, out_len: i32*) -> i8*
-    if (!ctx.module.getFunction("l25_string_to_upper")) {
-        ctx.module.getOrInsertFunction("l25_string_to_upper",
+    // vlang_string_to_upper(data: i8*, data_len: i32, out_len: i32*) -> i8*
+    if (!ctx.module.getFunction("vlang_string_to_upper")) {
+        ctx.module.getOrInsertFunction("vlang_string_to_upper",
             llvm::FunctionType::get(i8PtrTy, { i8PtrTy, i32Ty, i32PtrTy }, false));
     }
-    // l25_string_to_lower(data: i8*, data_len: i32, out_len: i32*) -> i8*
-    if (!ctx.module.getFunction("l25_string_to_lower")) {
-        ctx.module.getOrInsertFunction("l25_string_to_lower",
+    // vlang_string_to_lower(data: i8*, data_len: i32, out_len: i32*) -> i8*
+    if (!ctx.module.getFunction("vlang_string_to_lower")) {
+        ctx.module.getOrInsertFunction("vlang_string_to_lower",
             llvm::FunctionType::get(i8PtrTy, { i8PtrTy, i32Ty, i32PtrTy }, false));
     }
-    // l25_string_replace(data, data_len, old, old_len, new, new_len, out_len) -> i8*
-    if (!ctx.module.getFunction("l25_string_replace")) {
-        ctx.module.getOrInsertFunction("l25_string_replace",
+    // vlang_string_replace(data, data_len, old, old_len, new, new_len, out_len) -> i8*
+    if (!ctx.module.getFunction("vlang_string_replace")) {
+        ctx.module.getOrInsertFunction("vlang_string_replace",
             llvm::FunctionType::get(i8PtrTy, { i8PtrTy, i32Ty, i8PtrTy, i32Ty, i8PtrTy, i32Ty, i32PtrTy }, false));
     }
-    // l25_string_contains(haystack, h_len, needle, n_len) -> i32
-    if (!ctx.module.getFunction("l25_string_contains")) {
-        ctx.module.getOrInsertFunction("l25_string_contains",
+    // vlang_string_contains(haystack, h_len, needle, n_len) -> i32
+    if (!ctx.module.getFunction("vlang_string_contains")) {
+        ctx.module.getOrInsertFunction("vlang_string_contains",
             llvm::FunctionType::get(i32Ty, { i8PtrTy, i32Ty, i8PtrTy, i32Ty }, false));
     }
-    // l25_readln(out_len: i32*) -> i8*
-    if (!ctx.module.getFunction("l25_readln")) {
-        ctx.module.getOrInsertFunction("l25_readln",
+    // vlang_readln(out_len: i32*) -> i8*
+    if (!ctx.module.getFunction("vlang_readln")) {
+        ctx.module.getOrInsertFunction("vlang_readln",
             llvm::FunctionType::get(i8PtrTy, { i32PtrTy }, false));
     }
-    // l25_itos(val: i32, out_len: i32*) -> i8*
-    if (!ctx.module.getFunction("l25_itos")) {
-        ctx.module.getOrInsertFunction("l25_itos",
+    // vlang_itos(val: i32, out_len: i32*) -> i8*
+    if (!ctx.module.getFunction("vlang_itos")) {
+        ctx.module.getOrInsertFunction("vlang_itos",
             llvm::FunctionType::get(i8PtrTy, { i32Ty, i32PtrTy }, false));
     }
 }
@@ -178,7 +178,7 @@ llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx,
     } else if (typeInfo.kind == SymbolKind::Class) {
         baseType = classStruct(typeInfo, ctx);
     } else if (typeInfo.kind == SymbolKind::String) {
-        baseType = getL25StringType(ctx);
+        baseType = getVlangStringType(ctx);
     } else if (typeInfo.kind == SymbolKind::Vector || typeInfo.kind == SymbolKind::Map
             || typeInfo.kind == SymbolKind::Deque  || typeInfo.kind == SymbolKind::Queue
             || typeInfo.kind == SymbolKind::Channel) {
@@ -214,7 +214,7 @@ llvm::Type* typeInfoToLLVMValueType(const TypeInfo& typeInfo, llvm::LLVMContext&
     } else if (typeInfo.kind == SymbolKind::Class) {
         baseType = classStruct(typeInfo, ctx);
     } else if (typeInfo.kind == SymbolKind::String) {
-        baseType = getL25StringType(ctx);
+        baseType = getVlangStringType(ctx);
     } else if (typeInfo.kind == SymbolKind::Vector || typeInfo.kind == SymbolKind::Map
             || typeInfo.kind == SymbolKind::Deque  || typeInfo.kind == SymbolKind::Queue
             || typeInfo.kind == SymbolKind::Channel) {
@@ -519,181 +519,181 @@ void ensureContainerRuntimeDeclared(CodeGenContext& ctx)
     auto* i64Ty = llvm::Type::getInt64Ty(ctx.context);
 
     // Vector API
-    if (!ctx.module.getFunction("l25_vector_create")) {
-        ctx.module.getOrInsertFunction("l25_vector_create",
+    if (!ctx.module.getFunction("vlang_vector_create")) {
+        ctx.module.getOrInsertFunction("vlang_vector_create",
             llvm::FunctionType::get(i8PtrTy, {i64Ty}, false));
     }
-    if (!ctx.module.getFunction("l25_vector_destroy")) {
-        ctx.module.getOrInsertFunction("l25_vector_destroy",
+    if (!ctx.module.getFunction("vlang_vector_destroy")) {
+        ctx.module.getOrInsertFunction("vlang_vector_destroy",
             llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_vector_push")) {
-        ctx.module.getOrInsertFunction("l25_vector_push",
+    if (!ctx.module.getFunction("vlang_vector_push")) {
+        ctx.module.getOrInsertFunction("vlang_vector_push",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_vector_pop")) {
-        ctx.module.getOrInsertFunction("l25_vector_pop",
+    if (!ctx.module.getFunction("vlang_vector_pop")) {
+        ctx.module.getOrInsertFunction("vlang_vector_pop",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_vector_get")) {
-        ctx.module.getOrInsertFunction("l25_vector_get",
+    if (!ctx.module.getFunction("vlang_vector_get")) {
+        ctx.module.getOrInsertFunction("vlang_vector_get",
             llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i64Ty}, false));
     }
-    if (!ctx.module.getFunction("l25_vector_set")) {
-        ctx.module.getOrInsertFunction("l25_vector_set",
+    if (!ctx.module.getFunction("vlang_vector_set")) {
+        ctx.module.getOrInsertFunction("vlang_vector_set",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_vector_len")) {
-        ctx.module.getOrInsertFunction("l25_vector_len",
+    if (!ctx.module.getFunction("vlang_vector_len")) {
+        ctx.module.getOrInsertFunction("vlang_vector_len",
             llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
     }
 
     // Map API
-    if (!ctx.module.getFunction("l25_map_create")) {
-        ctx.module.getOrInsertFunction("l25_map_create",
+    if (!ctx.module.getFunction("vlang_map_create")) {
+        ctx.module.getOrInsertFunction("vlang_map_create",
             llvm::FunctionType::get(i8PtrTy, {i64Ty, i64Ty, i32Ty}, false));
     }
-    if (!ctx.module.getFunction("l25_map_destroy")) {
-        ctx.module.getOrInsertFunction("l25_map_destroy",
+    if (!ctx.module.getFunction("vlang_map_destroy")) {
+        ctx.module.getOrInsertFunction("vlang_map_destroy",
             llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_map_set")) {
-        ctx.module.getOrInsertFunction("l25_map_set",
+    if (!ctx.module.getFunction("vlang_map_set")) {
+        ctx.module.getOrInsertFunction("vlang_map_set",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_map_get")) {
-        ctx.module.getOrInsertFunction("l25_map_get",
+    if (!ctx.module.getFunction("vlang_map_get")) {
+        ctx.module.getOrInsertFunction("vlang_map_get",
             llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_map_contains")) {
-        ctx.module.getOrInsertFunction("l25_map_contains",
+    if (!ctx.module.getFunction("vlang_map_contains")) {
+        ctx.module.getOrInsertFunction("vlang_map_contains",
             llvm::FunctionType::get(i32Ty, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_map_erase")) {
-        ctx.module.getOrInsertFunction("l25_map_erase",
+    if (!ctx.module.getFunction("vlang_map_erase")) {
+        ctx.module.getOrInsertFunction("vlang_map_erase",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_map_len")) {
-        ctx.module.getOrInsertFunction("l25_map_len",
+    if (!ctx.module.getFunction("vlang_map_len")) {
+        ctx.module.getOrInsertFunction("vlang_map_len",
             llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
     }
 
     // Deque API
-    if (!ctx.module.getFunction("l25_deque_create")) {
-        ctx.module.getOrInsertFunction("l25_deque_create",
+    if (!ctx.module.getFunction("vlang_deque_create")) {
+        ctx.module.getOrInsertFunction("vlang_deque_create",
             llvm::FunctionType::get(i8PtrTy, {i64Ty}, false));
     }
-    if (!ctx.module.getFunction("l25_deque_destroy")) {
-        ctx.module.getOrInsertFunction("l25_deque_destroy",
+    if (!ctx.module.getFunction("vlang_deque_destroy")) {
+        ctx.module.getOrInsertFunction("vlang_deque_destroy",
             llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_deque_push_front")) {
-        ctx.module.getOrInsertFunction("l25_deque_push_front",
+    if (!ctx.module.getFunction("vlang_deque_push_front")) {
+        ctx.module.getOrInsertFunction("vlang_deque_push_front",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_deque_push_back")) {
-        ctx.module.getOrInsertFunction("l25_deque_push_back",
+    if (!ctx.module.getFunction("vlang_deque_push_back")) {
+        ctx.module.getOrInsertFunction("vlang_deque_push_back",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_deque_pop_front")) {
-        ctx.module.getOrInsertFunction("l25_deque_pop_front",
+    if (!ctx.module.getFunction("vlang_deque_pop_front")) {
+        ctx.module.getOrInsertFunction("vlang_deque_pop_front",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_deque_pop_back")) {
-        ctx.module.getOrInsertFunction("l25_deque_pop_back",
+    if (!ctx.module.getFunction("vlang_deque_pop_back")) {
+        ctx.module.getOrInsertFunction("vlang_deque_pop_back",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_deque_get")) {
-        ctx.module.getOrInsertFunction("l25_deque_get",
+    if (!ctx.module.getFunction("vlang_deque_get")) {
+        ctx.module.getOrInsertFunction("vlang_deque_get",
             llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i64Ty}, false));
     }
-    if (!ctx.module.getFunction("l25_deque_set")) {
-        ctx.module.getOrInsertFunction("l25_deque_set",
+    if (!ctx.module.getFunction("vlang_deque_set")) {
+        ctx.module.getOrInsertFunction("vlang_deque_set",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_deque_front")) {
-        ctx.module.getOrInsertFunction("l25_deque_front",
+    if (!ctx.module.getFunction("vlang_deque_front")) {
+        ctx.module.getOrInsertFunction("vlang_deque_front",
             llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_deque_back")) {
-        ctx.module.getOrInsertFunction("l25_deque_back",
+    if (!ctx.module.getFunction("vlang_deque_back")) {
+        ctx.module.getOrInsertFunction("vlang_deque_back",
             llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_deque_len")) {
-        ctx.module.getOrInsertFunction("l25_deque_len",
+    if (!ctx.module.getFunction("vlang_deque_len")) {
+        ctx.module.getOrInsertFunction("vlang_deque_len",
             llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
     }
 
     // Queue API
-    if (!ctx.module.getFunction("l25_queue_create")) {
-        ctx.module.getOrInsertFunction("l25_queue_create",
+    if (!ctx.module.getFunction("vlang_queue_create")) {
+        ctx.module.getOrInsertFunction("vlang_queue_create",
             llvm::FunctionType::get(i8PtrTy, {i64Ty}, false));
     }
-    if (!ctx.module.getFunction("l25_queue_destroy")) {
-        ctx.module.getOrInsertFunction("l25_queue_destroy",
+    if (!ctx.module.getFunction("vlang_queue_destroy")) {
+        ctx.module.getOrInsertFunction("vlang_queue_destroy",
             llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_queue_push")) {
-        ctx.module.getOrInsertFunction("l25_queue_push",
+    if (!ctx.module.getFunction("vlang_queue_push")) {
+        ctx.module.getOrInsertFunction("vlang_queue_push",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_queue_pop")) {
-        ctx.module.getOrInsertFunction("l25_queue_pop",
+    if (!ctx.module.getFunction("vlang_queue_pop")) {
+        ctx.module.getOrInsertFunction("vlang_queue_pop",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_queue_front")) {
-        ctx.module.getOrInsertFunction("l25_queue_front",
+    if (!ctx.module.getFunction("vlang_queue_front")) {
+        ctx.module.getOrInsertFunction("vlang_queue_front",
             llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_queue_back")) {
-        ctx.module.getOrInsertFunction("l25_queue_back",
+    if (!ctx.module.getFunction("vlang_queue_back")) {
+        ctx.module.getOrInsertFunction("vlang_queue_back",
             llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_queue_len")) {
-        ctx.module.getOrInsertFunction("l25_queue_len",
+    if (!ctx.module.getFunction("vlang_queue_len")) {
+        ctx.module.getOrInsertFunction("vlang_queue_len",
             llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
     }
 
     // Channel API
-    if (!ctx.module.getFunction("l25_channel_create")) {
-        ctx.module.getOrInsertFunction("l25_channel_create",
+    if (!ctx.module.getFunction("vlang_channel_create")) {
+        ctx.module.getOrInsertFunction("vlang_channel_create",
             llvm::FunctionType::get(i8PtrTy, {i64Ty, i64Ty}, false));
     }
-    if (!ctx.module.getFunction("l25_channel_destroy")) {
-        ctx.module.getOrInsertFunction("l25_channel_destroy",
+    if (!ctx.module.getFunction("vlang_channel_destroy")) {
+        ctx.module.getOrInsertFunction("vlang_channel_destroy",
             llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_channel_send")) {
-        ctx.module.getOrInsertFunction("l25_channel_send",
+    if (!ctx.module.getFunction("vlang_channel_send")) {
+        ctx.module.getOrInsertFunction("vlang_channel_send",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_channel_recv")) {
-        ctx.module.getOrInsertFunction("l25_channel_recv",
+    if (!ctx.module.getFunction("vlang_channel_recv")) {
+        ctx.module.getOrInsertFunction("vlang_channel_recv",
             llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_channel_len")) {
-        ctx.module.getOrInsertFunction("l25_channel_len",
+    if (!ctx.module.getFunction("vlang_channel_len")) {
+        ctx.module.getOrInsertFunction("vlang_channel_len",
             llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_channel_close")) {
-        ctx.module.getOrInsertFunction("l25_channel_close",
+    if (!ctx.module.getFunction("vlang_channel_close")) {
+        ctx.module.getOrInsertFunction("vlang_channel_close",
             llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_channel_recv_ok")) {
-        ctx.module.getOrInsertFunction("l25_channel_recv_ok",
+    if (!ctx.module.getFunction("vlang_channel_recv_ok")) {
+        ctx.module.getOrInsertFunction("vlang_channel_recv_ok",
             llvm::FunctionType::get(llvm::Type::getInt32Ty(ctx.context), {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_channel_closed")) {
-        ctx.module.getOrInsertFunction("l25_channel_closed",
+    if (!ctx.module.getFunction("vlang_channel_closed")) {
+        ctx.module.getOrInsertFunction("vlang_channel_closed",
             llvm::FunctionType::get(llvm::Type::getInt32Ty(ctx.context), {i8PtrTy}, false));
     }
     // non-blocking try_send / try_recv for select
-    if (!ctx.module.getFunction("l25_channel_try_send")) {
-        ctx.module.getOrInsertFunction("l25_channel_try_send",
+    if (!ctx.module.getFunction("vlang_channel_try_send")) {
+        ctx.module.getOrInsertFunction("vlang_channel_try_send",
             llvm::FunctionType::get(llvm::Type::getInt32Ty(ctx.context), {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_channel_try_recv")) {
-        ctx.module.getOrInsertFunction("l25_channel_try_recv",
+    if (!ctx.module.getFunction("vlang_channel_try_recv")) {
+        ctx.module.getOrInsertFunction("vlang_channel_try_recv",
             llvm::FunctionType::get(llvm::Type::getInt32Ty(ctx.context), {i8PtrTy, i8PtrTy}, false));
     }
 }
@@ -707,11 +707,11 @@ uint64_t getTypeAllocSize(const TypeInfo& typeInfo, CodeGenContext& ctx)
 
 int32_t getMapKeyTypeTag(const TypeInfo& keyType)
 {
-    if (keyType.pointerLevel > 0) return 3;            // L25_KEY_PTR
-    if (keyType.kind == SymbolKind::Int) return 0;   // L25_KEY_INT
-    if (keyType.kind == SymbolKind::Float) return 1;  // L25_KEY_FLOAT
-    if (keyType.kind == SymbolKind::String) return 2;  // L25_KEY_STRING
-    return 4;                                          // L25_KEY_OTHER
+    if (keyType.pointerLevel > 0) return 3;            // VLANG_KEY_PTR
+    if (keyType.kind == SymbolKind::Int) return 0;   // VLANG_KEY_INT
+    if (keyType.kind == SymbolKind::Float) return 1;  // VLANG_KEY_FLOAT
+    if (keyType.kind == SymbolKind::String) return 2;  // VLANG_KEY_STRING
+    return 4;                                          // VLANG_KEY_OTHER
 }
 
 TypeInfo containerElemType(const TypeInfo& container)
@@ -747,292 +747,292 @@ void ensureGCRuntimeDeclared(CodeGenContext& ctx)
     // void** 即 i8** → 用 i8PtrTy 的指针
     auto* i8PtrPtrTy = llvm::PointerType::get(i8PtrTy, 0);
 
-    // l25_gc_init(void)
-    if (!ctx.module.getFunction("l25_gc_init")) {
-        ctx.module.getOrInsertFunction("l25_gc_init",
+    // vlang_gc_init(void)
+    if (!ctx.module.getFunction("vlang_gc_init")) {
+        ctx.module.getOrInsertFunction("vlang_gc_init",
             llvm::FunctionType::get(voidTy, {}, false));
     }
-    // l25_gc_shutdown(void)
-    if (!ctx.module.getFunction("l25_gc_shutdown")) {
-        ctx.module.getOrInsertFunction("l25_gc_shutdown",
+    // vlang_gc_shutdown(void)
+    if (!ctx.module.getFunction("vlang_gc_shutdown")) {
+        ctx.module.getOrInsertFunction("vlang_gc_shutdown",
             llvm::FunctionType::get(voidTy, {}, false));
     }
-    // l25_gc_alloc(size, scan_fn, dtor_fn) → i8*
-    if (!ctx.module.getFunction("l25_gc_alloc")) {
-        ctx.module.getOrInsertFunction("l25_gc_alloc",
+    // vlang_gc_alloc(size, scan_fn, dtor_fn) → i8*
+    if (!ctx.module.getFunction("vlang_gc_alloc")) {
+        ctx.module.getOrInsertFunction("vlang_gc_alloc",
             llvm::FunctionType::get(i8PtrTy, {i64Ty, i8PtrTy, i8PtrTy}, false));
     }
-    // l25_gc_add_root(void** root)
-    if (!ctx.module.getFunction("l25_gc_add_root")) {
-        ctx.module.getOrInsertFunction("l25_gc_add_root",
+    // vlang_gc_add_root(void** root)
+    if (!ctx.module.getFunction("vlang_gc_add_root")) {
+        ctx.module.getOrInsertFunction("vlang_gc_add_root",
             llvm::FunctionType::get(voidTy, {i8PtrPtrTy}, false));
     }
-    // l25_gc_remove_root(void** root)
-    if (!ctx.module.getFunction("l25_gc_remove_root")) {
-        ctx.module.getOrInsertFunction("l25_gc_remove_root",
+    // vlang_gc_remove_root(void** root)
+    if (!ctx.module.getFunction("vlang_gc_remove_root")) {
+        ctx.module.getOrInsertFunction("vlang_gc_remove_root",
             llvm::FunctionType::get(voidTy, {i8PtrPtrTy}, false));
     }
-    // l25_gc_collect(void)
-    if (!ctx.module.getFunction("l25_gc_collect")) {
-        ctx.module.getOrInsertFunction("l25_gc_collect",
+    // vlang_gc_collect(void)
+    if (!ctx.module.getFunction("vlang_gc_collect")) {
+        ctx.module.getOrInsertFunction("vlang_gc_collect",
             llvm::FunctionType::get(voidTy, {}, false));
     }
-    // l25_gc_free(i8*)
-    if (!ctx.module.getFunction("l25_gc_free")) {
-        ctx.module.getOrInsertFunction("l25_gc_free",
+    // vlang_gc_free(i8*)
+    if (!ctx.module.getFunction("vlang_gc_free")) {
+        ctx.module.getOrInsertFunction("vlang_gc_free",
             llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
     }
-    // l25_gc_write_barrier(i8*) — 写屏障
-    if (!ctx.module.getFunction("l25_gc_write_barrier")) {
-        ctx.module.getOrInsertFunction("l25_gc_write_barrier",
+    // vlang_gc_write_barrier(i8*) — 写屏障
+    if (!ctx.module.getFunction("vlang_gc_write_barrier")) {
+        ctx.module.getOrInsertFunction("vlang_gc_write_barrier",
             llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
     }
 
     // ===== 线程安全根栈函数 =====
-    // l25_gc_root_push(i8**)
-    if (!ctx.module.getFunction("l25_gc_root_push")) {
-        ctx.module.getOrInsertFunction("l25_gc_root_push",
+    // vlang_gc_root_push(i8**)
+    if (!ctx.module.getFunction("vlang_gc_root_push")) {
+        ctx.module.getOrInsertFunction("vlang_gc_root_push",
             llvm::FunctionType::get(voidTy, {i8PtrPtrTy}, false));
     }
-    // l25_gc_root_pop(void)
-    if (!ctx.module.getFunction("l25_gc_root_pop")) {
-        ctx.module.getOrInsertFunction("l25_gc_root_pop",
+    // vlang_gc_root_pop(void)
+    if (!ctx.module.getFunction("vlang_gc_root_pop")) {
+        ctx.module.getOrInsertFunction("vlang_gc_root_pop",
             llvm::FunctionType::get(voidTy, {}, false));
     }
-    // l25_gc_thread_init(void)
-    if (!ctx.module.getFunction("l25_gc_thread_init")) {
-        ctx.module.getOrInsertFunction("l25_gc_thread_init",
+    // vlang_gc_thread_init(void)
+    if (!ctx.module.getFunction("vlang_gc_thread_init")) {
+        ctx.module.getOrInsertFunction("vlang_gc_thread_init",
             llvm::FunctionType::get(voidTy, {}, false));
     }
-    // l25_gc_thread_fini(void)
-    if (!ctx.module.getFunction("l25_gc_thread_fini")) {
-        ctx.module.getOrInsertFunction("l25_gc_thread_fini",
+    // vlang_gc_thread_fini(void)
+    if (!ctx.module.getFunction("vlang_gc_thread_fini")) {
+        ctx.module.getOrInsertFunction("vlang_gc_thread_fini",
             llvm::FunctionType::get(voidTy, {}, false));
     }
 
     // ===== GC 监测函数 =====
     auto* i32Ty = llvm::Type::getInt32Ty(ctx.context);
-    // l25_gc_count() → i32
-    if (!ctx.module.getFunction("l25_gc_count")) {
-        ctx.module.getOrInsertFunction("l25_gc_count",
+    // vlang_gc_count() → i32
+    if (!ctx.module.getFunction("vlang_gc_count")) {
+        ctx.module.getOrInsertFunction("vlang_gc_count",
             llvm::FunctionType::get(i32Ty, {}, false));
     }
-    // l25_gc_bytes() → i64
-    if (!ctx.module.getFunction("l25_gc_bytes")) {
-        ctx.module.getOrInsertFunction("l25_gc_bytes",
+    // vlang_gc_bytes() → i64
+    if (!ctx.module.getFunction("vlang_gc_bytes")) {
+        ctx.module.getOrInsertFunction("vlang_gc_bytes",
             llvm::FunctionType::get(i64Ty, {}, false));
     }
-    // l25_gc_threshold() → i64
-    if (!ctx.module.getFunction("l25_gc_threshold")) {
-        ctx.module.getOrInsertFunction("l25_gc_threshold",
+    // vlang_gc_threshold() → i64
+    if (!ctx.module.getFunction("vlang_gc_threshold")) {
+        ctx.module.getOrInsertFunction("vlang_gc_threshold",
             llvm::FunctionType::get(i64Ty, {}, false));
     }
-    // l25_gc_set_threshold(i64)
-    if (!ctx.module.getFunction("l25_gc_set_threshold")) {
-        ctx.module.getOrInsertFunction("l25_gc_set_threshold",
+    // vlang_gc_set_threshold(i64)
+    if (!ctx.module.getFunction("vlang_gc_set_threshold")) {
+        ctx.module.getOrInsertFunction("vlang_gc_set_threshold",
             llvm::FunctionType::get(voidTy, {i64Ty}, false));
     }
-    // l25_gc_total_allocs() → i64
-    if (!ctx.module.getFunction("l25_gc_total_allocs")) {
-        ctx.module.getOrInsertFunction("l25_gc_total_allocs",
+    // vlang_gc_total_allocs() → i64
+    if (!ctx.module.getFunction("vlang_gc_total_allocs")) {
+        ctx.module.getOrInsertFunction("vlang_gc_total_allocs",
             llvm::FunctionType::get(i64Ty, {}, false));
     }
-    // l25_gc_total_collections() → i64
-    if (!ctx.module.getFunction("l25_gc_total_collections")) {
-        ctx.module.getOrInsertFunction("l25_gc_total_collections",
+    // vlang_gc_total_collections() → i64
+    if (!ctx.module.getFunction("vlang_gc_total_collections")) {
+        ctx.module.getOrInsertFunction("vlang_gc_total_collections",
             llvm::FunctionType::get(i64Ty, {}, false));
     }
-    // l25_gc_total_freed() → i64
-    if (!ctx.module.getFunction("l25_gc_total_freed")) {
-        ctx.module.getOrInsertFunction("l25_gc_total_freed",
+    // vlang_gc_total_freed() → i64
+    if (!ctx.module.getFunction("vlang_gc_total_freed")) {
+        ctx.module.getOrInsertFunction("vlang_gc_total_freed",
             llvm::FunctionType::get(i64Ty, {}, false));
     }
-    // l25_gc_stats(void)
-    if (!ctx.module.getFunction("l25_gc_stats")) {
-        ctx.module.getOrInsertFunction("l25_gc_stats",
+    // vlang_gc_stats(void)
+    if (!ctx.module.getFunction("vlang_gc_stats")) {
+        ctx.module.getOrInsertFunction("vlang_gc_stats",
             llvm::FunctionType::get(voidTy, {}, false));
     }
-    // l25_gc_pause(void)
-    if (!ctx.module.getFunction("l25_gc_pause")) {
-        ctx.module.getOrInsertFunction("l25_gc_pause",
+    // vlang_gc_pause(void)
+    if (!ctx.module.getFunction("vlang_gc_pause")) {
+        ctx.module.getOrInsertFunction("vlang_gc_pause",
             llvm::FunctionType::get(voidTy, {}, false));
     }
-    // l25_gc_resume(void)
-    if (!ctx.module.getFunction("l25_gc_resume")) {
-        ctx.module.getOrInsertFunction("l25_gc_resume",
+    // vlang_gc_resume(void)
+    if (!ctx.module.getFunction("vlang_gc_resume")) {
+        ctx.module.getOrInsertFunction("vlang_gc_resume",
             llvm::FunctionType::get(voidTy, {}, false));
     }
 
     // ===== Clock API =====
     auto* floatTy = llvm::Type::getFloatTy(ctx.context);
-    // l25_clock_ms() → float
-    if (!ctx.module.getFunction("l25_clock_ms")) {
-        ctx.module.getOrInsertFunction("l25_clock_ms",
+    // vlang_clock_ms() → float
+    if (!ctx.module.getFunction("vlang_clock_ms")) {
+        ctx.module.getOrInsertFunction("vlang_clock_ms",
             llvm::FunctionType::get(floatTy, {}, false));
     }
 
-    // l25_sleep_ms(i32) → void
-    if (!ctx.module.getFunction("l25_sleep_ms")) {
-        ctx.module.getOrInsertFunction("l25_sleep_ms",
+    // vlang_sleep_ms(i32) → void
+    if (!ctx.module.getFunction("vlang_sleep_ms")) {
+        ctx.module.getOrInsertFunction("vlang_sleep_ms",
             llvm::FunctionType::get(voidTy, {i32Ty}, false));
     }
 
-    // l25_exit(i32) → void
-    if (!ctx.module.getFunction("l25_exit")) {
-        ctx.module.getOrInsertFunction("l25_exit",
+    // vlang_exit(i32) → void
+    if (!ctx.module.getFunction("vlang_exit")) {
+        ctx.module.getOrInsertFunction("vlang_exit",
             llvm::FunctionType::get(voidTy, {i32Ty}, false));
     }
 
-    // l25_rand() → i32
-    if (!ctx.module.getFunction("l25_rand")) {
-        ctx.module.getOrInsertFunction("l25_rand",
+    // vlang_rand() → i32
+    if (!ctx.module.getFunction("vlang_rand")) {
+        ctx.module.getOrInsertFunction("vlang_rand",
             llvm::FunctionType::get(i32Ty, {}, false));
     }
 
-    // l25_srand(i32) → void
-    if (!ctx.module.getFunction("l25_srand")) {
-        ctx.module.getOrInsertFunction("l25_srand",
+    // vlang_srand(i32) → void
+    if (!ctx.module.getFunction("vlang_srand")) {
+        ctx.module.getOrInsertFunction("vlang_srand",
             llvm::FunctionType::get(voidTy, {i32Ty}, false));
     }
 
     // ===== Networking API =====
-    // l25_net_tcp_listen(i32) → i32
-    if (!ctx.module.getFunction("l25_net_tcp_listen")) {
-        ctx.module.getOrInsertFunction("l25_net_tcp_listen",
+    // vlang_net_tcp_listen(i32) → i32
+    if (!ctx.module.getFunction("vlang_net_tcp_listen")) {
+        ctx.module.getOrInsertFunction("vlang_net_tcp_listen",
             llvm::FunctionType::get(i32Ty, {i32Ty}, false));
     }
-    // l25_net_tcp_accept(i32) → i32
-    if (!ctx.module.getFunction("l25_net_tcp_accept")) {
-        ctx.module.getOrInsertFunction("l25_net_tcp_accept",
+    // vlang_net_tcp_accept(i32) → i32
+    if (!ctx.module.getFunction("vlang_net_tcp_accept")) {
+        ctx.module.getOrInsertFunction("vlang_net_tcp_accept",
             llvm::FunctionType::get(i32Ty, {i32Ty}, false));
     }
-    // l25_net_tcp_connect(i8*, i32) → i32
-    if (!ctx.module.getFunction("l25_net_tcp_connect")) {
-        ctx.module.getOrInsertFunction("l25_net_tcp_connect",
+    // vlang_net_tcp_connect(i8*, i32) → i32
+    if (!ctx.module.getFunction("vlang_net_tcp_connect")) {
+        ctx.module.getOrInsertFunction("vlang_net_tcp_connect",
             llvm::FunctionType::get(i32Ty, {i8PtrTy, i32Ty}, false));
     }
-    // l25_net_tcp_send(i32, i8*, i32) → i32
-    if (!ctx.module.getFunction("l25_net_tcp_send")) {
-        ctx.module.getOrInsertFunction("l25_net_tcp_send",
+    // vlang_net_tcp_send(i32, i8*, i32) → i32
+    if (!ctx.module.getFunction("vlang_net_tcp_send")) {
+        ctx.module.getOrInsertFunction("vlang_net_tcp_send",
             llvm::FunctionType::get(i32Ty, {i32Ty, i8PtrTy, i32Ty}, false));
     }
-    // l25_net_tcp_recv(i32, i32, i32*) → i8*
-    if (!ctx.module.getFunction("l25_net_tcp_recv")) {
+    // vlang_net_tcp_recv(i32, i32, i32*) → i8*
+    if (!ctx.module.getFunction("vlang_net_tcp_recv")) {
         auto* i32PtrTy = llvm::PointerType::get(i32Ty, 0);
-        ctx.module.getOrInsertFunction("l25_net_tcp_recv",
+        ctx.module.getOrInsertFunction("vlang_net_tcp_recv",
             llvm::FunctionType::get(i8PtrTy, {i32Ty, i32Ty, i32PtrTy}, false));
     }
-    // l25_net_close(i32) → void
-    if (!ctx.module.getFunction("l25_net_close")) {
-        ctx.module.getOrInsertFunction("l25_net_close",
+    // vlang_net_close(i32) → void
+    if (!ctx.module.getFunction("vlang_net_close")) {
+        ctx.module.getOrInsertFunction("vlang_net_close",
             llvm::FunctionType::get(voidTy, {i32Ty}, false));
     }
-    // l25_net_udp_socket() → i32
-    if (!ctx.module.getFunction("l25_net_udp_socket")) {
-        ctx.module.getOrInsertFunction("l25_net_udp_socket",
+    // vlang_net_udp_socket() → i32
+    if (!ctx.module.getFunction("vlang_net_udp_socket")) {
+        ctx.module.getOrInsertFunction("vlang_net_udp_socket",
             llvm::FunctionType::get(i32Ty, {}, false));
     }
-    // l25_net_udp_bind(i32, i32) → i32
-    if (!ctx.module.getFunction("l25_net_udp_bind")) {
-        ctx.module.getOrInsertFunction("l25_net_udp_bind",
+    // vlang_net_udp_bind(i32, i32) → i32
+    if (!ctx.module.getFunction("vlang_net_udp_bind")) {
+        ctx.module.getOrInsertFunction("vlang_net_udp_bind",
             llvm::FunctionType::get(i32Ty, {i32Ty, i32Ty}, false));
     }
-    // l25_net_udp_sendto(i32, i8*, i32, i8*, i32) → i32
-    if (!ctx.module.getFunction("l25_net_udp_sendto")) {
-        ctx.module.getOrInsertFunction("l25_net_udp_sendto",
+    // vlang_net_udp_sendto(i32, i8*, i32, i8*, i32) → i32
+    if (!ctx.module.getFunction("vlang_net_udp_sendto")) {
+        ctx.module.getOrInsertFunction("vlang_net_udp_sendto",
             llvm::FunctionType::get(i32Ty, {i32Ty, i8PtrTy, i32Ty, i8PtrTy, i32Ty}, false));
     }
-    // l25_net_udp_recvfrom(i32, i32, i32*) → i8*
-    if (!ctx.module.getFunction("l25_net_udp_recvfrom")) {
+    // vlang_net_udp_recvfrom(i32, i32, i32*) → i8*
+    if (!ctx.module.getFunction("vlang_net_udp_recvfrom")) {
         auto* i32PtrTy = llvm::PointerType::get(i32Ty, 0);
-        ctx.module.getOrInsertFunction("l25_net_udp_recvfrom",
+        ctx.module.getOrInsertFunction("vlang_net_udp_recvfrom",
             llvm::FunctionType::get(i8PtrTy, {i32Ty, i32Ty, i32PtrTy}, false));
     }
 
     // ===== OS & Filesystem 运行时函数 (import os;) =====
     auto* i32PtrTy = llvm::PointerType::get(i32Ty, 0);
-    if (!ctx.module.getFunction("l25_os_init_args")) {
-        ctx.module.getOrInsertFunction("l25_os_init_args",
+    if (!ctx.module.getFunction("vlang_os_init_args")) {
+        ctx.module.getOrInsertFunction("vlang_os_init_args",
             llvm::FunctionType::get(voidTy, {i32Ty, i8PtrPtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_argc")) {
-        ctx.module.getOrInsertFunction("l25_os_argc",
+    if (!ctx.module.getFunction("vlang_os_argc")) {
+        ctx.module.getOrInsertFunction("vlang_os_argc",
             llvm::FunctionType::get(i32Ty, {}, false));
     }
-    if (!ctx.module.getFunction("l25_os_argv")) {
-        ctx.module.getOrInsertFunction("l25_os_argv",
+    if (!ctx.module.getFunction("vlang_os_argv")) {
+        ctx.module.getOrInsertFunction("vlang_os_argv",
             llvm::FunctionType::get(i8PtrTy, {i32Ty, i32PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_getenv")) {
-        ctx.module.getOrInsertFunction("l25_os_getenv",
+    if (!ctx.module.getFunction("vlang_os_getenv")) {
+        ctx.module.getOrInsertFunction("vlang_os_getenv",
             llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i32PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_getpid")) {
-        ctx.module.getOrInsertFunction("l25_os_getpid",
+    if (!ctx.module.getFunction("vlang_os_getpid")) {
+        ctx.module.getOrInsertFunction("vlang_os_getpid",
             llvm::FunctionType::get(i32Ty, {}, false));
     }
-    if (!ctx.module.getFunction("l25_os_getcwd")) {
-        ctx.module.getOrInsertFunction("l25_os_getcwd",
+    if (!ctx.module.getFunction("vlang_os_getcwd")) {
+        ctx.module.getOrInsertFunction("vlang_os_getcwd",
             llvm::FunctionType::get(i8PtrTy, {i32PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_chdir")) {
-        ctx.module.getOrInsertFunction("l25_os_chdir",
+    if (!ctx.module.getFunction("vlang_os_chdir")) {
+        ctx.module.getOrInsertFunction("vlang_os_chdir",
             llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_read_file")) {
-        ctx.module.getOrInsertFunction("l25_os_read_file",
+    if (!ctx.module.getFunction("vlang_os_read_file")) {
+        ctx.module.getOrInsertFunction("vlang_os_read_file",
             llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i32PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_write_file")) {
-        ctx.module.getOrInsertFunction("l25_os_write_file",
+    if (!ctx.module.getFunction("vlang_os_write_file")) {
+        ctx.module.getOrInsertFunction("vlang_os_write_file",
             llvm::FunctionType::get(i32Ty, {i8PtrTy, i8PtrTy, i32Ty}, false));
     }
-    if (!ctx.module.getFunction("l25_os_append_file")) {
-        ctx.module.getOrInsertFunction("l25_os_append_file",
+    if (!ctx.module.getFunction("vlang_os_append_file")) {
+        ctx.module.getOrInsertFunction("vlang_os_append_file",
             llvm::FunctionType::get(i32Ty, {i8PtrTy, i8PtrTy, i32Ty}, false));
     }
-    if (!ctx.module.getFunction("l25_os_exists")) {
-        ctx.module.getOrInsertFunction("l25_os_exists",
+    if (!ctx.module.getFunction("vlang_os_exists")) {
+        ctx.module.getOrInsertFunction("vlang_os_exists",
             llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_is_dir")) {
-        ctx.module.getOrInsertFunction("l25_os_is_dir",
+    if (!ctx.module.getFunction("vlang_os_is_dir")) {
+        ctx.module.getOrInsertFunction("vlang_os_is_dir",
             llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_file_size")) {
-        ctx.module.getOrInsertFunction("l25_os_file_size",
+    if (!ctx.module.getFunction("vlang_os_file_size")) {
+        ctx.module.getOrInsertFunction("vlang_os_file_size",
             llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_mkdir")) {
-        ctx.module.getOrInsertFunction("l25_os_mkdir",
+    if (!ctx.module.getFunction("vlang_os_mkdir")) {
+        ctx.module.getOrInsertFunction("vlang_os_mkdir",
             llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_remove")) {
-        ctx.module.getOrInsertFunction("l25_os_remove",
+    if (!ctx.module.getFunction("vlang_os_remove")) {
+        ctx.module.getOrInsertFunction("vlang_os_remove",
             llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_rename")) {
-        ctx.module.getOrInsertFunction("l25_os_rename",
+    if (!ctx.module.getFunction("vlang_os_rename")) {
+        ctx.module.getOrInsertFunction("vlang_os_rename",
             llvm::FunctionType::get(i32Ty, {i8PtrTy, i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_list_dir")) {
-        ctx.module.getOrInsertFunction("l25_os_list_dir",
+    if (!ctx.module.getFunction("vlang_os_list_dir")) {
+        ctx.module.getOrInsertFunction("vlang_os_list_dir",
             llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i32PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_spawn")) {
-        ctx.module.getOrInsertFunction("l25_os_spawn",
+    if (!ctx.module.getFunction("vlang_os_spawn")) {
+        ctx.module.getOrInsertFunction("vlang_os_spawn",
             llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_read_stdin")) {
-        ctx.module.getOrInsertFunction("l25_os_read_stdin",
+    if (!ctx.module.getFunction("vlang_os_read_stdin")) {
+        ctx.module.getOrInsertFunction("vlang_os_read_stdin",
             llvm::FunctionType::get(i8PtrTy, {i32PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_stoi")) {
-        ctx.module.getOrInsertFunction("l25_os_stoi",
+    if (!ctx.module.getFunction("vlang_os_stoi")) {
+        ctx.module.getOrInsertFunction("vlang_os_stoi",
             llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
     }
-    if (!ctx.module.getFunction("l25_os_print")) {
-        ctx.module.getOrInsertFunction("l25_os_print",
+    if (!ctx.module.getFunction("vlang_os_print")) {
+        ctx.module.getOrInsertFunction("vlang_os_print",
             llvm::FunctionType::get(i32Ty, {i8PtrTy, i32Ty}, false));
     }
 }
@@ -1047,8 +1047,8 @@ void emitInlineRootPush(llvm::Value* allocaAddr, CodeGenContext& ctx)
     auto* i8PtrPtrTy = llvm::PointerType::get(i8PtrTy, 0);
     llvm::Value* castedAddr = ctx.builder.CreateBitCast(allocaAddr, i8PtrPtrTy, "gc.root.cast");
 
-    // call l25_gc_root_push(castedAddr)
-    auto* pushFn = ctx.module.getFunction("l25_gc_root_push");
+    // call vlang_gc_root_push(castedAddr)
+    auto* pushFn = ctx.module.getFunction("vlang_gc_root_push");
     ctx.builder.CreateCall(pushFn, {castedAddr});
 }
 
@@ -1057,8 +1057,8 @@ void emitInlineRootPop(CodeGenContext& ctx)
 {
     ensureGCRuntimeDeclared(ctx);
 
-    // call l25_gc_root_pop()
-    auto* popFn = ctx.module.getFunction("l25_gc_root_pop");
+    // call vlang_gc_root_pop()
+    auto* popFn = ctx.module.getFunction("vlang_gc_root_pop");
     ctx.builder.CreateCall(popFn, {});
 }
 
@@ -1198,8 +1198,8 @@ enum class FieldOp {
 static llvm::Function* getFieldFn(CodeGenContext& ctx, const std::string className, FieldOp op)
 {
     static const char* const prefixes[] = {
-        "__l25_init_heap.", "__l25_init_local.", "__l25_drop_heap.", "__l25_drop_local.",
-        "__l25_copy.", "__l25_adopt.", "__gc_scan_" };
+        "__vlang_init_heap.", "__vlang_init_local.", "__vlang_drop_heap.", "__vlang_drop_local.",
+        "__vlang_copy.", "__vlang_adopt.", "__gc_scan_" };
 
     auto needed = [op](const TypeInfo& type) {
         switch (op) {
@@ -1239,10 +1239,10 @@ static llvm::Function* getFieldFn(CodeGenContext& ctx, const std::string classNa
                 b.CreateStore(getVTable(className, ctx), addr);
             } else if (op == FieldOp::InitHeap || op == FieldOp::InitLocal) {
                 llvm::Value* container = createContainer(type, ctx);
-                if (heap) call("l25_container_enter_heap", container);
+                if (heap) call("vlang_container_enter_heap", container);
                 b.CreateStore(container, addr);
             } else if (isStringType(type)) {
-                llvm::Value* str = b.CreateLoad(getL25StringType(ctx.context), addr);
+                llvm::Value* str = b.CreateLoad(getVlangStringType(ctx.context), addr);
                 if (op == FieldOp::Copy) {
                     b.CreateStore(emitStringDeepCopy(str, ctx), addr);
                 } else {
@@ -1253,17 +1253,17 @@ static llvm::Function* getFieldFn(CodeGenContext& ctx, const std::string classNa
                 llvm::Value* ptr = b.CreateLoad(ptrTy(ctx), addr);
                 if (op == FieldOp::Scan) {
                     if (isContainerType(type)) {
-                        b.CreateCall(runtimeFn(ctx, "l25_container_trace", voidTy(ctx), { ptrTy(ctx), ptrTy(ctx) }), { ptr, markFn });
+                        b.CreateCall(runtimeFn(ctx, "vlang_container_trace", voidTy(ctx), { ptrTy(ctx), ptrTy(ctx) }), { ptr, markFn });
                     } else {
                         b.CreateCall(llvm::FunctionType::get(voidTy(ctx), { ptrTy(ctx) }, false), markFn, { ptr });
                     }
                 } else if (op == FieldOp::Adopt) {
-                    call(isContainerType(type) ? "l25_container_enter_heap" : "l25_gc_write_barrier", ptr);
+                    call(isContainerType(type) ? "vlang_container_enter_heap" : "vlang_gc_write_barrier", ptr);
                 } else if (op == FieldOp::Copy) {
-                    call("l25_container_retain", ptr);
+                    call("vlang_container_retain", ptr);
                 } else {
                     b.CreateStore(llvm::ConstantPointerNull::get(ptrTy(ctx)), addr);
-                    call(heap ? "l25_container_leave_heap" : "l25_container_release", ptr);
+                    call(heap ? "vlang_container_leave_heap" : "vlang_container_release", ptr);
                 }
             }
         }
@@ -1304,7 +1304,7 @@ llvm::Constant* getClassFinalizer(const std::string& className, CodeGenContext& 
     if (dtors.empty() && !drop) return llvm::ConstantPointerNull::get(ptrTy(ctx));
     if (dtors.size() == 1 && !drop) return dtors[0];
 
-    std::string name = "__l25_finalize." + className;
+    std::string name = "__vlang_finalize." + className;
     if (auto* existing = ctx.module.getFunction(name)) return existing;
     auto* fn = llvm::Function::Create(llvm::FunctionType::get(voidTy(ctx), { ptrTy(ctx) }, false),
                                       llvm::Function::InternalLinkage, name, ctx.module);
@@ -1335,12 +1335,12 @@ std::string ctorOwner(const std::string& className, size_t paramCount)
 llvm::StructType* classInfoType(CodeGenContext& ctx)
 {
     auto* i32 = i32Ty(ctx);
-    return llvm::StructType::get(ctx.context, { getL25StringType(ctx.context), i32, ptrTy(ctx), i32, ptrTy(ctx) });
+    return llvm::StructType::get(ctx.context, { getVlangStringType(ctx.context), i32, ptrTy(ctx), i32, ptrTy(ctx) });
 }
 
 llvm::Constant* getVTable(const std::string& className, CodeGenContext& ctx)
 {
-    const std::string name = "__l25_vtable." + className;
+    const std::string name = "__vlang_vtable." + className;
     if (auto* existing = ctx.module.getNamedGlobal(name)) return existing;
 
     auto* null = llvm::ConstantPointerNull::get(ptrTy(ctx));
@@ -1353,14 +1353,14 @@ llvm::Constant* getVTable(const std::string& className, CodeGenContext& ctx)
                                                 llvm::GlobalValue::PrivateLinkage, text, ".class_name");
     const auto& methods = classMethodNames[className];
     auto* info = llvm::ConstantStruct::get(classInfoType(ctx), {
-        llvm::ConstantStruct::get(getL25StringType(ctx.context),
+        llvm::ConstantStruct::get(getVlangStringType(ctx.context),
                                   { ctx.builder.getInt32(static_cast<uint32_t>(className.size())), textGlobal }),
         ctx.builder.getInt32(static_cast<uint32_t>(classFieldLayouts[className].size() - 1)), // 不含虚表指针
-        table("__l25_reflect_fields_" + className),
+        table("__vlang_reflect_fields_" + className),
         ctx.builder.getInt32(static_cast<uint32_t>(methods.size())),
-        table("__l25_reflect_methods_" + className) });
+        table("__vlang_reflect_methods_" + className) });
     std::vector<llvm::Constant*> slots{ new llvm::GlobalVariable(
-        ctx.module, info->getType(), true, llvm::GlobalValue::PrivateLinkage, info, "__l25_class_info." + className) };
+        ctx.module, info->getType(), true, llvm::GlobalValue::PrivateLinkage, info, "__vlang_class_info." + className) };
     for (const auto& method : methods) {
         auto* fn = ctx.module.getFunction(classMethodImpls[className][method]);
         slots.push_back(fn ? static_cast<llvm::Constant*>(fn) : null);
@@ -1425,11 +1425,11 @@ static void emitDrop(llvm::Value* addr, CleanupKind kind, const std::string& cla
 {
     auto& b = ctx.builder;
     if (kind == CleanupKind::String) {
-        llvm::Value* str = b.CreateLoad(getL25StringType(ctx.context), addr, "drop.str");
+        llvm::Value* str = b.CreateLoad(getVlangStringType(ctx.context), addr, "drop.str");
         b.CreateCall(runtimeFn(ctx, "free", voidTy(ctx), { ptrTy(ctx) }), { b.CreateExtractValue(str, 1) });
     } else if (kind == CleanupKind::Container) {
         llvm::Value* ptr = b.CreateLoad(ptrTy(ctx), addr, "drop.container");
-        b.CreateCall(runtimeFn(ctx, "l25_container_release", voidTy(ctx), { ptrTy(ctx) }), { ptr });
+        b.CreateCall(runtimeFn(ctx, "vlang_container_release", voidTy(ctx), { ptrTy(ctx) }), { ptr });
     } else if (kind == CleanupKind::ClassValue) {
         callFieldFn(ctx, className, FieldOp::DropLocal, addr);
     }
@@ -1509,7 +1509,7 @@ llvm::Value* takeOwned(llvm::Value* val, const TypeInfo& type, CodeGenContext& c
     }
     if (isStringType(type)) return emitStringDeepCopy(val, ctx);
     if (isContainerType(type)) {
-        ctx.builder.CreateCall(runtimeFn(ctx, "l25_container_retain", voidTy(ctx), { ptrTy(ctx) }), { val });
+        ctx.builder.CreateCall(runtimeFn(ctx, "vlang_container_retain", voidTy(ctx), { ptrTy(ctx) }), { val });
         return val;
     }
     llvm::AllocaInst* tmp = createEntryAlloca(ctx, val->getType(), "tmp.copy");
@@ -1523,7 +1523,7 @@ static llvm::Value* gcTempMark(CodeGenContext& ctx)
 {
     if (!ctx.gcTempMark) {
         ctx.gcTempMark = entryBuilder(ctx).CreateCall(
-            runtimeFn(ctx, "l25_gc_temps_save", i32Ty(ctx), {}), {}, "gc.mark");
+            runtimeFn(ctx, "vlang_gc_temps_save", i32Ty(ctx), {}), {}, "gc.mark");
     }
     return ctx.gcTempMark;
 }
@@ -1547,7 +1547,7 @@ void flushTemps(CodeGenContext& ctx)
 {
     flushOwnedTemps(ctx);
     if (ctx.gcTempsUsed) {
-        ctx.builder.CreateCall(runtimeFn(ctx, "l25_gc_temps_restore", voidTy(ctx), { i32Ty(ctx) }), { gcTempMark(ctx) });
+        ctx.builder.CreateCall(runtimeFn(ctx, "vlang_gc_temps_restore", voidTy(ctx), { i32Ty(ctx) }), { gcTempMark(ctx) });
         ctx.gcTempsUsed = false;
     }
 }
@@ -1597,7 +1597,7 @@ llvm::Value* stabilize(llvm::Value* val, const Expr* expr, bool laterMayRun, Cod
     if (isGCPointerType(type) && val->getType()->isPointerTy()) {
         if (llvm::isa<llvm::Constant>(val)) return val;
         markGCTemps(ctx);
-        ctx.builder.CreateCall(runtimeFn(ctx, "l25_gc_temp_push", voidTy(ctx), { ptrTy(ctx) }), { val });
+        ctx.builder.CreateCall(runtimeFn(ctx, "vlang_gc_temp_push", voidTy(ctx), { ptrTy(ctx) }), { val });
     } else if (ownsResource(type) && !isStableOwner(expr)) {
         bool isTemp = std::any_of(ctx.ownedTemps.begin(), ctx.ownedTemps.end(),
                                   [&](const auto& t) { return t.first == val; });
@@ -1675,7 +1675,7 @@ void emitReplace(llvm::Value* addr, llvm::Value* ownedVal, const TypeInfo& type,
         b.CreateStore(ownedVal, addr);
         b.CreateCall(runtimeFn(ctx, "free", voidTy(ctx), { ptrTy(ctx) }), { b.CreateExtractValue(old, 1) });
     } else if (isContainerType(type)) {
-        b.CreateCall(runtimeFn(ctx, "l25_container_store", voidTy(ctx), { ptrTy(ctx), ptrTy(ctx), ptrTy(ctx) }),
+        b.CreateCall(runtimeFn(ctx, "vlang_container_store", voidTy(ctx), { ptrTy(ctx), ptrTy(ctx), ptrTy(ctx) }),
                      { addr, ownedVal, owner ? owner : llvm::ConstantPointerNull::get(ptrTy(ctx)) });
     } else if (isClassValueType(type) && owner && anyField(type.className, isContainerType)) {
         // 内嵌实例：容器字段的引用归属取决于外层对象是否在堆上
@@ -1683,7 +1683,7 @@ void emitReplace(llvm::Value* addr, llvm::Value* ownedVal, const TypeInfo& type,
         auto* heapBB = llvm::BasicBlock::Create(ctx.context, "replace.heap", fn);
         auto* localBB = llvm::BasicBlock::Create(ctx.context, "replace.local", fn);
         auto* doneBB = llvm::BasicBlock::Create(ctx.context, "replace.done", fn);
-        llvm::Value* inHeap = b.CreateCall(runtimeFn(ctx, "l25_gc_is_object", i32Ty(ctx), { ptrTy(ctx) }), { owner });
+        llvm::Value* inHeap = b.CreateCall(runtimeFn(ctx, "vlang_gc_is_object", i32Ty(ctx), { ptrTy(ctx) }), { owner });
         b.CreateCondBr(b.CreateIsNotNull(inHeap), heapBB, localBB);
         b.SetInsertPoint(heapBB);
         callFieldFn(ctx, type.className, FieldOp::DropHeap, addr);
@@ -1703,7 +1703,7 @@ void emitReplace(llvm::Value* addr, llvm::Value* ownedVal, const TypeInfo& type,
         b.CreateStore(ownedVal, addr);
         // 写屏障须在写入之后；局部变量本身是根，owner 为空时不需要
         if (owner && isGCPointerType(type)) {
-            b.CreateCall(runtimeFn(ctx, "l25_gc_write_barrier", voidTy(ctx), { ptrTy(ctx) }), { ownedVal });
+            b.CreateCall(runtimeFn(ctx, "vlang_gc_write_barrier", voidTy(ctx), { ptrTy(ctx) }), { ownedVal });
         }
     }
 }
@@ -1909,11 +1909,11 @@ llvm::Value* loadValue(llvm::Value* addr, const TypeInfo& type, CodeGenContext& 
 static std::string containerPrefix(const TypeInfo& type)
 {
     switch (type.kind) {
-    case SymbolKind::Vector: return "l25_vector_";
-    case SymbolKind::Map:    return "l25_map_";
-    case SymbolKind::Deque:  return "l25_deque_";
-    case SymbolKind::Queue:  return "l25_queue_";
-    default:                 return "l25_channel_";
+    case SymbolKind::Vector: return "vlang_vector_";
+    case SymbolKind::Map:    return "vlang_map_";
+    case SymbolKind::Deque:  return "vlang_deque_";
+    case SymbolKind::Queue:  return "vlang_queue_";
+    default:                 return "vlang_channel_";
     }
 }
 
@@ -1971,7 +1971,7 @@ void emitElementStore(llvm::Value* containerPtr, const TypeInfo& container, llvm
 llvm::Value* emitArithmetic(const ASTNode& node, char op, llvm::Value* lhs, llvm::Value* rhs, CodeGenContext& ctx)
 {
     auto& b = ctx.builder;
-    llvm::Type* strTy = getL25StringType(ctx.context);
+    llvm::Type* strTy = getVlangStringType(ctx.context);
     if (lhs->getType() == strTy || rhs->getType() == strTy) {
         if (op != '+') {
             node.reportError("字符串仅支持 + 运算（拼接）");
@@ -2095,7 +2095,7 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
 
     // C 函数：字符串以 char* 传递，写出数据的内置函数在末尾附带长度
     static const std::set<std::string> takesLength{
-        "l25_os_write_file", "l25_os_append_file", "l25_os_print", "l25_net_tcp_send", "l25_net_udp_sendto" };
+        "vlang_os_write_file", "vlang_os_append_file", "vlang_os_print", "vlang_net_tcp_send", "vlang_net_udp_sendto" };
     if (function->isBuiltin) ensureGCRuntimeDeclared(ctx);
     llvm::Function* callee = ctx.module.getFunction(function->llvmName);
     if (!callee) {
@@ -2173,7 +2173,7 @@ void emitLeaveFunction(CodeGenContext& ctx, bool hasValue)
         for (size_t i = 0; i < results.size(); ++i) {
             b.CreateStore(results[i], b.CreateConstInBoundsGEP2_32(arrayTy, array, 0, static_cast<unsigned>(i)));
         }
-        b.CreateCall(runtimeFn(ctx, "l25_gc_temps_return_many", voidTy(ctx), { i32Ty(ctx), ptrTy(ctx), i32Ty(ctx) }),
+        b.CreateCall(runtimeFn(ctx, "vlang_gc_temps_return_many", voidTy(ctx), { i32Ty(ctx), ptrTy(ctx), i32Ty(ctx) }),
                      { gcTempMark(ctx), array, b.getInt32(static_cast<uint32_t>(results.size())) });
         ctx.gcTempsUsed = false;
     };
@@ -2181,11 +2181,11 @@ void emitLeaveFunction(CodeGenContext& ctx, bool hasValue)
     flushOwnedTemps(ctx);
     if (hasPendingDefer(ctx)) {
         // defer 会执行任意代码并使用临时根，期间由 pin 保证返回的对象存活
-        forEachResult("l25_gc_pin");
+        forEachResult("vlang_gc_pin");
         flushTemps(ctx);
         emitCleanupDownTo(ctx, 0);
         handOver();
-        forEachResult("l25_gc_unpin");
+        forEachResult("vlang_gc_unpin");
     } else {
         handOver();
         flushTemps(ctx);
@@ -2238,7 +2238,7 @@ static llvm::Value* allocateObject(uint64_t size, llvm::Constant* scan, llvm::Co
 {
     markGCTemps(ctx);
     return ctx.builder.CreateCall(
-        runtimeFn(ctx, "l25_gc_alloc_temp", ptrTy(ctx), { i64Ty(ctx), ptrTy(ctx), ptrTy(ctx) }),
+        runtimeFn(ctx, "vlang_gc_alloc_temp", ptrTy(ctx), { i64Ty(ctx), ptrTy(ctx), ptrTy(ctx) }),
         { ctx.builder.getInt64(size), scan, finalizer }, "closure");
 }
 
@@ -2250,7 +2250,7 @@ llvm::Value* emitFunctionValue(const ASTNode& node, SymbolInfo* function, CodeGe
         return nullptr;
     }
     // 转发函数：丢弃首个参数后调用原函数
-    const std::string name = "__l25_fnval." + callee->getName().str();
+    const std::string name = "__vlang_fnval." + callee->getName().str();
     llvm::Function* thunk = ctx.module.getFunction(name);
     if (!thunk) {
         thunk = llvm::Function::Create(closureFunctionType(typeInfoFromSymbol(function), ctx),
@@ -2381,14 +2381,14 @@ llvm::Value* stringData(llvm::Value* str, CodeGenContext& ctx)
 {
     llvm::Value* data = ctx.builder.CreateExtractValue(str, 1, "str.data");
     if (llvm::isa<llvm::GlobalVariable>(data)) return data; // 字面量
-    llvm::Value* empty = ctx.module.getNamedGlobal("__l25_empty_str");
-    if (!empty) empty = ctx.builder.CreateGlobalString("", "__l25_empty_str");
+    llvm::Value* empty = ctx.module.getNamedGlobal("__vlang_empty_str");
+    if (!empty) empty = ctx.builder.CreateGlobalString("", "__vlang_empty_str");
     return ctx.builder.CreateSelect(ctx.builder.CreateIsNull(data), empty, data, "str.cstr");
 }
 
 llvm::Value* buildString(llvm::Value* len, llvm::Value* data, CodeGenContext& ctx)
 {
-    llvm::Value* result = llvm::UndefValue::get(getL25StringType(ctx.context));
+    llvm::Value* result = llvm::UndefValue::get(getVlangStringType(ctx.context));
     result = ctx.builder.CreateInsertValue(result, len, 0);
     return ctx.builder.CreateInsertValue(result, data, 1);
 }
@@ -2407,7 +2407,7 @@ llvm::Value* callStringFn(const std::string& name, std::vector<llvm::Value*> arg
 llvm::Value* emitStringConcat(llvm::Value* lhs, llvm::Value* rhs, CodeGenContext& ctx)
 {
     auto& b = ctx.builder;
-    return callStringFn("l25_string_concat", {
+    return callStringFn("vlang_string_concat", {
         b.CreateExtractValue(lhs, 1), b.CreateExtractValue(lhs, 0),
         b.CreateExtractValue(rhs, 1), b.CreateExtractValue(rhs, 0) }, ctx);
 }
@@ -2417,7 +2417,7 @@ llvm::Value* emitStringDeepCopy(llvm::Value* str, CodeGenContext& ctx)
     llvm::Value* len = ctx.builder.CreateExtractValue(str, 0);
     llvm::Value* data = ctx.builder.CreateExtractValue(str, 1);
     llvm::Value* copy = ctx.builder.CreateCall(
-        runtimeFn(ctx, "l25_string_dup", ptrTy(ctx), { ptrTy(ctx), i32Ty(ctx) }), { data, len }, "str.dup");
+        runtimeFn(ctx, "vlang_string_dup", ptrTy(ctx), { ptrTy(ctx), i32Ty(ctx) }), { data, len }, "str.dup");
     return buildString(len, copy, ctx);
 }
 
@@ -2450,12 +2450,12 @@ llvm::Value* createContainer(const TypeInfo& type, CodeGenContext& ctx)
     }
     default: return llvm::ConstantPointerNull::get(ptrTy(ctx));
     }
-    llvm::Value* container = ctx.builder.CreateCall(ctx.module.getFunction("l25_" + name + "_create"), args, name + ".new");
+    llvm::Value* container = ctx.builder.CreateCall(ctx.module.getFunction("vlang_" + name + "_create"), args, name + ".new");
 
-    int elemKind = isStringType(elem) ? 1 : elem.pointerLevel > 0 ? 2 : isContainerType(elem) ? 3 : 0; // L25_ELEM_*
+    int elemKind = isStringType(elem) ? 1 : elem.pointerLevel > 0 ? 2 : isContainerType(elem) ? 3 : 0; // VLANG_ELEM_*
     bool pointerKey = type.kind == SymbolKind::Map && containerKeyType(type).pointerLevel > 0;
     if (elemKind != 0 || pointerKey) {
-        ctx.builder.CreateCall(runtimeFn(ctx, "l25_" + name + "_set_kind", voidTy(ctx), { ptrTy(ctx), i32Ty(ctx) }),
+        ctx.builder.CreateCall(runtimeFn(ctx, "vlang_" + name + "_set_kind", voidTy(ctx), { ptrTy(ctx), i32Ty(ctx) }),
                                { container, llvm::ConstantInt::get(i32Ty(ctx), elemKind) });
     }
     return container;

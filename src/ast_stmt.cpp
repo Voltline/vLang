@@ -333,7 +333,7 @@ llvm::Value* MultiDeclareStmt::codeGen(CodeGenContext& ctx) const
         if (!channel) return nullptr;
         types = { containerElemType(channelTypeInfo), TypeInfo{ SymbolKind::Int, {} } };
         llvm::AllocaInst* slot = createEntryAlloca(ctx, typeInfoToLLVMValueType(types[0], ctx.context), "recv.elem");
-        llvm::Value* ok = ctx.builder.CreateCall(ctx.module.getFunction("l25_channel_recv_ok"), { channel, slot });
+        llvm::Value* ok = ctx.builder.CreateCall(ctx.module.getFunction("vlang_channel_recv_ok"), { channel, slot });
         if (types[0].pointerLevel > 0) markGCTemps(ctx);
         values = { trackOwned(loadValue(slot, types[0], ctx), types[0], ctx), ok };
     } else {
@@ -408,7 +408,7 @@ llvm::Value* MultiAssignStmt::codeGen(CodeGenContext& ctx) const
         // 写入前面的目标可能覆盖后面的值唯一的引用，因此先登记为临时根
         if (isGCPointerType(type.typeParams[i]) && !llvm::isa<llvm::Constant>(values[i])) {
             markGCTemps(ctx);
-            ctx.builder.CreateCall(runtimeFn(ctx, "l25_gc_temp_push", ctx.builder.getVoidTy(), { ctx.builder.getPtrTy() }), { values[i] });
+            ctx.builder.CreateCall(runtimeFn(ctx, "vlang_gc_temp_push", ctx.builder.getVoidTy(), { ctx.builder.getPtrTy() }), { values[i] });
         }
     }
     for (size_t i = 0; i < targets.size(); ++i) {
@@ -483,7 +483,7 @@ llvm::Value* ForRangeChannelStmt::codeGen(CodeGenContext& ctx) const
 
     // 关闭且取空时退出；此时得到的是零值，无需释放
     b.SetInsertPoint(condBlock);
-    llvm::Value* ok = b.CreateCall(ctx.module.getFunction("l25_channel_recv_ok"),
+    llvm::Value* ok = b.CreateCall(ctx.module.getFunction("vlang_channel_recv_ok"),
                                    { b.CreateLoad(b.getPtrTy(), channelSlot), val }, "forch.ok");
     b.CreateCondBr(b.CreateIsNotNull(ok), bodyBlock, afterBlock);
 
@@ -602,7 +602,7 @@ static bool emitValueList(const std::vector<std::unique_ptr<Expr>>& exprs, std::
 static llvm::Value* toVararg(llvm::Value* val, CodeGenContext& ctx)
 {
     llvm::Type* ty = val->getType();
-    if (ty == getL25StringType(ctx.context)) return stringData(val, ctx);
+    if (ty == getVlangStringType(ctx.context)) return stringData(val, ctx);
     if (ty->isFloatTy()) return ctx.builder.CreateFPExt(val, ctx.builder.getDoubleTy());
     if (ty->isIntegerTy() && ty->getIntegerBitWidth() < 32) return castValueToType(val, ctx.builder.getInt32Ty(), ctx);
     return val;
@@ -617,7 +617,7 @@ llvm::Value* OutputStmt::codeGen(CodeGenContext& ctx) const
     std::vector<llvm::Value*> printfArgs;
     for (auto* val : values) {
         if (!format.empty()) format += " ";
-        bool isString = val->getType() == getL25StringType(ctx.context);
+        bool isString = val->getType() == getVlangStringType(ctx.context);
         if (val->getType()->isAggregateType() && !isString) {
             reportError("output 不支持输出类实例");
             return nullptr;
@@ -681,7 +681,7 @@ llvm::Value* ScanfStmt::codeGen(CodeGenContext& ctx) const
     if (idents.empty()) return nullptr;
     llvm::Value* format = idents[0]->codeGen(ctx);
     if (!format) return nullptr;
-    if (format->getType() != getL25StringType(ctx.context)) {
+    if (format->getType() != getVlangStringType(ctx.context)) {
         reportError("scanf 的第一个参数必须是格式字符串");
         return nullptr;
     }
@@ -719,7 +719,7 @@ llvm::Value* DeleteStmt::codeGen(CodeGenContext& ctx) const
     llvm::Value* ptr = addr ? b.CreateLoad(b.getPtrTy(), addr) : target->codeGen(ctx);
     if (!ptr) return nullptr;
     if (addr) b.CreateStore(llvm::ConstantPointerNull::get(b.getPtrTy()), addr);
-    b.CreateCall(runtimeFn(ctx, "l25_gc_free", b.getVoidTy(), { b.getPtrTy() }), { ptr });
+    b.CreateCall(runtimeFn(ctx, "vlang_gc_free", b.getVoidTy(), { b.getPtrTy() }), { ptr });
     return nullptr;
 }
 
@@ -792,12 +792,12 @@ llvm::Value* SelectStmt::codeGen(CodeGenContext& ctx) const
         std::vector<llvm::Value*> tryArgs{ b.CreateLoad(ptrTy, channels[i]), buffers[i] };
         llvm::Value* ready = nullptr;
         if (isRecv) {
-            ready = b.CreateCall(ctx.module.getFunction("l25_channel_try_recv"), tryArgs);
+            ready = b.CreateCall(ctx.module.getFunction("vlang_channel_try_recv"), tryArgs);
         } else if (defaultCase) {
-            ready = b.CreateCall(ctx.module.getFunction("l25_channel_try_send"), tryArgs);
+            ready = b.CreateCall(ctx.module.getFunction("vlang_channel_try_send"), tryArgs);
         } else {
             tryArgs.push_back(b.CreateLoad(i32Ty, round));
-            ready = b.CreateCall(runtimeFn(ctx, "l25_channel_select_send", i32Ty, { ptrTy, ptrTy, i32Ty }), tryArgs);
+            ready = b.CreateCall(runtimeFn(ctx, "vlang_channel_select_send", i32Ty, { ptrTy, ptrTy, i32Ty }), tryArgs);
         }
         auto* bodyBlock = newBlock("select.body." + std::to_string(i));
         auto* nextBlock = newBlock("select.next." + std::to_string(i));
@@ -821,7 +821,7 @@ llvm::Value* SelectStmt::codeGen(CodeGenContext& ctx) const
         emitBlock(defaultCase->body.get(), afterBlock, ctx);
     } else {
         llvm::Value* current = b.CreateLoad(i32Ty, round);
-        b.CreateCall(runtimeFn(ctx, "l25_select_idle", b.getVoidTy(), { i32Ty }), { current });
+        b.CreateCall(runtimeFn(ctx, "vlang_select_idle", b.getVoidTy(), { i32Ty }), { current });
         b.CreateStore(b.CreateAdd(current, b.getInt32(1)), round);
         b.CreateBr(loopBlock);
     }

@@ -107,7 +107,7 @@ static std::unique_ptr<Program> parsePrelude()
     return prelude;
 }
 
-// 加载 import 的全部文件（含间接导入）。import a.b; 依次在导入方与主程序所在目录查找 a/b.vl、a/b.l25
+// 加载 import 的全部文件（含间接导入）。import a.b; 依次在导入方与主程序所在目录查找 a/b.vl
 static void loadModules(Program& main, const std::string& mainFile)
 {
     namespace fs = std::filesystem;
@@ -123,9 +123,7 @@ static void loadModules(Program& main, const std::string& mainFile)
             std::replace(relative.begin(), relative.end(), '.', '/');
             fs::path file;
             for (const auto& base : { directory, mainDir }) {
-                for (const char* extension : { ".vl", ".l25" }) {
-                    if (file.empty() && fs::is_regular_file(base / (relative + extension))) file = base / (relative + extension);
-                }
+                if (file.empty() && fs::is_regular_file(base / (relative + ".vl"))) file = base / (relative + ".vl");
             }
             currentFileId = program->fileId;
             if (file.empty()) {
@@ -169,7 +167,7 @@ int main(int argc, const char* argv[])
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "-help" || arg == "--help") {
-            std::cout << "用法: l25cc <source.l25> [options]\n"
+            std::cout << "用法: vlangc <source.vl> [options]\n"
                       << "选项:\n"
                       << "  -emit-ast      输出 AST\n"
                       << "  -emit-scope    输出作用域信息\n"
@@ -316,7 +314,7 @@ int main(int argc, const char* argv[])
             "/usr/lib/crt1.o",
             "/usr/lib/crti.o",
             objFile.c_str(),
-            "/usr/lib/libl25rt.a",
+            "/usr/lib/libvlangrt.a",
             "/usr/lib/libc.a",
             "/usr/lib/libclang_rt.builtins.a",
             "/usr/lib/crtn.o",
@@ -358,7 +356,7 @@ int main(int argc, const char* argv[])
             argv[0], reinterpret_cast<void*>(&findCommand));
         std::filesystem::path exeDir = exePath.parent_path();
         // 搜索运行时库：与 vlangc 同目录，或当前目录
-        for (auto& candidate : {exeDir / "libl25rt.a", std::filesystem::path("libl25rt.a")}) {
+        for (auto& candidate : {exeDir / "libvlangrt.a", std::filesystem::path("libvlangrt.a")}) {
             if (std::filesystem::exists(candidate)) {
                 runtimeLib = candidate.string();
                 break;

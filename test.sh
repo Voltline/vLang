@@ -11,7 +11,7 @@ if [ ! -x "$COMPILER" ]; then
     exit 1
 fi
 
-RUNTIME="./libl25rt.a"
+RUNTIME="./libvlangrt.a"
 CLANG="$(command -v clang-18 || command -v clang || true)"
 if [ -z "$CLANG" ] || [ ! -f "$RUNTIME" ]; then
     echo "运行用例需要 clang 与 $RUNTIME，请先运行 make all" >&2
@@ -37,8 +37,8 @@ trap 'rm -rf "$OUT_DIR"' EXIT
 PASS=0
 FAIL=0
 
-for f in test/*.l25; do
-    name=$(basename "$f" .l25)
+for f in test/*.vl; do
+    name=$(basename "$f" .vl)
     expected=0
     [[ "$name" == error_* ]] && expected=1
 

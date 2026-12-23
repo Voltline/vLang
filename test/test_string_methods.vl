@@ -32,8 +32,8 @@ program test_string_methods {
         printf("%s\n", lower);         // hello, world!
 
         // 测试 replace
-        let r = s.replace("World", "L25");
-        printf("%s\n", r);            // Hello, L25!
+        let r = s.replace("World", "vLang");
+        printf("%s\n", r);            // Hello, vLang!
 
         let r2 = s.replace("xyz", "abc");
         printf("%s\n", r2);           // Hello, World!  (no match, unchanged)

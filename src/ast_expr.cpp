@@ -110,7 +110,7 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
     const bool isEq = symbol == "==", isNe = symbol == "!=";
 
     // 字符串按内容比较
-    llvm::StructType* strTy = getL25StringType(ctx.context);
+    llvm::StructType* strTy = getVlangStringType(ctx.context);
     if (lhsTy == strTy || rhsTy == strTy) {
         if (lhsTy != rhsTy) {
             reportError("字符串只能与字符串比较");
@@ -123,7 +123,7 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
         auto* ptrTy = llvm::PointerType::get(ctx.context, 0);
         auto* i32Ty = b.getInt32Ty();
         llvm::Value* equal = b.CreateCall(
-            runtimeFn(ctx, "l25_string_eq", i32Ty, { ptrTy, i32Ty, ptrTy, i32Ty }),
+            runtimeFn(ctx, "vlang_string_eq", i32Ty, { ptrTy, i32Ty, ptrTy, i32Ty }),
             { b.CreateExtractValue(lhsVal, 1), b.CreateExtractValue(lhsVal, 0),
               b.CreateExtractValue(rhsVal, 1), b.CreateExtractValue(rhsVal, 0) }, "str.eq");
         return isEq ? b.CreateIsNotNull(equal) : b.CreateIsNull(equal);
@@ -435,8 +435,8 @@ static llvm::Value* emitContainerMethod(const MethodCallExpr& call, const TypeIn
     const TypeInfo elem = containerElemType(type);
     const auto arg = [&](size_t i) { return call.args->args[i].get(); };
     const size_t argCount = call.args ? call.args->args.size() : 0;
-    const std::string prefix = type.kind == SymbolKind::Vector ? "l25_vector_" : type.kind == SymbolKind::Map ? "l25_map_"
-        : type.kind == SymbolKind::Deque ? "l25_deque_" : type.kind == SymbolKind::Queue ? "l25_queue_" : "l25_channel_";
+    const std::string prefix = type.kind == SymbolKind::Vector ? "vlang_vector_" : type.kind == SymbolKind::Map ? "vlang_map_"
+        : type.kind == SymbolKind::Deque ? "vlang_deque_" : type.kind == SymbolKind::Queue ? "vlang_queue_" : "vlang_channel_";
     llvm::Function* fn = ctx.module.getFunction(prefix + name);
     if (!fn) {
         call.reportError("未知的容器方法：" + name);
@@ -526,8 +526,8 @@ static llvm::Value* emitStringMethod(const MethodCallExpr& call, CodeGenContext&
             cArgs.push_back(values[i]);
         }
     }
-    if (isStringType(evaluateExprType(&call))) return callStringFn("l25_string_" + name, cArgs, ctx);
-    return ctx.builder.CreateCall(ctx.module.getFunction("l25_string_" + name), cArgs);
+    if (isStringType(evaluateExprType(&call))) return callStringFn("vlang_string_" + name, cArgs, ctx);
+    return ctx.builder.CreateCall(ctx.module.getFunction("vlang_string_" + name), cArgs);
 }
 
 // 是否有子类重写了 className 的方法
@@ -630,7 +630,7 @@ llvm::Value* NewExpr::codeGen(CodeGenContext& ctx) const
     auto* ptrTy = b.getPtrTy();
     uint64_t size = ctx.module.getDataLayout().getTypeAllocSize(classTy);
     markGCTemps(ctx);
-    llvm::Value* obj = b.CreateCall(runtimeFn(ctx, "l25_gc_alloc_temp", ptrTy, { b.getInt64Ty(), ptrTy, ptrTy }),
+    llvm::Value* obj = b.CreateCall(runtimeFn(ctx, "vlang_gc_alloc_temp", ptrTy, { b.getInt64Ty(), ptrTy, ptrTy }),
         { b.getInt64(size), getClassScanFn(className->ident, ctx), getClassFinalizer(className->ident, ctx) }, "obj");
     emitInitHeapFields(obj, className->ident, ctx);
 
@@ -668,7 +668,7 @@ llvm::Value* NewArrayExpr::codeGen(CodeGenContext& ctx) const
     // 数值数组没有指针字段，也不需要析构；大小非法时由运行时终止
     auto& b = ctx.builder;
     markGCTemps(ctx);
-    return b.CreateCall(runtimeFn(ctx, "l25_gc_alloc_array", b.getPtrTy(), { b.getInt64Ty(), b.getInt64Ty() }),
+    return b.CreateCall(runtimeFn(ctx, "vlang_gc_alloc_array", b.getPtrTy(), { b.getInt64Ty(), b.getInt64Ty() }),
                         { castValueToType(count, b.getInt64Ty(), ctx), b.getInt64(4) }, "newarr");
 }
 

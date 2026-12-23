@@ -1,5 +1,5 @@
-#include "l25_runtime.h"
-#include "l25_container.h"
+#include "vlang_runtime.h"
+#include "vlang_container.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -14,7 +14,7 @@
 #define SLOT_DELETED 2
 
 typedef struct {
-    L25Container base;  /* 必须是首字段 */
+    VlangContainer base;  /* 必须是首字段 */
     void*    keys;       /* flat buffer: capacity * key_size  */
     void*    vals;       /* flat buffer: capacity * val_size  */
     uint8_t* states;     /* per‑slot state                    */
@@ -25,7 +25,7 @@ typedef struct {
     int64_t  used;       /* SLOT_USED + SLOT_DELETED，决定何时重建 */
     int32_t  key_type;
     int32_t  val_kind;
-} L25Map;
+} VlangMap;
 
 /* ------------------------------------------------------------------ */
 /*  FNV‑1a hash                                                       */
@@ -41,8 +41,8 @@ static uint64_t fnv1a(const void* data, int64_t len) {
 }
 
 static uint64_t hash_key(const void* key, int64_t key_size, int32_t key_type) {
-    if (key_type == L25_KEY_STRING) {
-        const L25Str* s = (const L25Str*)key;
+    if (key_type == VLANG_KEY_STRING) {
+        const VlangStr* s = (const VlangStr*)key;
         if (!s->data || s->len == 0) return 0;
         return fnv1a(s->data, s->len);
     }
@@ -51,9 +51,9 @@ static uint64_t hash_key(const void* key, int64_t key_size, int32_t key_type) {
 
 static int keys_equal(const void* a, const void* b,
                       int64_t key_size, int32_t key_type) {
-    if (key_type == L25_KEY_STRING) {
-        const L25Str* sa = (const L25Str*)a;
-        const L25Str* sb = (const L25Str*)b;
+    if (key_type == VLANG_KEY_STRING) {
+        const VlangStr* sa = (const VlangStr*)a;
+        const VlangStr* sb = (const VlangStr*)b;
         if (sa->len != sb->len) return 0;
         if (sa->len == 0) return 1;
         return memcmp(sa->data, sb->data, (size_t)sa->len) == 0;
@@ -64,14 +64,14 @@ static int keys_equal(const void* a, const void* b,
 /* ------------------------------------------------------------------ */
 /*  Internal helpers                                                   */
 /* ------------------------------------------------------------------ */
-static void* key_at(L25Map* m, int64_t i)
+static void* key_at(VlangMap* m, int64_t i)
 { return (char*)m->keys + i * m->key_size; }
 
-static void* val_at(L25Map* m, int64_t i)
+static void* val_at(VlangMap* m, int64_t i)
 { return (char*)m->vals + i * m->val_size; }
 
 /* Find slot: returns index.  *found = 1 if existing key. */
-static int64_t probe(L25Map* m, const void* key, int* found) {
+static int64_t probe(VlangMap* m, const void* key, int* found) {
     uint64_t h = hash_key(key, m->key_size, m->key_type);
     int64_t mask = m->capacity - 1; /* capacity is always a power of 2 */
     int64_t idx = (int64_t)(h & (uint64_t)mask);
@@ -100,24 +100,24 @@ static int64_t probe(L25Map* m, const void* key, int* found) {
 }
 
 static void map_trace(void* map, void (*mark)(void*)) {
-    L25Map* m = (L25Map*)map;
+    VlangMap* m = (VlangMap*)map;
     for (int64_t i = 0; i < m->capacity; ++i) {
         if (m->states[i] != SLOT_USED) continue;
-        if (m->key_type == L25_KEY_PTR)       mark(*(void**)key_at(m, i));
-        if (m->val_kind == L25_ELEM_GCPTR)    mark(*(void**)val_at(m, i));
+        if (m->key_type == VLANG_KEY_PTR)       mark(*(void**)key_at(m, i));
+        if (m->val_kind == VLANG_ELEM_GCPTR)    mark(*(void**)val_at(m, i));
     }
 }
 
 /* 是否含有需要 GC 追踪的指针；若有，修改结构时须持有 GC 锁 */
-static int32_t map_gc_kind(const L25Map* m) {
-    return (m->key_type == L25_KEY_PTR || m->val_kind == L25_ELEM_GCPTR) ? L25_ELEM_GCPTR : L25_ELEM_PLAIN;
+static int32_t map_gc_kind(const VlangMap* m) {
+    return (m->key_type == VLANG_KEY_PTR || m->val_kind == VLANG_ELEM_GCPTR) ? VLANG_ELEM_GCPTR : VLANG_ELEM_PLAIN;
 }
 
 /* 写入新键；字符串键由 map 拷贝一份 */
-static void store_key(L25Map* m, int64_t pos, const void* key) {
+static void store_key(VlangMap* m, int64_t pos, const void* key) {
     memcpy(key_at(m, pos), key, (size_t)m->key_size);
-    if (m->key_type == L25_KEY_STRING) {
-        L25Str* k = (L25Str*)key_at(m, pos);
+    if (m->key_type == VLANG_KEY_STRING) {
+        VlangStr* k = (VlangStr*)key_at(m, pos);
         if (k->data) {
             char* copy = (char*)malloc((size_t)k->len + 1);
             memcpy(copy, k->data, (size_t)k->len);
@@ -125,18 +125,18 @@ static void store_key(L25Map* m, int64_t pos, const void* key) {
             k->data = copy;
         }
     }
-    if (m->key_type == L25_KEY_PTR) elem_barrier(L25_ELEM_GCPTR, key);
+    if (m->key_type == VLANG_KEY_PTR) elem_barrier(VLANG_ELEM_GCPTR, key);
     if (m->states[pos] == SLOT_EMPTY) m->used++;
     m->states[pos] = SLOT_USED;
     m->size++;
 }
 
-static void drop_entry(L25Map* m, int64_t pos) {
-    if (m->key_type == L25_KEY_STRING) elem_drop(L25_ELEM_STRING, key_at(m, pos));
+static void drop_entry(VlangMap* m, int64_t pos) {
+    if (m->key_type == VLANG_KEY_STRING) elem_drop(VLANG_ELEM_STRING, key_at(m, pos));
     elem_drop(m->val_kind, val_at(m, pos));
 }
 
-static void map_rehash(L25Map* m) {
+static void map_rehash(VlangMap* m) {
     int64_t old_cap = m->capacity;
     void*    old_keys   = m->keys;
     void*    old_vals   = m->vals;
@@ -172,7 +172,7 @@ static void map_rehash(L25Map* m) {
 /* ------------------------------------------------------------------ */
 
 static void map_free(void* map) {
-    L25Map* m = (L25Map*)map;
+    VlangMap* m = (VlangMap*)map;
     container_untrace(&m->base);
     for (int64_t i = 0; i < m->capacity; ++i) {
         if (m->states[i] == SLOT_USED) drop_entry(m, i);
@@ -183,11 +183,11 @@ static void map_free(void* map) {
     free(m);
 }
 
-void* l25_map_create(int64_t key_size, int64_t val_size, int32_t key_type) {
-    L25Map* m = (L25Map*)malloc(sizeof(L25Map));
+void* vlang_map_create(int64_t key_size, int64_t val_size, int32_t key_type) {
+    VlangMap* m = (VlangMap*)malloc(sizeof(VlangMap));
     container_init(&m->base, map_free);
     m->used      = 0;
-    m->val_kind  = L25_ELEM_PLAIN;
+    m->val_kind  = VLANG_ELEM_PLAIN;
     m->key_size  = key_size;
     m->val_size  = val_size;
     m->key_type  = key_type;
@@ -199,18 +199,18 @@ void* l25_map_create(int64_t key_size, int64_t val_size, int32_t key_type) {
     return m;
 }
 
-void l25_map_destroy(void* map) {
-    l25_container_release(map);
+void vlang_map_destroy(void* map) {
+    vlang_container_release(map);
 }
 
-void l25_map_set_kind(void* map, int32_t val_kind) {
-    L25Map* m = (L25Map*)map;
+void vlang_map_set_kind(void* map, int32_t val_kind) {
+    VlangMap* m = (VlangMap*)map;
     m->val_kind = val_kind;
-    if (map_gc_kind(m) == L25_ELEM_GCPTR) container_set_trace(&m->base, map_trace);
+    if (map_gc_kind(m) == VLANG_ELEM_GCPTR) container_set_trace(&m->base, map_trace);
 }
 
-void l25_map_set(void* map, const void* key, const void* val) {
-    L25Map* m = (L25Map*)map;
+void vlang_map_set(void* map, const void* key, const void* val) {
+    VlangMap* m = (VlangMap*)map;
     int32_t gk = map_gc_kind(m);
     elem_lock(gk);
     int found;
@@ -230,8 +230,8 @@ void l25_map_set(void* map, const void* key, const void* val) {
     elem_unlock(gk);
 }
 
-void* l25_map_get(void* map, const void* key) {
-    L25Map* m = (L25Map*)map;
+void* vlang_map_get(void* map, const void* key) {
+    VlangMap* m = (VlangMap*)map;
     int found;
     int64_t pos = probe(m, key, &found);
     if (!found) {
@@ -249,15 +249,15 @@ void* l25_map_get(void* map, const void* key) {
     return val_at(m, pos);
 }
 
-int32_t l25_map_contains(void* map, const void* key) {
-    L25Map* m = (L25Map*)map;
+int32_t vlang_map_contains(void* map, const void* key) {
+    VlangMap* m = (VlangMap*)map;
     int found;
     probe(m, key, &found);
     return found ? 1 : 0;
 }
 
-void l25_map_erase(void* map, const void* key) {
-    L25Map* m = (L25Map*)map;
+void vlang_map_erase(void* map, const void* key) {
+    VlangMap* m = (VlangMap*)map;
     int found;
     int64_t pos = probe(m, key, &found);
     if (found) {
@@ -270,7 +270,7 @@ void l25_map_erase(void* map, const void* key) {
     }
 }
 
-int64_t l25_map_len(void* map) {
-    L25Map* m = (L25Map*)map;
+int64_t vlang_map_len(void* map) {
+    VlangMap* m = (VlangMap*)map;
     return m->size;
 }

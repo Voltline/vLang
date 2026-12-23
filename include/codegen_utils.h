@@ -171,11 +171,11 @@ llvm::Constant* getClassFinalizer(const std::string& className, CodeGenContext& 
 void emitInitHeapFields(llvm::Value* obj, const std::string& className, CodeGenContext& ctx);
 
 // ===== 容器运行时函数 =====
-// 声明所有容器运行时函数 (l25_vector_*, l25_map_*)
+// 声明所有容器运行时函数 (vlang_vector_*, vlang_map_*)
 void ensureContainerRuntimeDeclared(CodeGenContext& ctx);
 // 计算 TypeInfo 对应的 LLVM 类型的字节大小
 uint64_t getTypeAllocSize(const TypeInfo& typeInfo, CodeGenContext& ctx);
-// 获取 map key type tag (L25_KEY_INT=0, L25_KEY_FLOAT=1, L25_KEY_STRING=2)
+// 获取 map key type tag (VLANG_KEY_INT=0, VLANG_KEY_FLOAT=1, VLANG_KEY_STRING=2)
 int32_t getMapKeyTypeTag(const TypeInfo& keyType);
 // 容器的元素类型（map 为值类型）与 map 的键类型
 TypeInfo containerElemType(const TypeInfo& container);
@@ -184,13 +184,13 @@ TypeInfo containerKeyType(const TypeInfo& container);
 TypeInfo subscriptElemType(const TypeInfo& base);
 
 // ===== GC 运行时函数 =====
-// 声明所有 GC 运行时函数 (l25_gc_*)
+// 声明所有 GC 运行时函数 (vlang_gc_*)
 void ensureGCRuntimeDeclared(CodeGenContext& ctx);
 
 // ===== GC 根栈内联操作 =====
-// 将 alloca 地址入栈（替代 l25_gc_add_root 函数调用）
+// 将 alloca 地址入栈（替代 vlang_gc_add_root 函数调用）
 void emitInlineRootPush(llvm::Value* allocaAddr, CodeGenContext& ctx);
-// 根栈弹出一个条目（替代 l25_gc_remove_root 函数调用）
+// 根栈弹出一个条目（替代 vlang_gc_remove_root 函数调用）
 void emitInlineRootPop(CodeGenContext& ctx);
 
 

@@ -139,7 +139,7 @@ main {
 
 ### Multiple files
 
-`import a.b;` looks for `a/b.vl` (then `a/b.l25`) next to the importing file, then next to the main file. Members are accessed through the last segment: `b.func()`, `new b.Type()`, `b.ENUM_VALUE`. All top-level declarations are visible, cyclic imports are allowed, and imported files cannot contain `main`. `std`, `net`, and `os` are always the built-in modules.
+`import a.b;` looks for `a/b.vl` next to the importing file, then next to the main file. Members are accessed through the last segment: `b.func()`, `new b.Type()`, `b.ENUM_VALUE`. All top-level declarations are visible, cyclic imports are allowed, and imported files cannot contain `main`. `std`, `net`, and `os` are always the built-in modules.
 
 ## Memory and Concurrency Model
 
@@ -157,7 +157,7 @@ Requires `flex`, `bison`, and LLVM (18–23, e.g., Homebrew `llvm` on macOS or `
 
 ```bash
 make vlangc        # Build the vlangc compiler
-make libl25rt.a    # Build the host runtime library
+make libvlangrt.a    # Build the host runtime library
 make test          # Compile all cases in test/; run those with a .expected file
 ```
 

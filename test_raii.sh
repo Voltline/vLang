@@ -23,22 +23,22 @@ else
 fi
 
 TESTS=(
-    "test/test_raii_string.l25"
-    "test/test_raii_class.l25"
-    "test/test_raii_func.l25"
-    "test/test_raii_linked_list.l25"
-    "test/test17.l25"
-    "test/test18.l25"
-    "test/test20.l25"
-    "test/test_string.l25"
-    "test/test_vector_class.l25"
+    "test/test_raii_string.vl"
+    "test/test_raii_class.vl"
+    "test/test_raii_func.vl"
+    "test/test_raii_linked_list.vl"
+    "test/test17.vl"
+    "test/test18.vl"
+    "test/test20.vl"
+    "test/test_string.vl"
+    "test/test_vector_class.vl"
 )
 
 PASS=0
 FAIL=0
 
 for src in "${TESTS[@]}"; do
-    name=$(basename "$src" .l25)
+    name=$(basename "$src" .vl)
     ll="/tmp/${name}.ll"
     bin="/tmp/${name}_bin"
 
@@ -53,7 +53,7 @@ for src in "${TESTS[@]}"; do
     fi
 
     # 编译到可执行文件
-    if ! "$CLANG" -Wno-override-module "$ll" -o "$bin" -L. -ll25rt -lm -lpthread 2>&1; then
+    if ! "$CLANG" -Wno-override-module "$ll" -o "$bin" -L. -lvlangrt -lm -lpthread 2>&1; then
         echo "  [SKIP] clang 链接失败"
         FAIL=$((FAIL + 1))
         continue

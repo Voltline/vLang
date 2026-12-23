@@ -34,7 +34,7 @@ llvm::Value* StrlenExpr::codeGen(CodeGenContext& ctx) const
         reportError("strlen 参数表达式生成失败");
         return nullptr;
     }
-    llvm::StructType* strTy = getL25StringType(ctx.context);
+    llvm::StructType* strTy = getVlangStringType(ctx.context);
     if (val->getType() != strTy) {
         reportError("strlen 仅支持字符串类型参数");
         return nullptr;
@@ -52,7 +52,7 @@ void ReadlnExpr::print(int indent) const
 
 llvm::Value* ReadlnExpr::codeGen(CodeGenContext& ctx) const
 {
-    return callStringFn("l25_readln", {}, ctx);
+    return callStringFn("vlang_readln", {}, ctx);
 }
 
 // ===== itos 内建函数节点 =====
@@ -73,5 +73,5 @@ llvm::Value* ItosExpr::codeGen(CodeGenContext& ctx) const
 
     bool wide = val->getType()->isIntegerTy(64);
     llvm::Type* argTy = wide ? ctx.builder.getInt64Ty() : ctx.builder.getInt32Ty();
-    return callStringFn(wide ? "l25_i64tos" : "l25_itos", { castValueToType(val, argTy, ctx) }, ctx);
+    return callStringFn(wide ? "vlang_i64tos" : "vlang_itos", { castValueToType(val, argTy, ctx) }, ctx);
 }

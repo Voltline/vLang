@@ -41,7 +41,7 @@ BASE_CXXFLAGS = -std=c++20 -Wall $(LLVM_CXXFLAGS) -I$(FLEX_INCLUDE) -I$(INCDIR) 
 CXXFLAGS ?= $(BASE_CXXFLAGS)
 
 # 默认目标
-all: vlangc libl25rt.a
+all: vlangc libvlangrt.a
 
 # debug 目标，附加调试和地址消毒器选项
 debug: CXXFLAGS += -g -fsanitize=address -fno-omit-frame-pointer
@@ -116,59 +116,59 @@ main.o: $(SRCDIR)/main.cpp $(AST_HEADERS)
 
 # ===== 运行时库 =====
 RUNTIME_DIR = runtime
-RUNTIME_HEADERS = $(RUNTIME_DIR)/l25_runtime.h $(RUNTIME_DIR)/l25_container.h $(RUNTIME_DIR)/l25_gc.h
+RUNTIME_HEADERS = $(RUNTIME_DIR)/vlang_runtime.h $(RUNTIME_DIR)/vlang_container.h $(RUNTIME_DIR)/vlang_gc.h
 CC := $(shell \
   if [ -x /opt/homebrew/opt/llvm/bin/clang ]; then echo /opt/homebrew/opt/llvm/bin/clang; \
   elif command -v clang-18 >/dev/null 2>&1; then echo clang-18; \
   else echo clang; fi)
 
-l25_vector.o: $(RUNTIME_DIR)/l25_vector.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/l25_vector.c -I$(RUNTIME_DIR) -o l25_vector.o
+vlang_vector.o: $(RUNTIME_DIR)/vlang_vector.c $(RUNTIME_HEADERS)
+	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_vector.c -I$(RUNTIME_DIR) -o vlang_vector.o
 
-l25_map.o: $(RUNTIME_DIR)/l25_map.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/l25_map.c -I$(RUNTIME_DIR) -o l25_map.o
+vlang_map.o: $(RUNTIME_DIR)/vlang_map.c $(RUNTIME_HEADERS)
+	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_map.c -I$(RUNTIME_DIR) -o vlang_map.o
 
-l25_gc.o: $(RUNTIME_DIR)/l25_gc.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/l25_gc.c -I$(RUNTIME_DIR) -o l25_gc.o
+vlang_gc.o: $(RUNTIME_DIR)/vlang_gc.c $(RUNTIME_HEADERS)
+	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_gc.c -I$(RUNTIME_DIR) -o vlang_gc.o
 
-l25_deque.o: $(RUNTIME_DIR)/l25_deque.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/l25_deque.c -I$(RUNTIME_DIR) -o l25_deque.o
+vlang_deque.o: $(RUNTIME_DIR)/vlang_deque.c $(RUNTIME_HEADERS)
+	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_deque.c -I$(RUNTIME_DIR) -o vlang_deque.o
 
-l25_queue.o: $(RUNTIME_DIR)/l25_queue.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/l25_queue.c -I$(RUNTIME_DIR) -o l25_queue.o
+vlang_queue.o: $(RUNTIME_DIR)/vlang_queue.c $(RUNTIME_HEADERS)
+	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_queue.c -I$(RUNTIME_DIR) -o vlang_queue.o
 
-l25_thread.o: $(RUNTIME_DIR)/l25_thread.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/l25_thread.c -I$(RUNTIME_DIR) -o l25_thread.o -pthread
+vlang_thread.o: $(RUNTIME_DIR)/vlang_thread.c $(RUNTIME_HEADERS)
+	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_thread.c -I$(RUNTIME_DIR) -o vlang_thread.o -pthread
 
-l25_channel.o: $(RUNTIME_DIR)/l25_channel.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/l25_channel.c -I$(RUNTIME_DIR) -o l25_channel.o -pthread
+vlang_channel.o: $(RUNTIME_DIR)/vlang_channel.c $(RUNTIME_HEADERS)
+	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_channel.c -I$(RUNTIME_DIR) -o vlang_channel.o -pthread
 
-l25_clock.o: $(RUNTIME_DIR)/l25_clock.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/l25_clock.c -I$(RUNTIME_DIR) -o l25_clock.o
+vlang_clock.o: $(RUNTIME_DIR)/vlang_clock.c $(RUNTIME_HEADERS)
+	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_clock.c -I$(RUNTIME_DIR) -o vlang_clock.o
 
-l25_stdlib.o: $(RUNTIME_DIR)/l25_stdlib.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/l25_stdlib.c -I$(RUNTIME_DIR) -o l25_stdlib.o
+vlang_stdlib.o: $(RUNTIME_DIR)/vlang_stdlib.c $(RUNTIME_HEADERS)
+	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_stdlib.c -I$(RUNTIME_DIR) -o vlang_stdlib.o
 
-l25_string.o: $(RUNTIME_DIR)/l25_string.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/l25_string.c -I$(RUNTIME_DIR) -o l25_string.o
+vlang_string.o: $(RUNTIME_DIR)/vlang_string.c $(RUNTIME_HEADERS)
+	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_string.c -I$(RUNTIME_DIR) -o vlang_string.o
 
-l25_net.o: $(RUNTIME_DIR)/l25_net.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/l25_net.c -I$(RUNTIME_DIR) -o l25_net.o
+vlang_net.o: $(RUNTIME_DIR)/vlang_net.c $(RUNTIME_HEADERS)
+	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_net.c -I$(RUNTIME_DIR) -o vlang_net.o
 
-l25_os.o: $(RUNTIME_DIR)/l25_os.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/l25_os.c -I$(RUNTIME_DIR) -o l25_os.o
+vlang_os.o: $(RUNTIME_DIR)/vlang_os.c $(RUNTIME_HEADERS)
+	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_os.c -I$(RUNTIME_DIR) -o vlang_os.o
 
-libl25rt.a: l25_vector.o l25_map.o l25_gc.o l25_deque.o l25_queue.o l25_thread.o l25_channel.o l25_clock.o l25_stdlib.o l25_string.o l25_net.o l25_os.o
-	ar rcs libl25rt.a l25_vector.o l25_map.o l25_gc.o l25_deque.o l25_queue.o l25_thread.o l25_channel.o l25_clock.o l25_stdlib.o l25_string.o l25_net.o l25_os.o
+libvlangrt.a: vlang_vector.o vlang_map.o vlang_gc.o vlang_deque.o vlang_queue.o vlang_thread.o vlang_channel.o vlang_clock.o vlang_stdlib.o vlang_string.o vlang_net.o vlang_os.o
+	ar rcs libvlangrt.a vlang_vector.o vlang_map.o vlang_gc.o vlang_deque.o vlang_queue.o vlang_thread.o vlang_channel.o vlang_clock.o vlang_stdlib.o vlang_string.o vlang_net.o vlang_os.o
 
 clean:
-	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc l25cc vlangc parser.output libl25rt.a bench_gc
+	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc vlangc parser.output libvlangrt.a bench_gc
 
 # ===== GC 基准测试 =====
 BENCHDIR = bench
 
-bench_gc: $(BENCHDIR)/bench_gc.c $(RUNTIME_DIR)/l25_gc.c $(RUNTIME_DIR)/l25_gc.h
-	$(CC) -O2 -o bench_gc $(BENCHDIR)/bench_gc.c $(RUNTIME_DIR)/l25_gc.c -I$(RUNTIME_DIR) -lm
+bench_gc: $(BENCHDIR)/bench_gc.c $(RUNTIME_DIR)/vlang_gc.c $(RUNTIME_DIR)/vlang_gc.h
+	$(CC) -O2 -o bench_gc $(BENCHDIR)/bench_gc.c $(RUNTIME_DIR)/vlang_gc.c -I$(RUNTIME_DIR) -lm
 
 bench: bench_gc
 	./bench_gc

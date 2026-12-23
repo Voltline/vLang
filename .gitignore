@@ -44,10 +44,10 @@ lexer.cpp
 *.lli
 output
 .DS_Store
-l25cc
 vlangc
 test_vector_class
 test_pointer
 test_spawn_bin
 test_spawn_multi_bin
 test_complex
+bench_gc

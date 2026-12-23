@@ -1,8 +1,8 @@
 /*
- * l25_os.c - POSIX / vOS system runtime module (import os;)
+ * vlang_os.c - POSIX / vOS system runtime module (import os;)
  *
  * Provides argv/argc, environment variables, process info/spawn,
- * and file/directory I/O for L25 programs on vOS RV64 and POSIX hosts.
+ * and file/directory I/O for vLang programs on vOS RV64 and POSIX hosts.
  */
 
 #define _DEFAULT_SOURCE
@@ -12,7 +12,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 
-#include "l25_runtime.h"
+#include "vlang_runtime.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -44,18 +44,18 @@ static char* dup_cstr(const char* s, int32_t* out_len)
     return buf;
 }
 
-void l25_os_init_args(int32_t argc, char** argv)
+void vlang_os_init_args(int32_t argc, char** argv)
 {
     g_argc = argc;
     g_argv = argv;
 }
 
-int32_t l25_os_argc(void)
+int32_t vlang_os_argc(void)
 {
     return g_argc;
 }
 
-char* l25_os_argv(int32_t idx, int32_t* out_len)
+char* vlang_os_argv(int32_t idx, int32_t* out_len)
 {
     if (!g_argv || idx < 0 || idx >= g_argc) {
         return dup_cstr("", out_len);
@@ -63,7 +63,7 @@ char* l25_os_argv(int32_t idx, int32_t* out_len)
     return dup_cstr(g_argv[idx], out_len);
 }
 
-char* l25_os_getenv(const char* name, int32_t* out_len)
+char* vlang_os_getenv(const char* name, int32_t* out_len)
 {
     if (!name || !name[0]) {
         return dup_cstr("", out_len);
@@ -72,12 +72,12 @@ char* l25_os_getenv(const char* name, int32_t* out_len)
     return dup_cstr(val ? val : "", out_len);
 }
 
-int32_t l25_os_getpid(void)
+int32_t vlang_os_getpid(void)
 {
     return (int32_t)getpid();
 }
 
-char* l25_os_getcwd(int32_t* out_len)
+char* vlang_os_getcwd(int32_t* out_len)
 {
     char buf[256];
     if (!getcwd(buf, sizeof(buf))) {
@@ -86,13 +86,13 @@ char* l25_os_getcwd(int32_t* out_len)
     return dup_cstr(buf, out_len);
 }
 
-int32_t l25_os_chdir(const char* path)
+int32_t vlang_os_chdir(const char* path)
 {
     if (!path) return -1;
     return chdir(path) == 0 ? 0 : -1;
 }
 
-char* l25_os_read_file(const char* path, int32_t* out_len)
+char* vlang_os_read_file(const char* path, int32_t* out_len)
 {
     if (!path) {
         return dup_cstr("", out_len);
@@ -149,24 +149,24 @@ static int32_t write_file_mode(const char* path, const char* data, int32_t len, 
     return (int32_t)written;
 }
 
-int32_t l25_os_write_file(const char* path, const char* data, int32_t len)
+int32_t vlang_os_write_file(const char* path, const char* data, int32_t len)
 {
     return write_file_mode(path, data, len, "wb");
 }
 
-int32_t l25_os_append_file(const char* path, const char* data, int32_t len)
+int32_t vlang_os_append_file(const char* path, const char* data, int32_t len)
 {
     return write_file_mode(path, data, len, "ab");
 }
 
-int32_t l25_os_exists(const char* path)
+int32_t vlang_os_exists(const char* path)
 {
     if (!path) return 0;
     struct stat st;
     return stat(path, &st) == 0 ? 1 : 0;
 }
 
-int32_t l25_os_is_dir(const char* path)
+int32_t vlang_os_is_dir(const char* path)
 {
     if (!path) return 0;
     struct stat st;
@@ -174,7 +174,7 @@ int32_t l25_os_is_dir(const char* path)
     return S_ISDIR(st.st_mode) ? 1 : 0;
 }
 
-int32_t l25_os_file_size(const char* path)
+int32_t vlang_os_file_size(const char* path)
 {
     if (!path) return -1;
     struct stat st;
@@ -182,13 +182,13 @@ int32_t l25_os_file_size(const char* path)
     return (int32_t)st.st_size;
 }
 
-int32_t l25_os_mkdir(const char* path)
+int32_t vlang_os_mkdir(const char* path)
 {
     if (!path) return -1;
     return mkdir(path, 0755) == 0 ? 0 : -1;
 }
 
-int32_t l25_os_remove(const char* path)
+int32_t vlang_os_remove(const char* path)
 {
     if (!path) return -1;
     if (unlink(path) == 0) return 0;
@@ -196,13 +196,13 @@ int32_t l25_os_remove(const char* path)
     return -1;
 }
 
-int32_t l25_os_rename(const char* old_path, const char* new_path)
+int32_t vlang_os_rename(const char* old_path, const char* new_path)
 {
     if (!old_path || !new_path) return -1;
     return rename(old_path, new_path) == 0 ? 0 : -1;
 }
 
-char* l25_os_list_dir(const char* path, int32_t* out_len)
+char* vlang_os_list_dir(const char* path, int32_t* out_len)
 {
     if (!path || !path[0]) {
         path = ".";
@@ -251,7 +251,7 @@ char* l25_os_list_dir(const char* path, int32_t* out_len)
     return buf;
 }
 
-int32_t l25_os_spawn(const char* path)
+int32_t vlang_os_spawn(const char* path)
 {
     if (!path || !path[0]) return -1;
 #if defined(__riscv)
@@ -286,7 +286,7 @@ int32_t l25_os_spawn(const char* path)
 #endif
 }
 
-char* l25_os_read_stdin(int32_t* out_len)
+char* vlang_os_read_stdin(int32_t* out_len)
 {
     size_t cap = 256;
     size_t len = 0;
@@ -319,13 +319,13 @@ char* l25_os_read_stdin(int32_t* out_len)
     return buf;
 }
 
-int32_t l25_os_stoi(const char* s)
+int32_t vlang_os_stoi(const char* s)
 {
     if (!s) return 0;
     return (int32_t)atoi(s);
 }
 
-int32_t l25_os_print(const char* data, int32_t len)
+int32_t vlang_os_print(const char* data, int32_t len)
 {
     if (!data || len <= 0) return 0;
     return (int32_t)fwrite(data, 1, (size_t)len, stdout);
