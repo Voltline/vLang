@@ -52,7 +52,7 @@ bool endsWithError(const TypeInfo& type)
 
 bool isBuiltinModule(const std::string& path)
 {
-    return path == "std" || path == "net" || path == "os";
+    return path == "std" || path == "net";
 }
 
 // 已删除的旧写法与对应的新写法；没有时返回空串
@@ -63,6 +63,10 @@ std::string replacementHint(const std::string& name)
         { "input", "readln()，再用 parse_int(s) 转换" }, { "scanf", "readln()，再用 parse_int(s) 转换" },
         { "itos", "f\"{n}\"" }, { "strlen", "s.len()" }, { "null", "nil" }, { "long", "i64" }, { "char", "byte" },
         { "os.print", "print(...)" }, { "os.stoi", "parse_int(s)" },
+        { "std.exit", "os.exit(code)" }, { "os.argc", "os.args().len()" }, { "os.argv", "os.args()[i]" },
+        { "os.getenv", "os.env(name)" }, { "os.getpid", "os.pid()" }, { "os.getcwd", "os.cwd()" },
+        { "os.file_size", "os.stat(path) 的 size" }, { "os.spawn", "os.run([...])" },
+        { "os.read_stdin", "os.stdin().read_all()" },
     };
     auto it = hints.find(name);
     return it == hints.end() ? "" : "（已删除，请使用 " + it->second + "）";
@@ -164,6 +168,60 @@ void SemanticAnalyzer::registerBuiltins()
     // 供内建源码使用
     declareBuiltin("__parse_int",  "vlang_parse_int",    {stringType}, i64Type);
     declareBuiltin("__last_ok",    "vlang_last_ok",      {}, boolType);
+    TypeInfo stringList(SymbolKind::Vector, {});
+    stringList.typeParams.push_back(stringType);
+    TypeInfo signalChannel(SymbolKind::Channel, {});
+    signalChannel.typeParams.push_back(intType);
+    signalChannel.channelCapacity = 16;
+    const struct { const char* name; std::vector<TypeInfo> params; TypeInfo returnType; } osFunctions[] = {
+        { "errno", {  }, intType },
+        { "strerror", { intType }, stringType },
+        { "error_kind", { intType }, intType },
+        { "args", {  }, stringList },
+        { "getenv", { stringType }, stringType },
+        { "environ", {  }, stringList },
+        { "setenv", { stringType, stringType }, intType },
+        { "getpid", {  }, intType },
+        { "getuid", {  }, intType },
+        { "user_name", { intType }, stringType },
+        { "group_name", { intType }, stringType },
+        { "chdir", { stringType }, intType },
+        { "exit", { intType }, voidType },
+        { "getcwd", {  }, stringType },
+        { "stdio", { intType }, i64Type },
+        { "open", { stringType, stringType }, i64Type },
+        { "file_close", { i64Type }, voidType },
+        { "file_read", { i64Type, intType }, stringType },
+        { "file_read_all", { i64Type }, stringType },
+        { "file_readln", { i64Type }, stringType },
+        { "file_write", { i64Type, stringType }, intType },
+        { "file_flush", { i64Type }, intType },
+        { "file_seek", { i64Type, i64Type }, intType },
+        { "file_is_terminal", { i64Type }, boolType },
+        { "stat", { stringType, boolType }, intType },
+        { "stat_field", { intType }, i64Type },
+        { "list_dir", { stringType }, stringList },
+        { "mkdir", { stringType }, intType },
+        { "remove", { stringType }, intType },
+        { "rename", { stringType, stringType }, intType },
+        { "chmod", { stringType, intType }, intType },
+        { "chown", { stringType, intType, intType }, intType },
+        { "symlink", { stringType, stringType }, intType },
+        { "link", { stringType, stringType }, intType },
+        { "set_times", { stringType, i64Type, i64Type }, intType },
+        { "readlink", { stringType }, stringType },
+        { "pipe", {  }, i64Type },
+        { "pipe_writer", {  }, i64Type },
+        { "start", { stringList, i64Type, i64Type }, intType },
+        { "wait", { intType }, intType },
+        { "kill", { intType, intType }, intType },
+        { "notify", { signalChannel, intType }, intType },
+        { "terminal_size", {  }, intType },
+        { "raw_mode", { boolType }, intType },
+    };
+    for (const auto& fn : osFunctions) {
+        declareBuiltin(std::string("__os_") + fn.name, std::string("vlang_os_") + fn.name, fn.params, fn.returnType);
+    }
 }
 
 void SemanticAnalyzer::importBuiltinModule(const std::string& name)
@@ -174,8 +232,9 @@ void SemanticAnalyzer::importBuiltinModule(const std::string& name)
     };
     if (name == "std") {
         declareBuiltin("std.clock_ms", "vlang_clock_ms", {}, floatType);
+        declareBuiltin("std.time",     "vlang_time",     {}, i64Type);
+        declareBuiltin("std.format_time", "vlang_format_time", {i64Type, stringType}, stringType);
         declareBuiltin("std.sleep_ms", "vlang_sleep_ms", {intType}, voidType);
-        declareBuiltin("std.exit",     "vlang_exit",     {intType}, voidType);
         declareBuiltin("std.rand",     "vlang_rand",     {},        intType);
         declareBuiltin("std.srand",    "vlang_srand",    {intType}, voidType);
     } else if (name == "net") {
@@ -189,25 +248,6 @@ void SemanticAnalyzer::importBuiltinModule(const std::string& name)
         declareBuiltin("net.udp_bind",    "vlang_net_udp_bind",    {intType, intType},       intType);
         declareBuiltin("net.udp_sendto",  "vlang_net_udp_sendto",  {intType, stringType, intType, stringType}, intType);
         declareBuiltin("net.udp_recvfrom","vlang_net_udp_recvfrom",{intType, intType},       stringType);
-    } else if (name == "os") {
-        declareBuiltin("os.argc",        "vlang_os_argc",        {},                       intType);
-        declareBuiltin("os.argv",        "vlang_os_argv",        {intType},                stringType);
-        declareBuiltin("os.getenv",      "vlang_os_getenv",      {stringType},             stringType);
-        declareBuiltin("os.getpid",      "vlang_os_getpid",      {},                       intType);
-        declareBuiltin("os.getcwd",      "vlang_os_getcwd",      {},                       stringType);
-        declareBuiltin("os.chdir",       "vlang_os_chdir",       {stringType},             intType);
-        declareBuiltin("os.read_file",   "vlang_os_read_file",   {stringType},             stringType);
-        declareBuiltin("os.write_file",  "vlang_os_write_file",  {stringType, stringType}, intType);
-        declareBuiltin("os.append_file", "vlang_os_append_file", {stringType, stringType}, intType);
-        declareBuiltin("os.exists",      "vlang_os_exists",      {stringType},             intType);
-        declareBuiltin("os.is_dir",      "vlang_os_is_dir",      {stringType},             intType);
-        declareBuiltin("os.file_size",   "vlang_os_file_size",   {stringType},             intType);
-        declareBuiltin("os.mkdir",       "vlang_os_mkdir",       {stringType},             intType);
-        declareBuiltin("os.remove",      "vlang_os_remove",      {stringType},             intType);
-        declareBuiltin("os.rename",      "vlang_os_rename",      {stringType, stringType}, intType);
-        declareBuiltin("os.list_dir",    "vlang_os_list_dir",    {stringType},             stringType);
-        declareBuiltin("os.spawn",       "vlang_os_spawn",       {stringType},             intType);
-        declareBuiltin("os.read_stdin",  "vlang_os_read_stdin",  {},                       stringType);
     }
 }
 

@@ -32,7 +32,7 @@ static void declareMember(const ASTNode& node, const std::string& llvmName, cons
         argTypes.push_back(argType);
     }
     llvm::Function::Create(llvm::FunctionType::get(returnType, argTypes, false),
-                           llvm::Function::ExternalLinkage, llvmName, ctx.module);
+                           llvm::Function::InternalLinkage, llvmName, ctx.module);
     memberParamTypes[llvmName] = types;
 }
 

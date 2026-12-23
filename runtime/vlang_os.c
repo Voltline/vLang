@@ -1,48 +1,92 @@
 /*
- * vlang_os.c - POSIX / vOS system runtime module (import os;)
+ * vlang_os.c - os 模块的底层接口
  *
- * Provides argv/argc, environment variables, process info/spawn,
- * and file/directory I/O for vLang programs on vOS RV64 and POSIX hosts.
+ * 面向用户的函数与类由编译器内置的 vLang 源码提供（include/os_module.h）。
+ * 约定：失败时返回 -1（句柄为 0），原因用 vlang_os_errno 取得；
+ * 返回字符串或列表的函数以 vlang_last_ok 表示是否成功。
  */
 
-#define _DEFAULT_SOURCE
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #ifdef __APPLE__
-/* macOS 在定义 _POSIX_C_SOURCE 后会隐藏 DT_DIR 等扩展，需显式开启 */
 #define _DARWIN_C_SOURCE
 #endif
 
-#include "vlang_runtime.h"
+#include "vlang_container.h"
 
 #include <dirent.h>
-#include <stdio.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <pthread.h>
+#include <pwd.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
-#if !defined(__riscv) && !defined(_WIN32)
-#include <sys/wait.h>
-#endif
+extern char** environ;
 
 static int32_t g_argc = 0;
 static char** g_argv = NULL;
+static _Thread_local int32_t g_errno = 0;
 
-static char* dup_cstr(const char* s, int32_t* out_len)
+/* 记录失败原因；result 为系统调用的返回值 */
+static int32_t check(int result)
 {
-    if (!s) {
-        s = "";
-    }
-    size_t len = strlen(s);
-    char* buf = (char*)malloc(len + 1);
-    if (!buf) {
-        if (out_len) *out_len = 0;
-        return NULL;
-    }
-    memcpy(buf, s, len + 1);
-    if (out_len) *out_len = (int32_t)len;
-    return buf;
+    if (result < 0) g_errno = errno;
+    return result < 0 ? -1 : 0;
 }
+
+static char* make_string(const char* s, int32_t* out_len)
+{
+    size_t len = strlen(s);
+    *out_len = (int32_t)len;
+    return vlang_string_dup(s, (int32_t)len);
+}
+
+static void* new_list(void)
+{
+    void* list = vlang_vector_create(sizeof(VlangStr));
+    vlang_vector_set_kind(list, VLANG_ELEM_STRING);
+    return list;
+}
+
+static void push_string(void* list, const char* s)
+{
+    VlangStr item;
+    item.data = make_string(s, &item.len);
+    vlang_vector_push(list, &item);
+}
+
+int32_t vlang_os_errno(void) { return g_errno; }
+
+char* vlang_os_strerror(int32_t number, int32_t* out_len) { return make_string(strerror(number), out_len); }
+
+/* 与 os_module.h 中的 enum Kind 一致 */
+int32_t vlang_os_error_kind(int32_t number)
+{
+    switch (number) {
+    case ENOENT:    return 1;
+    case EEXIST:    return 2;
+    case EACCES: case EPERM: case EROFS: return 3;
+    case ENOTDIR:   return 4;
+    case EISDIR:    return 5;
+    case ENOTEMPTY: return 6;
+    case EINVAL:    return 7;
+    case EINTR:     return 8;
+    case EPIPE:     return 9;
+    case ENOSPC:    return 10;
+    default:        return 0;
+    }
+}
+
+/* ===== 环境 ===== */
 
 void vlang_os_init_args(int32_t argc, char** argv)
 {
@@ -50,271 +94,560 @@ void vlang_os_init_args(int32_t argc, char** argv)
     g_argv = argv;
 }
 
-int32_t vlang_os_argc(void)
+void* vlang_os_args(void)
 {
-    return g_argc;
-}
-
-char* vlang_os_argv(int32_t idx, int32_t* out_len)
-{
-    if (!g_argv || idx < 0 || idx >= g_argc) {
-        return dup_cstr("", out_len);
-    }
-    return dup_cstr(g_argv[idx], out_len);
+    void* list = new_list();
+    for (int32_t i = 0; i < g_argc; ++i) push_string(list, g_argv[i]);
+    return list;
 }
 
 char* vlang_os_getenv(const char* name, int32_t* out_len)
 {
-    if (!name || !name[0]) {
-        return dup_cstr("", out_len);
-    }
-    const char* val = getenv(name);
-    return dup_cstr(val ? val : "", out_len);
+    const char* value = getenv(name);
+    return make_string(value ? value : "", out_len);
 }
 
-int32_t vlang_os_getpid(void)
+void* vlang_os_environ(void)
 {
-    return (int32_t)getpid();
+    void* list = new_list();
+    for (char** entry = environ; entry && *entry; ++entry) push_string(list, *entry);
+    return list;
+}
+
+int32_t vlang_os_setenv(const char* name, const char* value) { return check(setenv(name, value, 1)); }
+int32_t vlang_os_getpid(void) { return (int32_t)getpid(); }
+int32_t vlang_os_getuid(void) { return (int32_t)getuid(); }
+int32_t vlang_os_chdir(const char* path) { return check(chdir(path)); }
+void    vlang_os_exit(int32_t code) { exit(code); }
+
+/* 没有对应的名称时得到数字 */
+char* vlang_os_user_name(int32_t uid, int32_t* out_len)
+{
+    char number[16];
+    struct passwd* user = getpwuid((uid_t)uid);
+    snprintf(number, sizeof(number), "%u", (unsigned)uid);
+    return make_string(user ? user->pw_name : number, out_len);
+}
+
+char* vlang_os_group_name(int32_t gid, int32_t* out_len)
+{
+    char number[16];
+    struct group* group = getgrgid((gid_t)gid);
+    snprintf(number, sizeof(number), "%u", (unsigned)gid);
+    return make_string(group ? group->gr_name : number, out_len);
 }
 
 char* vlang_os_getcwd(int32_t* out_len)
 {
-    char buf[256];
-    if (!getcwd(buf, sizeof(buf))) {
-        return dup_cstr("", out_len);
-    }
-    return dup_cstr(buf, out_len);
+    char* path = getcwd(NULL, 0);
+    if (!path) g_errno = errno;
+    char* result = make_string(path ? path : "", out_len);
+    free(path);
+    return result;
 }
 
-int32_t vlang_os_chdir(const char* path)
+/* ===== 文件 =====
+ * 读取有缓冲，写入直接交给系统；标准输出经由 stdio，与 println 保持先后顺序 */
+
+#define FILE_BUFFER 65536
+
+typedef struct {
+    int fd;
+    char* buffer;       /* 首次读取时分配 */
+    size_t pos, len;
+} VlangFile;
+
+static VlangFile g_stdio[3] = { { 0, NULL, 0, 0 }, { 1, NULL, 0, 0 }, { 2, NULL, 0, 0 } };
+
+int64_t vlang_os_stdio(int32_t fd) { return (int64_t)(intptr_t)&g_stdio[fd]; }
+
+static VlangFile* to_file(int64_t handle)
 {
-    if (!path) return -1;
-    return chdir(path) == 0 ? 0 : -1;
+    if (!handle) g_errno = EBADF;  /* 已关闭 */
+    return (VlangFile*)(intptr_t)handle;
 }
 
-char* vlang_os_read_file(const char* path, int32_t* out_len)
+static int64_t new_file(int fd)
 {
-    if (!path) {
-        return dup_cstr("", out_len);
-    }
-    FILE* fp = fopen(path, "rb");
-    if (!fp) {
-        return dup_cstr("", out_len);
-    }
+    VlangFile* file = (VlangFile*)calloc(1, sizeof(VlangFile));
+    file->fd = fd;
+    return (int64_t)(intptr_t)file;
+}
 
-    size_t cap = 256;
+int64_t vlang_os_open(const char* path, const char* mode)
+{
+    int flags = -1;
+    if (!strcmp(mode, "r"))       flags = O_RDONLY;
+    else if (!strcmp(mode, "w"))  flags = O_WRONLY | O_CREAT | O_TRUNC;
+    else if (!strcmp(mode, "a"))  flags = O_WRONLY | O_CREAT | O_APPEND;
+    else if (!strcmp(mode, "r+")) flags = O_RDWR;
+    if (flags < 0) {
+        g_errno = EINVAL;
+        return 0;
+    }
+    VLANG_BLOCK_BEGIN();
+    int fd = open(path, flags | O_CLOEXEC, 0666);
+    VLANG_BLOCK_END();
+    return check(fd) < 0 ? 0 : new_file(fd);
+}
+
+void vlang_os_file_close(int64_t handle)
+{
+    VlangFile* file = (VlangFile*)(intptr_t)handle;
+    if (!file || (file >= g_stdio && file < g_stdio + 3)) return;
+    close(file->fd);
+    free(file->buffer);
+    free(file);
+}
+
+static ssize_t read_some(int fd, char* data, size_t size)
+{
+    ssize_t n;
+    VLANG_BLOCK_BEGIN();
+    do n = read(fd, data, size); while (n < 0 && errno == EINTR);
+    int saved = errno;
+    VLANG_BLOCK_END();
+    errno = saved;
+    return n;
+}
+
+/* 缓冲区为空时读入一批；返回可用的字节数，结束为 0，出错为 -1 */
+static ssize_t file_fill(VlangFile* file)
+{
+    if (file->pos < file->len) return (ssize_t)(file->len - file->pos);
+    if (!file->buffer) file->buffer = (char*)malloc(FILE_BUFFER);
+    ssize_t n = read_some(file->fd, file->buffer, FILE_BUFFER);
+    file->pos = 0;
+    file->len = n > 0 ? (size_t)n : 0;
+    if (n < 0) g_errno = errno;
+    return n;
+}
+
+static char* empty_result(int ok, int32_t* out_len)
+{
+    vlang_set_last_ok(ok);
+    *out_len = 0;
+    return (char*)calloc(1, 1);
+}
+
+char* vlang_os_file_read(int64_t handle, int32_t max, int32_t* out_len)
+{
+    VlangFile* file = to_file(handle);
+    if (!file) return empty_result(0, out_len);
+    if (file == &g_stdio[0]) fflush(stdout);
+    if (max <= 0) return empty_result(1, out_len);
+    ssize_t n;
+    char* data;
+    if (file->pos == file->len && max >= FILE_BUFFER) {  /* 大块读取不经过缓冲区 */
+        data = (char*)malloc((size_t)max + 1);
+        n = read_some(file->fd, data, (size_t)max);
+        if (n < 0) g_errno = errno;
+    } else {
+        n = file_fill(file);
+        if (n > max) n = max;
+        data = (char*)malloc((n > 0 ? (size_t)n : 0) + 1);
+        if (n > 0) memcpy(data, file->buffer + file->pos, (size_t)n);
+        if (n > 0) file->pos += (size_t)n;
+    }
+    vlang_set_last_ok(n >= 0);
+    if (n < 0) n = 0;
+    data[n] = '\0';
+    *out_len = (int32_t)n;
+    return data;
+}
+
+char* vlang_os_file_read_all(int64_t handle, int32_t* out_len)
+{
+    VlangFile* file = to_file(handle);
+    if (!file) return empty_result(0, out_len);
+    if (file == &g_stdio[0]) fflush(stdout);
+    size_t len = file->len - file->pos;
+    size_t cap = len + 4096;
+    char* data = (char*)malloc(cap + 1);
+    if (len) memcpy(data, file->buffer + file->pos, len);
+    file->pos = file->len;
+    ssize_t n;
+    while ((n = read_some(file->fd, data + len, cap - len)) > 0) {
+        len += (size_t)n;
+        if (len == cap) data = (char*)realloc(data, (cap *= 2) + 1);
+    }
+    if (n < 0 || len > INT32_MAX) {
+        g_errno = n < 0 ? errno : EFBIG;
+        free(data);
+        return empty_result(0, out_len);
+    }
+    vlang_set_last_ok(1);
+    data[len] = '\0';
+    *out_len = (int32_t)len;
+    return data;
+}
+
+/* 一行，不含行尾换行符；输入结束或出错时 last_ok 为 0 */
+char* vlang_os_file_readln(int64_t handle, int32_t* out_len)
+{
+    VlangFile* file = to_file(handle);
+    if (!file) return empty_result(0, out_len);
+    if (file == &g_stdio[0]) fflush(stdout);  /* 使未换行的提示先显示出来 */
+    char* line = NULL;
     size_t len = 0;
-    char* buf = (char*)malloc(cap);
-    if (!buf) {
-        fclose(fp);
-        if (out_len) *out_len = 0;
-        return NULL;
+    int found = 0;
+    while (!found && file_fill(file) > 0) {
+        const char* start = file->buffer + file->pos;
+        size_t size = file->len - file->pos;
+        const char* newline = (const char*)memchr(start, '\n', size);
+        if (newline) size = (size_t)(newline - start);
+        line = (char*)realloc(line, len + size + 1);
+        memcpy(line + len, start, size);
+        len += size;
+        file->pos += size + (newline != NULL);
+        found = newline != NULL;
     }
+    if (!line) return empty_result(0, out_len);
+    line[len] = '\0';
+    vlang_set_last_ok(1);
+    *out_len = (int32_t)len;
+    return line;
+}
 
-    for (;;) {
-        if (len + 256 >= cap) {
-            cap *= 2;
-            char* nb = (char*)realloc(buf, cap);
-            if (!nb) {
-                free(buf);
-                fclose(fp);
-                if (out_len) *out_len = 0;
-                return NULL;
-            }
-            buf = nb;
-        }
-        size_t n = fread(buf + len, 1, cap - len - 1, fp);
-        len += n;
-        if (n == 0) {
-            break;
-        }
+char* vlang_readln(int32_t* out_len) { return vlang_os_file_readln(vlang_os_stdio(0), out_len); }
+
+int32_t vlang_os_file_write(int64_t handle, const char* data, int32_t len)
+{
+    VlangFile* file = to_file(handle);
+    if (!file) return -1;
+    if (file == &g_stdio[1]) return check(fwrite(data, 1, (size_t)len, stdout) == (size_t)len ? 0 : -1);
+    VLANG_BLOCK_BEGIN();
+    int32_t result = 0;
+    while (len > 0 && result == 0) {
+        ssize_t n = write(file->fd, data, (size_t)len);
+        if (n < 0 && errno == EINTR) continue;
+        result = check((int)(n < 0 ? -1 : 0));
+        if (n > 0) { data += n; len -= (int32_t)n; }
     }
-    fclose(fp);
-
-    buf[len] = '\0';
-    if (out_len) *out_len = (int32_t)len;
-    return buf;
+    VLANG_BLOCK_END();
+    return result;
 }
 
-static int32_t write_file_mode(const char* path, const char* data, int32_t len, const char* mode)
+int32_t vlang_os_file_flush(int64_t handle)
 {
-    if (!path) return -1;
-    FILE* fp = fopen(path, mode);
-    if (!fp) return -1;
-    size_t written = 0;
-    if (data && len > 0) {
-        written = fwrite(data, 1, (size_t)len, fp);
+    VlangFile* file = to_file(handle);
+    if (!file) return -1;
+    return file == &g_stdio[1] ? check(fflush(stdout)) : 0;
+}
+
+int32_t vlang_os_file_seek(int64_t handle, int64_t offset)
+{
+    VlangFile* file = to_file(handle);
+    if (!file) return -1;
+    file->pos = file->len = 0;
+    return check(lseek(file->fd, (off_t)offset, SEEK_SET) < 0 ? -1 : 0);
+}
+
+int32_t vlang_os_file_is_terminal(int64_t handle)
+{
+    VlangFile* file = to_file(handle);
+    return file && isatty(file->fd);
+}
+
+static _Thread_local struct stat g_stat;
+
+int32_t vlang_os_stat(const char* path, int32_t follow)
+{
+    return check(follow ? stat(path, &g_stat) : lstat(path, &g_stat));
+}
+
+/* 最近一次 stat 的字段，顺序见 os_module.h 的 __stat */
+int64_t vlang_os_stat_field(int32_t index)
+{
+    const struct stat* st = &g_stat;
+    switch (index) {
+    case 0:  return st->st_size;
+    case 1:  return st->st_mode & 07777;
+    case 2:
+        return S_ISREG(st->st_mode) ? 'f' : S_ISDIR(st->st_mode) ? 'd' : S_ISLNK(st->st_mode) ? 'l'
+             : S_ISCHR(st->st_mode) ? 'c' : S_ISBLK(st->st_mode) ? 'b' : S_ISFIFO(st->st_mode) ? 'p' : 's';
+    case 3:  return st->st_uid;
+    case 4:  return st->st_gid;
+    case 5:  return st->st_nlink;
+    case 6:  return (int64_t)st->st_ino;
+    case 7:  return (int64_t)st->st_dev;
+    case 8:  return (int64_t)st->st_rdev;
+    case 9:  return st->st_blocks;
+    case 10: return st->st_atime;
+    case 11: return st->st_mtime;
+    default: return st->st_ctime;
     }
-    fclose(fp);
-    return (int32_t)written;
 }
 
-int32_t vlang_os_write_file(const char* path, const char* data, int32_t len)
+static int compare_names(const void* a, const void* b)
 {
-    return write_file_mode(path, data, len, "wb");
+    return strcmp(((const VlangStr*)a)->data, ((const VlangStr*)b)->data);
 }
 
-int32_t vlang_os_append_file(const char* path, const char* data, int32_t len)
+void* vlang_os_list_dir(const char* path)
 {
-    return write_file_mode(path, data, len, "ab");
+    void* list = new_list();
+    DIR* dir = opendir(path);
+    struct dirent* entry = NULL;
+    errno = 0;
+    while (dir && (entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) push_string(list, entry->d_name);
+        errno = 0;
+    }
+    if (errno || !dir) g_errno = errno;
+    vlang_set_last_ok(dir && !errno);
+    if (dir) closedir(dir);
+    int64_t count = vlang_vector_len(list);
+    if (count > 1) qsort(vlang_vector_get(list, 0), (size_t)count, sizeof(VlangStr), compare_names);
+    return list;
 }
 
-int32_t vlang_os_exists(const char* path)
-{
-    if (!path) return 0;
-    struct stat st;
-    return stat(path, &st) == 0 ? 1 : 0;
-}
-
-int32_t vlang_os_is_dir(const char* path)
-{
-    if (!path) return 0;
-    struct stat st;
-    if (stat(path, &st) != 0) return 0;
-    return S_ISDIR(st.st_mode) ? 1 : 0;
-}
-
-int32_t vlang_os_file_size(const char* path)
-{
-    if (!path) return -1;
-    struct stat st;
-    if (stat(path, &st) != 0) return -1;
-    return (int32_t)st.st_size;
-}
-
-int32_t vlang_os_mkdir(const char* path)
-{
-    if (!path) return -1;
-    return mkdir(path, 0755) == 0 ? 0 : -1;
-}
+int32_t vlang_os_mkdir(const char* path) { return check(mkdir(path, 0777)); }
 
 int32_t vlang_os_remove(const char* path)
 {
-    if (!path) return -1;
-    if (unlink(path) == 0) return 0;
-    if (rmdir(path) == 0) return 0;
-    return -1;
+    struct stat st;
+    if (lstat(path, &st) < 0) return check(-1);
+    return check(S_ISDIR(st.st_mode) ? rmdir(path) : unlink(path));
 }
 
-int32_t vlang_os_rename(const char* old_path, const char* new_path)
+int32_t vlang_os_rename(const char* from, const char* to) { return check(rename(from, to)); }
+int32_t vlang_os_chmod(const char* path, int32_t mode) { return check(chmod(path, (mode_t)mode)); }
+int32_t vlang_os_chown(const char* path, int32_t uid, int32_t gid) { return check(chown(path, (uid_t)uid, (gid_t)gid)); }
+int32_t vlang_os_symlink(const char* target, const char* path) { return check(symlink(target, path)); }
+int32_t vlang_os_link(const char* target, const char* path) { return check(link(target, path)); }
+
+int32_t vlang_os_set_times(const char* path, int64_t atime, int64_t mtime)
 {
-    if (!old_path || !new_path) return -1;
-    return rename(old_path, new_path) == 0 ? 0 : -1;
+    struct timespec times[2] = { { (time_t)atime, 0 }, { (time_t)mtime, 0 } };
+    return check(utimensat(AT_FDCWD, path, times, 0));
 }
 
-char* vlang_os_list_dir(const char* path, int32_t* out_len)
+char* vlang_os_readlink(const char* path, int32_t* out_len)
 {
-    if (!path || !path[0]) {
-        path = ".";
-    }
-    DIR* dir = opendir(path);
-    if (!dir) {
-        return dup_cstr("", out_len);
-    }
+    char target[4096];
+    ssize_t n = readlink(path, target, sizeof(target));
+    if (check(n < 0 ? -1 : 0) < 0) return empty_result(0, out_len);
+    vlang_set_last_ok(1);
+    *out_len = (int32_t)n;
+    return vlang_string_dup(target, (int32_t)n);
+}
 
-    size_t cap = 256;
-    size_t len = 0;
-    char* buf = (char*)malloc(cap);
-    if (!buf) {
-        closedir(dir);
-        if (out_len) *out_len = 0;
-        return NULL;
-    }
+/* ===== 进程 ===== */
 
-    struct dirent* de;
-    while ((de = readdir(dir)) != NULL) {
-        size_t nlen = strlen(de->d_name);
-        int is_dir = (de->d_type == DT_DIR);
-        size_t need = nlen + (is_dir ? 2 : 1);
-        while (len + need + 1 > cap) {
-            cap *= 2;
-            char* nb = (char*)realloc(buf, cap);
-            if (!nb) {
-                free(buf);
-                closedir(dir);
-                if (out_len) *out_len = 0;
-                return NULL;
-            }
-            buf = nb;
+static _Thread_local int64_t g_pipe_writer = 0;
+
+/* 返回读端，写端由紧接着的 vlang_os_pipe_writer 取得 */
+int64_t vlang_os_pipe(void)
+{
+    int fds[2];
+#ifdef __APPLE__
+    if (check(pipe(fds)) < 0) return 0;
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+#else
+    if (check(pipe2(fds, O_CLOEXEC)) < 0) return 0;
+#endif
+    g_pipe_writer = new_file(fds[1]);
+    return new_file(fds[0]);
+}
+
+int64_t vlang_os_pipe_writer(void) { return g_pipe_writer; }
+
+int32_t vlang_os_start(void* command, int64_t input, int64_t output)
+{
+    const int64_t count = vlang_vector_len(command);
+    char** argv = (char**)calloc((size_t)count + 1, sizeof(char*));
+    for (int64_t i = 0; i < count; ++i) {
+        const VlangStr* arg = (const VlangStr*)vlang_vector_get(command, i);
+        argv[i] = arg->data ? arg->data : (char*)"";
+    }
+    fflush(stdout);
+    fflush(stderr);
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    const VlangFile* files[2] = { (VlangFile*)(intptr_t)input, (VlangFile*)(intptr_t)output };
+    for (int fd = 0; fd < 2; ++fd) {
+        if (files[fd] && files[fd]->fd != fd) posix_spawn_file_actions_adddup2(&actions, files[fd]->fd, fd);
+    }
+    /* 子进程从未屏蔽任何信号的状态开始；处理函数在 exec 时自动还原 */
+    posix_spawnattr_t attributes;
+    sigset_t none;
+    sigemptyset(&none);
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_setsigmask(&attributes, &none);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK);
+
+    pid_t pid = -1;
+    const int failure = posix_spawnp(&pid, argv[0], &actions, &attributes, argv, environ);
+    posix_spawnattr_destroy(&attributes);
+    posix_spawn_file_actions_destroy(&actions);
+    free(argv);
+    if (failure) g_errno = failure;
+    return failure ? -1 : (int32_t)pid;
+}
+
+int32_t vlang_os_wait(int32_t pid)
+{
+    int status = 0;
+    pid_t result;
+    VLANG_BLOCK_BEGIN();
+    do result = waitpid(pid, &status, 0); while (result < 0 && errno == EINTR);
+    int saved = errno;
+    VLANG_BLOCK_END();
+    errno = saved;
+    if (check(result < 0 ? -1 : 0) < 0) return -1;
+    return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
+}
+
+/* ===== 信号 =====
+ * 处理函数只把编号写入管道，由专门的线程转交给各个 channel */
+
+#define SIGNAL_COUNT 32
+
+/* 下标为 Linux 编号；本系统没有的信号为 0 */
+static const int g_native_signals[SIGNAL_COUNT] = {
+    0, SIGHUP, SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE, SIGKILL, SIGUSR1, SIGSEGV, SIGUSR2,
+    SIGPIPE, SIGALRM, SIGTERM, 0, SIGCHLD, SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGXCPU,
+    SIGXFSZ, SIGVTALRM, SIGPROF, SIGWINCH, SIGIO,
+#ifdef SIGPWR
+    SIGPWR,
+#else
+    0,
+#endif
+    SIGSYS
+};
+
+typedef struct Listener {
+    void* channel;
+    int32_t signal;
+    struct Listener* next;
+} Listener;
+
+static int g_signal_pipe[2] = { -1, -1 };
+static Listener* g_listeners = NULL;
+static pthread_mutex_t g_signal_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void on_signal(int native)
+{
+    int saved = errno;
+    unsigned char byte = 0;
+    for (int i = 1; i < SIGNAL_COUNT; ++i) {
+        if (g_native_signals[i] == native) byte = (unsigned char)i;
+    }
+    ssize_t ignored = write(g_signal_pipe[1], &byte, 1);
+    (void)ignored;
+    errno = saved;
+}
+
+static void* deliver_signals(void* unused)
+{
+    unsigned char byte;
+    (void)unused;
+    for (;;) {
+        if (read(g_signal_pipe[0], &byte, 1) != 1) continue;
+        pthread_mutex_lock(&g_signal_lock);
+        for (Listener* item = g_listeners; item; item = item->next) {
+            int32_t signal = byte;
+            /* 没有人接收时丢弃，不能阻塞其他信号 */
+            if (item->signal == signal && !vlang_channel_closed(item->channel)) vlang_channel_try_send(item->channel, &signal);
         }
-        memcpy(buf + len, de->d_name, nlen);
-        len += nlen;
-        if (is_dir) {
-            buf[len++] = '/';
-        }
-        buf[len++] = '\n';
+        pthread_mutex_unlock(&g_signal_lock);
     }
-    closedir(dir);
-
-    buf[len] = '\0';
-    if (out_len) *out_len = (int32_t)len;
-    return buf;
+    return NULL;
 }
 
-int32_t vlang_os_spawn(const char* path)
+static int native_signal(int32_t signal)
 {
-    if (!path || !path[0]) return -1;
-#if defined(__riscv)
-    const char* argv[2] = { path, NULL };
-    register long a0 __asm__("a0") = (long)path;
-    register long a1 __asm__("a1") = (long)argv;
-    register long a7 __asm__("a7") = 400; /* SYS_vos_spawn */
-    __asm__ __volatile__("ecall" : "+r"(a0) : "r"(a1), "r"(a7) : "memory");
-    if (a0 <= 0) {
+    return signal > 0 && signal < SIGNAL_COUNT ? g_native_signals[signal] : 0;
+}
+
+int32_t vlang_os_notify(void* channel, int32_t signal)
+{
+    const int native = native_signal(signal);
+    if (!native) return 0;
+    pthread_mutex_lock(&g_signal_lock);
+    if (g_signal_pipe[0] < 0) {
+        pthread_t thread;
+        sigset_t all, old;
+        if (pipe(g_signal_pipe) < 0) {
+            pthread_mutex_unlock(&g_signal_lock);
+            return check(-1);
+        }
+        for (int i = 0; i < 2; ++i) fcntl(g_signal_pipe[i], F_SETFD, FD_CLOEXEC);
+        fcntl(g_signal_pipe[1], F_SETFL, O_NONBLOCK);
+        sigfillset(&all);
+        pthread_sigmask(SIG_SETMASK, &all, &old);
+        pthread_create(&thread, NULL, deliver_signals, NULL);
+        pthread_detach(thread);
+        pthread_sigmask(SIG_SETMASK, &old, NULL);
+    }
+    Listener* item = (Listener*)malloc(sizeof(Listener));
+    vlang_container_retain(channel);
+    item->channel = channel;
+    item->signal = signal;
+    item->next = g_listeners;
+    g_listeners = item;
+    pthread_mutex_unlock(&g_signal_lock);
+
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = on_signal;
+    action.sa_flags = SA_RESTART;
+    sigemptyset(&action.sa_mask);
+    return check(sigaction(native, &action, NULL));
+}
+
+int32_t vlang_os_kill(int32_t pid, int32_t signal)
+{
+    const int native = native_signal(signal);
+    if (signal && !native) {
+        g_errno = EINVAL;
         return -1;
     }
-    int wstatus = 0;
-    register long w0 __asm__("a0") = a0;
-    register long w1 __asm__("a1") = (long)&wstatus;
-    register long w2 __asm__("a2") = 0;
-    register long w3 __asm__("a3") = 0;
-    register long w7 __asm__("a7") = 260; /* SYS_wait4 */
-    __asm__ __volatile__("ecall" : "+r"(w0) : "r"(w1), "r"(w2), "r"(w3), "r"(w7) : "memory");
-    return (int32_t)((wstatus >> 8) & 0xff);
-#elif !defined(_WIN32)
-    pid_t pid = fork();
-    if (pid < 0) return -1;
-    if (pid == 0) {
-        execl(path, path, (char*)NULL);
-        _exit(127);
-    }
-    int status = 0;
-    if (waitpid(pid, &status, 0) < 0) return -1;
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-#else
-    return -1;
-#endif
+    return check(kill(pid, native));
 }
 
-char* vlang_os_read_stdin(int32_t* out_len)
+/* ===== 终端 ===== */
+
+/* 列数在高 16 位，行数在低 16 位 */
+int32_t vlang_os_terminal_size(void)
 {
-    size_t cap = 256;
-    size_t len = 0;
-    char* buf = (char*)malloc(cap);
-    if (!buf) {
-        if (out_len) *out_len = 0;
-        return NULL;
+    struct winsize size;
+    for (int fd = 0; fd < 3; ++fd) {
+        if (ioctl(fd, TIOCGWINSZ, &size) == 0 && size.ws_col > 0) return (int32_t)(size.ws_col << 16 | size.ws_row);
     }
+    if (errno == 0) errno = ENOTTY;
+    return check(-1);
+}
 
-    for (;;) {
-        if (len + 256 >= cap) {
-            cap *= 2;
-            char* nb = (char*)realloc(buf, cap);
-            if (!nb) {
-                free(buf);
-                if (out_len) *out_len = 0;
-                return NULL;
-            }
-            buf = nb;
-        }
-        size_t n = fread(buf + len, 1, cap - len - 1, stdin);
-        len += n;
-        if (n == 0) {
-            break;
-        }
+static struct termios g_saved_termios;
+static int g_raw = 0;
+
+static void restore_terminal(void)
+{
+    if (g_raw) tcsetattr(0, TCSAFLUSH, &g_saved_termios);
+    g_raw = 0;
+}
+
+int32_t vlang_os_raw_mode(int32_t enable)
+{
+    static int registered = 0;
+    if (!enable) {
+        restore_terminal();
+        return 0;
     }
-
-    buf[len] = '\0';
-    if (out_len) *out_len = (int32_t)len;
-    return buf;
+    if (g_raw) return 0;
+    if (tcgetattr(0, &g_saved_termios) < 0) return check(-1);
+    struct termios raw = g_saved_termios;
+    raw.c_iflag &= ~(tcflag_t)(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+    raw.c_lflag &= ~(tcflag_t)(ECHO | ICANON | IEXTEN | ISIG);
+    raw.c_cc[VMIN] = 1;
+    raw.c_cc[VTIME] = 0;
+    if (tcsetattr(0, TCSAFLUSH, &raw) < 0) return check(-1);
+    g_raw = 1;
+    if (!registered) atexit(restore_terminal);
+    registered = 1;
+    return 0;
 }

@@ -50,7 +50,7 @@ llvm::Function* Func::declare(CodeGenContext& ctx) const
     const std::string llvmName = symbol->llvmName.empty() ? "vl." + name->ident : symbol->llvmName;
     llvm::Function* function = llvm::Function::Create(
         llvm::FunctionType::get(returnLLVMType(returnType, ctx), argTypes, false),
-        llvm::Function::ExternalLinkage, llvmName, ctx.module);
+        llvmName == "__vlang_user_main" ? llvm::Function::ExternalLinkage : llvm::Function::InternalLinkage, llvmName, ctx.module);
     symbol->llvmName = function->getName().str();
     symbol->value = function;
     return function;

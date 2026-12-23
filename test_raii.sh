@@ -35,6 +35,7 @@ TESTS=(
     "test/test_format.vl"
     "test/test_list.vl"
     "test/test_string_ops.vl"
+    "test/test_os.vl"
 )
 
 PASS=0

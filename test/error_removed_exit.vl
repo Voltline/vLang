@@ -1,0 +1,1 @@
+import std; func main() { std.exit(1); }

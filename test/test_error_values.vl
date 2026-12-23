@@ -6,7 +6,7 @@ func load(path: string) -> (string, error) {
         return "", error("not found: " + path);
     }
 
-    return os.read_file(path), nil;
+    return os.read_file(path);
 }
 
 func both(p: string) -> (string, error) {

@@ -887,12 +887,6 @@ void ensureGCRuntimeDeclared(CodeGenContext& ctx)
             llvm::FunctionType::get(voidTy, {i32Ty}, false));
     }
 
-    // vlang_exit(i32) → void
-    if (!ctx.module.getFunction("vlang_exit")) {
-        ctx.module.getOrInsertFunction("vlang_exit",
-            llvm::FunctionType::get(voidTy, {i32Ty}, false));
-    }
-
     // vlang_rand() → i32
     if (!ctx.module.getFunction("vlang_rand")) {
         ctx.module.getOrInsertFunction("vlang_rand",
@@ -1975,7 +1969,7 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
 
     // C 函数：字符串以 char* 传递，写出数据的内置函数在末尾附带长度
     static const std::set<std::string> takesLength{
-        "vlang_os_write_file", "vlang_os_append_file", "vlang_net_tcp_send", "vlang_net_udp_sendto" };
+        "vlang_os_file_write", "vlang_net_tcp_send", "vlang_net_udp_sendto" };
     if (function->isBuiltin) ensureGCRuntimeDeclared(ctx);
     llvm::Function* callee = ctx.module.getFunction(function->llvmName);
     if (!callee && function->isBuiltin) {
@@ -2026,6 +2020,7 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
         return b.CreateInsertValue(str, b.CreateTrunc(len, i32Ty(ctx)), 0);
     }
     if (result->getType()->isVoidTy() || function->returnType.kind == SymbolKind::Invalid) return b.getInt32(0);
+    if (isContainerType(function->returnType)) return trackOwned(result, function->returnType, ctx); // 新建的列表
     return castValueToType(result, typeInfoToLLVMValueType(function->returnType, ctx.context), ctx);
 }
 

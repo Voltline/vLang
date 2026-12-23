@@ -111,7 +111,7 @@ semanticAnalysis.o: $(SRCDIR)/semanticAnalysis.cpp $(AST_HEADERS) $(INCDIR)/sema
 errorReporter.o: $(SRCDIR)/errorReporter.cpp $(AST_HEADERS) $(INCDIR)/errorReporter.h
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/errorReporter.cpp
 
-main.o: $(SRCDIR)/main.cpp $(AST_HEADERS)
+main.o: $(SRCDIR)/main.cpp $(AST_HEADERS) $(INCDIR)/os_module.h
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/main.cpp
 
 # ===== 运行时库 =====

@@ -1,3 +1,4 @@
+import os;
 import net;
 import std;
 
@@ -5,7 +6,7 @@ func main() {
     let server_fd = net.tcp_listen(10000);
     if (server_fd < 0) {
         println("Failed to start server");
-        std.exit(1);
+        os.exit(1);
     };
     println("=== Chat Server started on port 10000 ===");
 

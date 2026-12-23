@@ -1,0 +1,120 @@
+import os;
+import std;
+
+func check(label: string, ok: bool) {
+    if (!ok) { println("FAIL", label); }
+}
+
+func files(dir: string) -> error {
+    let path = dir + "/a.txt";
+    try os.write_file(path, "one\ntwo\n");
+    try os.append_file(path, "three");
+    print(try os.read_file(path), "\n");
+
+    let file = try os.open(path, "r");
+    defer file.close();
+    let count = 0;
+    let line, ok = file.readln();
+    while (ok) {
+        count += 1;
+        print(f"{count}:{line} ");
+        line, ok = file.readln();
+    }
+    println();
+    try file.seek(4);
+    println(try file.read(3), (try file.read_all()).len());
+
+    try os.chmod(path, 416); // 0640
+    let st = try os.stat(path);
+    println(st.size, f"{st.mode:o}", st.is_file(), st.is_dir(), st.links, f"{st.type:c}");
+    check("mtime", std.time() - st.mtime < 60);
+    try os.set_times(path, 1000, 2000);
+    println((try os.stat(path)).mtime);
+
+    try os.link(path, dir + "/hard");
+    try os.symlink("a.txt", dir + "/soft");
+    println((try os.stat(path)).links, try os.readlink(dir + "/soft"), (try os.lstat(dir + "/soft")).is_symlink());
+    try os.rename(dir + "/hard", dir + "/b.txt");
+    try os.mkdir(dir + "/sub");
+    for name in try os.list_dir(dir) { print(name, ""); }
+    println();
+    println(os.exists(path), os.exists(dir + "/none"), os.is_dir(dir), os.is_dir(path));
+    println(os.remove(dir) != nil);
+    for name in try os.list_dir(dir) { try os.remove(dir + "/" + name); }
+    return nil;
+}
+
+func processes() -> error {
+    println(try os.run(["true"]), try os.run(["sh", "-c", "exit 7"]), try os.run(["sh", "-c", "kill -9 $$"]));
+    print(try os.output(["echo", "from", "child"]));
+    let text, failed = os.output(["sh", "-c", "echo partial; exit 3"]);
+    println(text.trim(), failed);
+
+    // printf ... | tr a-z A-Z
+    let from_first, to_second = try os.pipe();
+    let from_second, last = try os.pipe();
+    let first = try os.start(["printf", "a pipe"], nil, to_second);
+    let second = try os.start(["tr", "a-z", "A-Z"], from_first, last);
+    to_second.close(); from_first.close(); last.close();
+    println(try from_second.read_all(), try first.wait(), try second.wait(), try second.wait());
+
+    let sleeper = try os.start(["sleep", "30"], nil, nil);
+    try sleeper.kill(os.SIGTERM);
+    println(try sleeper.wait());
+    let nothing: vector<string> = [];
+    let code, err = os.run(nothing);
+    println(code, err);
+    return nil;
+}
+
+func signals() -> error {
+    let received = os.signals([os.SIGUSR1, os.SIGINT]);
+    try os.kill(os.pid(), os.SIGUSR1);
+    println(received.recv() == os.SIGUSR1);
+    try os.kill(os.pid(), os.SIGINT);
+    select {
+        case s = received.recv(): { println(s); }
+    }
+    return nil;
+}
+
+func main() {
+    println(os.args().len(), os.env("NO_SUCH_VARIABLE") == "");
+    check("set_env", os.set_env("VLANG_TEST", "value") == nil);
+    print(try_output(["sh", "-c", "echo $VLANG_TEST"]));
+
+    let missing, err = os.read_file("/no/such/file");
+    println(missing.len(), err, err.kind() == os.NOT_FOUND);
+    let handle, denied = os.open("/tmp", "q");
+    println(handle, denied);
+    println(os.write_file("/no/such/file", ""), error("plain").kind());
+    let status, unknown = os.run(["no-such-program"]);
+    println(status, unknown);
+
+    let dir = f"/tmp/vlang_os_{os.pid()}";
+    check("mkdir", os.mkdir(dir) == nil);
+    println(os.mkdir(dir).kind() == os.EXISTS);
+    err = files(dir);
+    println("files", err);
+    check("rmdir", os.remove(dir) == nil);
+    check("chdir", os.chdir("/") == nil);
+    let here, e = os.cwd();
+    println(here, e);
+    println("processes", processes());
+    println("signals", signals());
+    let out = os.stdout();
+    print("before ");
+    check("write", out.write("after\n") == nil);
+    let closed, e2 = os.open("/dev/null", "r");
+    closed.close();
+    let data, e3 = closed.read(1);
+    println(e2, data.len(), e3);
+    println(std.format_time(86400 * 365, "%Y").len(), out.is_terminal());
+    os.exit(0);
+}
+
+func try_output(command: vector<string>) -> string {
+    let text, err = os.output(command);
+    if (err != nil) { eprintln(err); }
+    return text;
+}

@@ -1,11 +1,9 @@
-#define _POSIX_C_SOURCE 200809L
 #include "vlang_container.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/types.h>
 
 /* ===== String methods runtime =====
  * vLang strings are { i32 len, i8* data }.
@@ -109,31 +107,9 @@ int32_t vlang_string_contains(const char* haystack, int32_t haystack_len,
     return strstr(haystack, needle) ? 1 : 0;
 }
 
-/* 最近一次 readln / parse_int 是否成功，供 let line, ok = readln() 等形式使用 */
 static _Thread_local int32_t last_ok = 1;
 int32_t vlang_last_ok(void) { return last_ok; }
-
-/* 读取一行，不含行尾换行符；输入结束时返回空串并置 last_ok = 0 */
-char* vlang_readln(int32_t* out_len)
-{
-    fflush(stdout);  /* 使未换行的提示先显示出来 */
-    char* line = NULL;
-    size_t cap = 0;
-    VLANG_BLOCK_BEGIN();
-    ssize_t len = getline(&line, &cap, stdin);
-    VLANG_BLOCK_END();
-    last_ok = len >= 0;
-    if (len < 0) {
-        free(line);
-        line = (char*)calloc(1, 1);
-        len = 0;
-    }
-    if (len > 0 && line[len - 1] == '\n') len--;
-    if (len > 0 && line[len - 1] == '\r') len--;
-    line[len] = '\0';
-    *out_len = (int32_t)len;
-    return line;
-}
+void vlang_set_last_ok(int32_t ok) { last_ok = ok; }
 
 /* 十进制整数，允许首尾空白与正负号；其他内容或溢出时置 last_ok = 0 */
 int64_t vlang_parse_int(const char* s)

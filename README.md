@@ -19,8 +19,7 @@
 - **Static Typing & Inference**:
   - Built-in scalar types: `int` (`i32`), `i64`, `bool` (`i1`), `byte` (`i8`), `float` (`f32`), `void`, `string`, pointers (`*T`), arrays, classes, enums, and generic containers (`vector<T>`, `map<K, V>`, `deque<T>`, `queue<T>`, `channel<T>`).
   - Automatic right-hand-side type inference for `let x = expr;`.
-- **Built-in System Runtime (`import os;`)**:
-  - Command-line arguments (`os.argc()`, `os.argv(i)`), environment variables (`os.getenv(key)`), process control (`os.getpid()`, `os.spawn(path)`), working directory (`os.getcwd()`, `os.chdir(path)`), and file/directory I/O (`os.read_file`, `os.write_file`, `os.append_file`, `os.exists`, `os.is_dir`, `os.file_size`, `os.mkdir`, `os.remove`, `os.rename`, `os.list_dir`).
+- **Operating System Access (`import os;`)**: files, directories, processes, pipes, signals, and terminal control, with failures reported as `error` values.
 - **C FFI**: call C libraries with `extern "C" func` declarations.
 - **Cross-Compilation via LLVM**:
   - Supports LLVM 18–23 and `--target <triple>` (e.g., `--target riscv64-unknown-linux-musl -emit-ir`) for targeting `vOS` and other platforms.
@@ -45,7 +44,7 @@ func sum_even(limit: int) -> i64 {
 
 func main() {
     println("Hello from vLang!");
-    println(f"pid={os.getpid()} cwd={os.getcwd()} even_sum={sum_even(10)}");
+    println(f"pid={os.pid()} args={os.args().len()} even_sum={sum_even(10)}");
 }
 ```
 
@@ -101,8 +100,8 @@ func main() {
 import os;
 
 func load(path: string) -> (string, error) {
-    if (!os.exists(path)) { return "", error("not found: " + path); }
-    return os.read_file(path), nil;
+    if (path == "") { return "", error("no file given"); }
+    return os.read_file(path);
 }
 
 func line_count(path: string) -> (int, error) {
@@ -126,11 +125,11 @@ func main() -> int {
 - `let a, b = ...` reuses variables already declared in the same scope if their types match; at least one name must be new.
 - `try` requires the enclosing function to return `error` as its only or last result; the other results are returned as default values.
 - Discarding a returned `error` in a call statement produces a warning.
-- `error` is a class and can be extended: `class IoError extends error { ... }`.
+- `error` is a class and can be extended: `class IoError extends error { ... }`. `message()` returns its text and `kind()` a number that classifies it (0 unless overridden).
 
 ### `defer`
 
-`defer statement;` or `defer { ... }` runs when the enclosing block (not the function) is left, in reverse order, including through `return`, `break`, `continue`, and `try`. The body is evaluated at that point, after the return value has been computed. It cannot contain `return` or `try`. `std.exit` does not run deferred statements.
+`defer statement;` or `defer { ... }` runs when the enclosing block (not the function) is left, in reverse order, including through `return`, `break`, `continue`, and `try`. The body is evaluated at that point, after the return value has been computed. It cannot contain `return` or `try`. `os.exit` does not run deferred statements.
 
 ### Functions as values
 
@@ -180,6 +179,44 @@ func main() {
 ### Multiple files
 
 `import a.b;` looks for `a/b.vl` next to the importing file, then next to the main file. Members are accessed through the last segment: `b.func()`, `new b.Type()`, `b.ENUM_VALUE`. All top-level declarations are visible, cyclic imports are allowed, and imported files cannot contain `main`. `std`, `net`, and `os` are always the built-in modules.
+
+### The `os` module
+
+```vlang
+import os;
+
+func backup(path: string) -> error {
+    let info = try os.stat(path);
+    println(f"{path}: {info.size} bytes, mode {info.mode:o}");
+    try os.write_file(path + ".bak", try os.read_file(path));
+    return nil;
+}
+
+func main() {
+    for name in os.args() { print(name, ""); }
+    let err = backup("notes.txt");
+    if (err != nil && err.kind() == os.NOT_FOUND) { eprintln(err); }
+
+    let status, failed = os.run(["ls", "-l"]);          // waits, returns the exit status
+    let text, bad = os.output(["uname", "-s"]);         // captures the output
+
+    let interrupts = os.signals([os.SIGINT, os.SIGTERM]);
+    println("press Ctrl+C");
+    println("got signal", interrupts.recv());
+}
+```
+
+| Area | Members |
+|---|---|
+| Environment | `args`, `env`, `set_env`, `environ`, `cwd`, `chdir`, `pid`, `uid`, `user_name`, `group_name`, `exit` |
+| Whole files | `read_file`, `write_file`, `append_file` |
+| `File` | from `open(path, "r" \| "w" \| "a" \| "r+")`, `stdin()`, `stdout()`, `stderr()`; methods `read(max)`, `read_all`, `readln`, `write`, `seek`, `flush`, `is_terminal`, `close` |
+| File system | `stat`, `lstat` (a `Stat` with `size`, `mode`, `type`, `uid`, `gid`, `links`, `inode`, `mtime`, ...), `exists`, `is_dir`, `list_dir`, `mkdir`, `remove`, `rename`, `chmod`, `chown`, `symlink`, `link`, `readlink`, `set_times` |
+| Processes | `run`, `output`, `start(command, input, output)` (a `Process` with `pid`, `wait`, `kill`), `pipe`, `kill` |
+| Signals | `signals(list)` returns a channel that receives the listed signals instead of their default action |
+| Terminal | `terminal_size` (columns, rows), `raw_mode`, `restore_mode` |
+
+Functions that can fail return an `error` as their last result. Its `kind()` is one of `os.NOT_FOUND`, `os.EXISTS`, `os.PERMISSION`, `os.NOT_DIR`, `os.IS_DIR`, `os.NOT_EMPTY`, `os.INVALID`, `os.INTERRUPTED`, `os.BROKEN_PIPE`, `os.NO_SPACE`, or `os.OTHER`. `std` provides `time()` and `format_time(time, format)` for timestamps.
 
 ### Calling C libraries
 

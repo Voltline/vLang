@@ -149,7 +149,9 @@ char*   vlang_string_to_lower(const char* data, int32_t data_len, int32_t* out_l
 char*   vlang_string_replace(const char* data, int32_t data_len, const char* old_s, int32_t old_len, const char* new_s, int32_t new_len, int32_t* out_len);
 int32_t vlang_string_contains(const char* haystack, int32_t h_len, const char* needle, int32_t n_len);
 char*   vlang_readln(int32_t* out_len);
+/* 本线程最近一次 readln / parse_int 等调用是否成功 */
 int32_t vlang_last_ok(void);
+void    vlang_set_last_ok(int32_t ok);
 int64_t vlang_parse_int(const char* s);
 int32_t vlang_string_at(const char* data, int32_t len, int64_t index);
 char*   vlang_string_trim(const char* data, int32_t len, int32_t* out_len);
@@ -173,35 +175,62 @@ void    vlang_fmt_print(void* fmt, int32_t to_stderr);
 /* ===== Clock API ===== */
 
 float   vlang_clock_ms(void);  /* CLOCK_MONOTONIC 毫秒数 */
+int64_t vlang_time(void);      /* 1970 年以来的秒数 */
+char*   vlang_format_time(int64_t time, const char* format, int32_t* out_len); /* 本地时间，格式同 strftime */
 
 /* ===== Stdlib API ===== */
 
 void    vlang_sleep_ms(int ms);   /* 毫秒级休眠 */
-void    vlang_exit(int code);     /* 进程退出 */
 int     vlang_rand(void);         /* 伪随机整数 [0, RAND_MAX] */
 void    vlang_srand(int seed);    /* 设置随机种子 */
 
-/* ===== OS & Filesystem API (import os;) ===== */
+/* ===== os 模块的底层接口，约定见 vlang_os.c ===== */
 
+int32_t vlang_os_errno(void);
+char*   vlang_os_strerror(int32_t number, int32_t* out_len);
+int32_t vlang_os_error_kind(int32_t number);
 void    vlang_os_init_args(int32_t argc, char** argv);
-int32_t vlang_os_argc(void);
-char*   vlang_os_argv(int32_t idx, int32_t* out_len);
+void*   vlang_os_args(void);
 char*   vlang_os_getenv(const char* name, int32_t* out_len);
+void*   vlang_os_environ(void);
+int32_t vlang_os_setenv(const char* name, const char* value);
 int32_t vlang_os_getpid(void);
-char*   vlang_os_getcwd(int32_t* out_len);
+int32_t vlang_os_getuid(void);
 int32_t vlang_os_chdir(const char* path);
-char*   vlang_os_read_file(const char* path, int32_t* out_len);
-int32_t vlang_os_write_file(const char* path, const char* data, int32_t len);
-int32_t vlang_os_append_file(const char* path, const char* data, int32_t len);
-int32_t vlang_os_exists(const char* path);
-int32_t vlang_os_is_dir(const char* path);
-int32_t vlang_os_file_size(const char* path);
+void    vlang_os_exit(int32_t code);
+char*   vlang_os_user_name(int32_t uid, int32_t* out_len);
+char*   vlang_os_group_name(int32_t gid, int32_t* out_len);
+char*   vlang_os_getcwd(int32_t* out_len);
+int64_t vlang_os_stdio(int32_t fd);
+int64_t vlang_os_open(const char* path, const char* mode);
+void    vlang_os_file_close(int64_t handle);
+char*   vlang_os_file_read(int64_t handle, int32_t max, int32_t* out_len);
+char*   vlang_os_file_read_all(int64_t handle, int32_t* out_len);
+char*   vlang_os_file_readln(int64_t handle, int32_t* out_len);
+int32_t vlang_os_file_write(int64_t handle, const char* data, int32_t len);
+int32_t vlang_os_file_flush(int64_t handle);
+int32_t vlang_os_file_seek(int64_t handle, int64_t offset);
+int32_t vlang_os_file_is_terminal(int64_t handle);
+int32_t vlang_os_stat(const char* path, int32_t follow);
+int64_t vlang_os_stat_field(int32_t index);
+void*   vlang_os_list_dir(const char* path);
 int32_t vlang_os_mkdir(const char* path);
 int32_t vlang_os_remove(const char* path);
-int32_t vlang_os_rename(const char* old_path, const char* new_path);
-char*   vlang_os_list_dir(const char* path, int32_t* out_len);
-int32_t vlang_os_spawn(const char* path);
-char*   vlang_os_read_stdin(int32_t* out_len);
+int32_t vlang_os_rename(const char* from, const char* to);
+int32_t vlang_os_chmod(const char* path, int32_t mode);
+int32_t vlang_os_chown(const char* path, int32_t uid, int32_t gid);
+int32_t vlang_os_symlink(const char* target, const char* path);
+int32_t vlang_os_link(const char* target, const char* path);
+int32_t vlang_os_set_times(const char* path, int64_t atime, int64_t mtime);
+char*   vlang_os_readlink(const char* path, int32_t* out_len);
+int64_t vlang_os_pipe(void);
+int64_t vlang_os_pipe_writer(void);
+int32_t vlang_os_start(void* command, int64_t input, int64_t output);
+int32_t vlang_os_wait(int32_t pid);
+int32_t vlang_os_notify(void* channel, int32_t signal);
+int32_t vlang_os_kill(int32_t pid, int32_t signal);
+int32_t vlang_os_terminal_size(void);
+int32_t vlang_os_raw_mode(int32_t enable);
 
 #ifdef __cplusplus
 }

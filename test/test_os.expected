@@ -1,0 +1,33 @@
+1 true
+value
+0 /no/such/file: No such file or directory true
+nil /tmp: Invalid argument
+/no/such/file: No such file or directory 0
+0 no-such-program: No such file or directory
+true
+one
+two
+three 
+1:one 2:two 3:three 
+two 6
+13 640 true false 1 f
+2000
+2 a.txt true
+a.txt b.txt soft sub 
+true false true false
+true
+files nil
+/ nil
+0 7 137
+from child
+partial sh: exit status 3
+A PIPE 0 0 0
+143
+0 empty command
+processes nil
+true
+2
+signals nil
+before after
+nil 0 /dev/null: Bad file descriptor
+4 false

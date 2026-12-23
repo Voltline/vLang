@@ -24,6 +24,7 @@
 
 #include "ast.h"
 #include "errorReporter.h"
+#include "os_module.h"
 #include "semanticAnalysis.h"
 #include "parser.tab.hpp"
 
@@ -91,15 +92,26 @@ static std::unique_ptr<Program> parseFile(const std::string& path)
     return program;
 }
 
+static std::unique_ptr<Program> parseText(const std::string& name, const char* text)
+{
+    addBuiltinSource(name);
+    rootProgram = nullptr;
+    scanText(text);
+    yyparse();
+    std::unique_ptr<Program> program(rootProgram);
+    if (program) program->moduleName = name;
+    return program;
+}
+
 // 内建的 error 类型（可以继承以携带更多信息）与返回 error 的内置函数
 static std::unique_ptr<Program> parsePrelude()
 {
-    addBuiltinSource("<内建>");
-    rootProgram = nullptr;
-    scanText("class error {\n"
+    return parseText("error",
+             "class error {\n"
              "    let text: string;\n"
              "    error(text: string) { this.text = text; }\n"
              "    func message() -> string { return this.text; }\n"
+             "    func kind() -> int { return 0; }\n"
              "}\n"
              "func __error_text(e: error) -> string {\n"
              "    if (e == nil) { return \"nil\"; }\n"
@@ -114,10 +126,6 @@ static std::unique_ptr<Program> parsePrelude()
              "    let line = readln();\n"
              "    return line, __last_ok();\n"
              "}\n");
-    yyparse();
-    std::unique_ptr<Program> prelude(rootProgram);
-    if (prelude) prelude->moduleName = "error";
-    return prelude;
 }
 
 // 加载 import 的全部文件（含间接导入）。import a.b; 依次在导入方与主程序所在目录查找 a/b.vl
@@ -125,13 +133,23 @@ static void loadModules(Program& main, const std::string& mainFile)
 {
     namespace fs = std::filesystem;
     std::map<std::string, Program*> loaded{ { fs::weakly_canonical(mainFile).string(), &main } };
-    std::set<std::string> names{ "error" };
+    std::set<std::string> names{ "error", "os" };
     std::vector<std::pair<Program*, fs::path>> queue{ { &main, fs::path(mainFile).parent_path() } };
     const fs::path mainDir = fs::path(mainFile).parent_path();
     for (size_t next = 0; next < queue.size(); ++next) {
         auto [program, directory] = queue[next];
         for (auto& import : program->imports) {
-            if (import.path == "std" || import.path == "net" || import.path == "os") continue;
+            if (import.path == "std" || import.path == "net") continue;
+            if (import.path == "os") {
+                Program*& module = loaded["<os>"];
+                if (!module) {
+                    std::unique_ptr<Program> source = parseText("os", osModuleSource);
+                    module = source.get();
+                    if (source) main.modules.push_back(std::move(source));
+                }
+                import.module = module;
+                continue;
+            }
             std::string relative = import.path;
             std::replace(relative.begin(), relative.end(), '.', '/');
             fs::path file;

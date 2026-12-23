@@ -1,3 +1,4 @@
+import os;
 // Auto-test client: sends scripted messages for automated testing
 import net;
 import std;
@@ -6,7 +7,7 @@ func main() {
     let fd = net.tcp_connect("127.0.0.1", 10000);
     if (fd < 0) {
         println("Failed to connect");
-        std.exit(1);
+        os.exit(1);
     };
 
     // receive welcome
