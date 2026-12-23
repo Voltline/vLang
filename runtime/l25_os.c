@@ -7,6 +7,10 @@
 
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+/* macOS 在定义 _POSIX_C_SOURCE 后会隐藏 DT_DIR 等扩展，需显式开启 */
+#define _DARWIN_C_SOURCE
+#endif
 
 #include "l25_runtime.h"
 
