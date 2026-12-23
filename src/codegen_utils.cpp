@@ -1262,6 +1262,18 @@ void ensureGCRuntimeDeclared(CodeGenContext& ctx)
         ctx.module.getOrInsertFunction("l25_os_spawn",
             llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
     }
+    if (!ctx.module.getFunction("l25_os_read_stdin")) {
+        ctx.module.getOrInsertFunction("l25_os_read_stdin",
+            llvm::FunctionType::get(i8PtrTy, {i32PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_stoi")) {
+        ctx.module.getOrInsertFunction("l25_os_stoi",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("l25_os_print")) {
+        ctx.module.getOrInsertFunction("l25_os_print",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy, i32Ty}, false));
+    }
 }
 
 // ===== 根栈 push（通过函数调用，线程安全） =====

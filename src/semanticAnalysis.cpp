@@ -124,6 +124,9 @@ void SemanticAnalyzer::analyzeProgram(Program& program)
         registerBuiltin("os.rename",      "l25_os_rename",      {stringType, stringType}, intType);
         registerBuiltin("os.list_dir",    "l25_os_list_dir",    {stringType},             stringType);
         registerBuiltin("os.spawn",       "l25_os_spawn",       {stringType},             intType);
+        registerBuiltin("os.read_stdin",  "l25_os_read_stdin",  {},                       stringType);
+        registerBuiltin("os.stoi",        "l25_os_stoi",        {stringType},             intType);
+        registerBuiltin("os.print",       "l25_os_print",       {stringType},             intType);
     }
 
     // ===== 注册 extern func C FFI 函数 =====
