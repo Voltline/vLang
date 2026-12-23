@@ -305,3 +305,13 @@ int32_t vlang_string_eq(const char* a, int32_t a_len, const char* b, int32_t b_l
     if (!b) b_len = 0;
     return a_len == b_len && (a_len == 0 || memcmp(a, b, (size_t)a_len) == 0);
 }
+
+/* 逐字节比较大小：负数、0 或正数；前缀较小 */
+int32_t vlang_string_compare(const char* a, int32_t a_len, const char* b, int32_t b_len)
+{
+    if (!a) a_len = 0;
+    if (!b) b_len = 0;
+    const int32_t common = a_len < b_len ? a_len : b_len;
+    const int order = common ? memcmp(a, b, (size_t)common) : 0;
+    return order ? order : a_len - b_len;
+}

@@ -92,6 +92,8 @@ func main() {
 
 - `for x in ...` iterates over the elements of a `vector` or `deque`, the keys of a `map` (in no particular order), the bytes of a `string`, and the messages of a `channel` until it is closed.
 - `'a'` is a `byte`. `s[i]` returns the byte at `i` and aborts when out of range; strings cannot be modified in place.
+- Strings compare with `==`, `!=`, `<`, `<=`, `>`, and `>=`, byte by byte.
+- Escapes in strings and byte literals are `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'`, and `\xHH` (two hexadecimal digits), as in `"\x1b[1mbold\x1b[0m"`.
 - String methods: `len`, `trim`, `split`, `substr`, `find`, `contains`, `replace` (first occurrence), `to_upper`, `to_lower`, `char_at` (`-1` when out of range).
 
 ### Multiple return values, `error`, and `try`

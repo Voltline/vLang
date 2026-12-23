@@ -116,17 +116,19 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
             reportError("字符串只能与字符串比较");
             return nullptr;
         }
-        if (!isEq && !isNe) {
-            reportError("字符串仅支持 == 和 != 比较");
-            return nullptr;
-        }
         auto* ptrTy = llvm::PointerType::get(ctx.context, 0);
         auto* i32Ty = b.getInt32Ty();
-        llvm::Value* equal = b.CreateCall(
-            runtimeFn(ctx, "vlang_string_eq", i32Ty, { ptrTy, i32Ty, ptrTy, i32Ty }),
+        llvm::Value* result = b.CreateCall(
+            runtimeFn(ctx, isEq || isNe ? "vlang_string_eq" : "vlang_string_compare", i32Ty, { ptrTy, i32Ty, ptrTy, i32Ty }),
             { b.CreateExtractValue(lhsVal, 1), b.CreateExtractValue(lhsVal, 0),
-              b.CreateExtractValue(rhsVal, 1), b.CreateExtractValue(rhsVal, 0) }, "str.eq");
-        return isEq ? b.CreateIsNotNull(equal) : b.CreateIsNull(equal);
+              b.CreateExtractValue(rhsVal, 1), b.CreateExtractValue(rhsVal, 0) }, "str.cmp");
+        if (isEq) return b.CreateIsNotNull(result);
+        if (isNe) return b.CreateIsNull(result);
+        llvm::Value* zero = b.getInt32(0);
+        if (symbol == "<")  return b.CreateICmpSLT(result, zero);
+        if (symbol == "<=") return b.CreateICmpSLE(result, zero);
+        if (symbol == ">")  return b.CreateICmpSGT(result, zero);
+        return b.CreateICmpSGE(result, zero);
     }
     if (lhsTy->isAggregateType() || rhsTy->isAggregateType()) {
         reportError("类实例不支持比较");

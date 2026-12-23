@@ -159,6 +159,7 @@ void*   vlang_string_split(const char* data, int32_t len, const char* sep, int32
 char*   vlang_string_dup(const char* data, int32_t len);
 char*   vlang_string_concat(const char* a, int32_t a_len, const char* b, int32_t b_len, int32_t* out_len);
 int32_t vlang_string_eq(const char* a, int32_t a_len, const char* b, int32_t b_len);
+int32_t vlang_string_compare(const char* a, int32_t a_len, const char* b, int32_t b_len);
 
 /* 格式化缓冲区：new 之后依次追加，以 end（得到字符串）或 print（写出）结束。
  * align 为 '<'、'>' 或 0；type 为格式字母或 0；precision < 0 表示未指定 */

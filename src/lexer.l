@@ -59,6 +59,14 @@ static std::string unescape(const char* text, size_t size, bool isFormat)
             case 't': result += '\t'; break;
             case 'r': result += '\r'; break;
             case '0': result += '\0'; break;
+            case 'x': // \xHH：恰好两位十六进制数
+                if (i + 2 < size && isxdigit((unsigned char)text[i + 1]) && isxdigit((unsigned char)text[i + 2])) {
+                    result += static_cast<char>(std::stoi(std::string(text + i + 1, 2), nullptr, 16));
+                    i += 2;
+                } else {
+                    reportErrorAt("词法分析", yylloc.first_line, yylloc.first_column, "\\x 之后需要两位十六进制数，如 \\x1b");
+                }
+                break;
             default:  result += text[i]; break;
             }
         } else {
@@ -133,10 +141,10 @@ ident {letter}({letter}|[0-9])*
                 yylval.strval = new std::string(unescape(yytext + 1, yyleng - 2, false));
                 return STRING_LITERAL;
             }
-'([^'\\\n]|\\.)[\x80-\xBF]*'  {
+'([^'\\\n]|\\.|\\x[0-9a-fA-F]*)[\x80-\xBF]*'  {
                 updateLocationAndColumn();
                 const std::string value = unescape(yytext + 1, yyleng - 2, false);
-                if (value.size() != 1) {
+                if (value.size() > 1) {
                     reportErrorAt("词法分析", yylloc.first_line, yylloc.first_column, "字符字面量只能是一个字节，其他字符请使用字符串");
                 }
                 yylval.num = static_cast<unsigned char>(value[0]);

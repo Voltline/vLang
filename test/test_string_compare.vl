@@ -1,0 +1,20 @@
+// 字符串大小比较与 \xHH 转义
+func label(text: string) -> string { return text + "!"; }
+
+func main() {
+    println("a" < "b", "b" < "a", "a" < "a", "a" <= "a", "a" >= "a", "b" > "a");
+    println("ab" < "abc", "abc" > "ab", "" < "a", "" <= "", "Z" < "a", "10" < "9");
+    println("a\0b" > "a\0a", "\xc3\xa9" > "z");
+    println(label("x") < label("y"), label("x") >= label("y"));
+
+    let words = ["pear", "apple", "fig"];
+    let first = words[0];
+    for word in words {
+        if (word < first) { first = word; }
+    }
+    println(first);
+
+    println("\x41\x62\x7A", "\x41".len(), "\xc3\xa9");
+    println(f"\x5b{1 + 1}\x5D \x7bx\x7d", '\x41' == 'A', '\x1B' == "\x1b[0m"[0], '\xff' == "\xff"[0]);
+    println("\\x41");
+}
