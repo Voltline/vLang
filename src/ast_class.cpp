@@ -275,7 +275,7 @@ llvm::Value* MethodDecl::codeGen(CodeGenContext& ctx) const
     }
 
     // 处理 opt_return（方法末尾的返回值表达式）
-    if (!ctx.builder.GetInsertBlock()->getTerminator()) {
+    if (!hasBlockTerminator(ctx.builder.GetInsertBlock())) {
         llvm::Value* retVal = return_value ? return_value->codeGen(ctx) : nullptr;
 
         // 如果返回字符串变量，先将其数据置空以阻止清理释放返回值

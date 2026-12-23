@@ -1450,7 +1450,11 @@ llvm::Value* NewExpr::codeGen(CodeGenContext& ctx) const
             reportError("未找到匹配的构造函数：" + ctorName);
             return nullptr;
         }
+#if LLVM_VERSION_MAJOR >= 20
+        auto memsetFn = llvm::Intrinsic::getOrInsertDeclaration(
+#else
         auto memsetFn = llvm::Intrinsic::getDeclaration(
+#endif
             &ctx.module,
             llvm::Intrinsic::memset,
             { llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0), llvm::Type::getInt64Ty(ctx.context) }

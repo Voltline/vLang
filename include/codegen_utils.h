@@ -56,3 +56,12 @@ void emitGCScanFunction(CodeGenContext& ctx, const std::string& className);
 void emitInlineRootPush(llvm::Value* allocaAddr, CodeGenContext& ctx);
 // 根栈弹出一个条目（替代 l25_gc_remove_root 函数调用）
 void emitInlineRootPop(CodeGenContext& ctx);
+
+
+static inline bool hasBlockTerminator(const llvm::BasicBlock* bb) {
+#if LLVM_VERSION_MAJOR >= 23
+    return bb && bb->hasTerminator();
+#else
+    return bb && bb->getTerminator() != nullptr;
+#endif
+}
