@@ -133,6 +133,9 @@ int32_t l25_os_remove(const char* path);
 int32_t l25_os_rename(const char* old_path, const char* new_path);
 char*   l25_os_list_dir(const char* path, int32_t* out_len);
 int32_t l25_os_spawn(const char* path);
+char*   l25_os_read_stdin(int32_t* out_len);
+int32_t l25_os_stoi(const char* s);
+int32_t l25_os_print(const char* data, int32_t len);
 
 #ifdef __cplusplus
 }

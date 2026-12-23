@@ -281,3 +281,48 @@ int32_t l25_os_spawn(const char* path)
     return -1;
 #endif
 }
+
+char* l25_os_read_stdin(int32_t* out_len)
+{
+    size_t cap = 256;
+    size_t len = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf) {
+        if (out_len) *out_len = 0;
+        return NULL;
+    }
+
+    for (;;) {
+        if (len + 256 >= cap) {
+            cap *= 2;
+            char* nb = (char*)realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                if (out_len) *out_len = 0;
+                return NULL;
+            }
+            buf = nb;
+        }
+        size_t n = fread(buf + len, 1, cap - len - 1, stdin);
+        len += n;
+        if (n == 0) {
+            break;
+        }
+    }
+
+    buf[len] = '\0';
+    if (out_len) *out_len = (int32_t)len;
+    return buf;
+}
+
+int32_t l25_os_stoi(const char* s)
+{
+    if (!s) return 0;
+    return (int32_t)atoi(s);
+}
+
+int32_t l25_os_print(const char* data, int32_t len)
+{
+    if (!data || len <= 0) return 0;
+    return (int32_t)fwrite(data, 1, (size_t)len, stdout);
+}

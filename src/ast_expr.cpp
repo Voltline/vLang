@@ -953,6 +953,19 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
                 if (mname == "spawn") {
                     return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_spawn"), {strData(getArg(0))}, "os.spawn");
                 }
+                if (mname == "read_stdin") {
+                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "os.stdin.outlen");
+                    llvm::Value* data = ctx.builder.CreateCall(ctx.module.getFunction("l25_os_read_stdin"), {outLen}, "os.stdin.data");
+                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "os.stdin.len");
+                    return buildString(len, data);
+                }
+                if (mname == "stoi") {
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_stoi"), {strData(getArg(0))}, "os.stoi");
+                }
+                if (mname == "print") {
+                    llvm::Value* s = getArg(0);
+                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_print"), {strData(s), strLen(s)}, "os.print");
+                }
                 reportError("未知的系统方法：" + mname);
                 return nullptr;
             }
