@@ -3,6 +3,10 @@
 #include <string>
 #include <vector>
 #include <filesystem>
+#include <algorithm>
+#include <map>
+#include <memory>
+#include <set>
 
 #include <llvm/IR/Function.h>
 #include <llvm/IR/LLVMContext.h>
@@ -21,7 +25,9 @@
 #include "parser.tab.hpp"
 
 extern int yyparse();
-extern FILE* yyin;  // Bison/Flex 使用的输入流
+extern void scanFile(FILE* file);      // 从头扫描一个源文件
+extern void scanText(const char* text);
+extern bool usesBuiltinError;          // 源码中出现过 error
 Program* rootProgram = nullptr;
 bool hasError = false;
 
@@ -34,6 +40,92 @@ std::string findCommand(const std::vector<std::string>& candidates)
         }
     }
     return {};
+}
+
+// 解析一个源文件，失败时返回空指针（错误已报告）
+static std::unique_ptr<Program> parseFile(const std::string& path)
+{
+    FILE* input = fopen(path.c_str(), "r");
+    if (!input) {
+        std::cerr << "无法打开输入文件: " << path << "\n";
+        hasError = true;
+        return nullptr;
+    }
+    rootProgram = nullptr;
+    if (loadSourceFile(path)) {
+        scanFile(input);
+        yyparse();
+    } else {
+        hasError = true;
+    }
+    fclose(input);
+    std::unique_ptr<Program> program(rootProgram);
+    if (!program) hasError = true;
+    return program;
+}
+
+// 内建的 error 类型：可以继承以携带更多信息
+static std::unique_ptr<Program> parsePrelude()
+{
+    addBuiltinSource("<内建>");
+    rootProgram = nullptr;
+    scanText("class error {\n"
+             "    let text: string;\n"
+             "    error(text: string) { this.text = text; }\n"
+             "    func message() -> string { return this.text; }\n"
+             "}\n");
+    yyparse();
+    std::unique_ptr<Program> prelude(rootProgram);
+    if (prelude) prelude->moduleName = "error";
+    return prelude;
+}
+
+// 加载 import 的全部文件（含间接导入）。import a.b; 依次在导入方与主程序所在目录查找 a/b.vl、a/b.l25
+static void loadModules(Program& main, const std::string& mainFile)
+{
+    namespace fs = std::filesystem;
+    std::map<std::string, Program*> loaded{ { fs::weakly_canonical(mainFile).string(), &main } };
+    std::set<std::string> names{ "error" };
+    std::vector<std::pair<Program*, fs::path>> queue{ { &main, fs::path(mainFile).parent_path() } };
+    const fs::path mainDir = fs::path(mainFile).parent_path();
+    for (size_t next = 0; next < queue.size(); ++next) {
+        auto [program, directory] = queue[next];
+        for (auto& import : program->imports) {
+            if (import.path == "std" || import.path == "net" || import.path == "os") continue;
+            std::string relative = import.path;
+            std::replace(relative.begin(), relative.end(), '.', '/');
+            fs::path file;
+            for (const auto& base : { directory, mainDir }) {
+                for (const char* extension : { ".vl", ".l25" }) {
+                    if (file.empty() && fs::is_regular_file(base / (relative + extension))) file = base / (relative + extension);
+                }
+            }
+            currentFileId = program->fileId;
+            if (file.empty()) {
+                reportErrorAt("语义分析", import.lineno, import.column,
+                              "未知的模块：" + import.path + "（可用：std、net、os，或同目录下的 " + relative + ".vl）");
+                continue;
+            }
+            const std::string key = fs::weakly_canonical(file).string();
+            auto known = loaded.find(key);
+            if (known != loaded.end()) {
+                if (known->second == &main) {
+                    reportErrorAt("语义分析", import.lineno, import.column, "不能导入主程序所在的文件：" + import.path);
+                } else {
+                    import.module = known->second;
+                }
+                continue;
+            }
+            std::unique_ptr<Program> module = parseFile(file.string());
+            if (!module) continue;
+            // 不同目录下的同名模块以后缀区分
+            module->moduleName = import.path;
+            for (int i = 2; !names.insert(module->moduleName).second; ++i) module->moduleName = import.path + "_" + std::to_string(i);
+            import.module = loaded[key] = module.get();
+            queue.emplace_back(module.get(), file.parent_path());
+            main.modules.push_back(std::move(module));
+        }
+    }
 }
 
 int main(int argc, const char* argv[]) 
@@ -91,32 +183,23 @@ int main(int argc, const char* argv[])
         return 1;
     }
 
-    // 打开源文件
-    FILE* input = fopen(inputFile.c_str(), "r");
-    if (!input) {
-        std::cerr << "无法打开输入文件: " << inputFile << "\n";
-        return 1;
+    // 解析主程序及其导入的文件
+    std::unique_ptr<Program> program = parseFile(inputFile);
+    if (program && !hasError) loadModules(*program, inputFile);
+    if (program && usesBuiltinError) {
+        if (auto prelude = parsePrelude()) program->modules.insert(program->modules.begin(), std::move(prelude));
     }
-    if (!loadSourceFile(inputFile)) {
-        fclose(input);
-        return 1;
-    }
-    yyin = input;
 
-    // 开始解析
-    yyparse();
-    fclose(input);
-
-    if (!rootProgram || hasError) {
+    if (!program || hasError) {
         std::cerr << "语法解析失败，停止\n";
         return 1;
     }
 
     if (emitAST)
-        rootProgram->print();
+        program->print();
 
     SemanticAnalyzer analyzer;
-    analyzer.analyze(*rootProgram);
+    analyzer.analyze(*program);
 
     if (hasError) {
         std::cerr << "语义分析失败，停止\n";
@@ -140,14 +223,14 @@ int main(int argc, const char* argv[])
     module.setDataLayout("e-i64:64-i128:128-n32:64-S128");
     CodeGenContext ctx{ context, module, builder };
 
-    llvm::Value* val = rootProgram->codeGen(ctx);
+    llvm::Value* val = program->codeGen(ctx);
     if (!val || hasError) {
         std::cerr << "IR生成失败，停止\n";
         return 1;
     }
 
-    if (emitScope && rootProgram->scope)
-        rootProgram->scope->print();
+    if (emitScope && program->scope)
+        program->scope->print();
 
     if (emitIR || emitBC || outputFile.ends_with(".ll") || outputFile.ends_with(".bc")) {
         std::error_code EC;
@@ -212,7 +295,5 @@ int main(int argc, const char* argv[])
         std::filesystem::remove(bcFile);
     }
 
-
-    delete rootProgram;
     return 0;
 }

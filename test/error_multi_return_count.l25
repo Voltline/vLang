@@ -1,0 +1,6 @@
+// 应当报错
+func g() -> (int, int) {
+    return 1;
+}
+
+main { }

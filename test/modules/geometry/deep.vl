@@ -1,0 +1,6 @@
+// 由 utils 导入，并反向导入 utils（从主程序目录查找）
+import modules.utils;
+
+func level() -> int {
+    return 7 + utils.bias();
+}

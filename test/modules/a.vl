@@ -1,0 +1,40 @@
+// 与 b 互相导入
+import b;
+import geometry.c;
+
+class Base {
+    let id: int;
+    Base(i: int) {
+        this.id = i;
+        this.init();
+    }
+
+    func init() {
+        this.id += 1;
+    }
+
+    func peer() -> *b.Peer {
+        return new b.Peer(this);
+    }
+
+    ~Base() {
+        output("~Base", this.id);
+    }
+}
+
+func even(n: int) -> bool {
+    if (n == 0) {
+        return true;
+    }
+
+    return b.odd(n - 1);
+}
+
+func run(n: int) -> int {
+    let ch: channel<int, 2>;
+    spawn {
+        ch.send(c.twice(n));
+    }
+
+    return ch.recv();
+}

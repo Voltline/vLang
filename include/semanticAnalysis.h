@@ -11,48 +11,94 @@ public:
     void analyze(Program& program);
     std::unique_ptr<Scope> rootScope = nullptr;
 private:
-    // 会产生独立执行环境的代码块：嵌套函数（按引用捕获）与 spawn 块（按值捕获）
+    // 会产生独立执行环境的代码块：嵌套函数（按引用捕获）、spawn 块与匿名函数（按值捕获）
     struct CaptureFrame {
         Scope* scope;
         std::vector<SymbolInfo*>* captures;
-        bool byReference;
+        bool shared; // 捕获的变量可能在其他代码执行期间被改写：按引用捕获，或存放在匿名函数对象中
     };
     // 一次函数调用及其所在的捕获帧：调用方需要能提供被调函数捕获的变量
     struct CallSite {
         std::vector<CaptureFrame> frames;
         const Func* callee;
     };
-    enum class ReturnKind { None, Plain, Value }; // 不可 return / 仅 return; / 可带返回值
+    // 具名函数作为值使用：捕获分析结束后才能确定它是否依赖外层变量
+    struct FunctionUse {
+        const ASTNode* node;
+        const Func* function;
+    };
+    enum class ReturnKind { None, Plain, Value, Defer }; // 不可 return / 仅 return; / 可带返回值 / defer 语句体
 
     Scope* currentScope = nullptr;
     int loopDepth = 0; // 循环嵌套深度（用于 break 校验）
     ReturnKind returnKind = ReturnKind::None;
+    TypeInfo returnType; // 当前函数的返回类型，仅 ReturnKind::Value 时有意义
     std::vector<CaptureFrame> captureFrames;
     std::vector<CallSite> callSites;
+    std::vector<FunctionUse> functionUses;
     std::unordered_map<SymbolInfo*, Scope*> capturedFrom; // 被捕获符号的声明作用域
     std::unordered_map<std::string, ClassDecl*> classDecls; // 已注册的类声明
+    std::unordered_map<std::string, SymbolInfo*> classSymbols; // 类的唯一名称 → 符号
+    Scope* moduleScope = nullptr;  // 正在分析的源文件的顶层作用域
     ClassDecl* currentClass = nullptr;
+    const Expr* leadingSuper = nullptr; // 当前构造函数开头的 super(...)
     Scope* classScope = nullptr; // 当前类的字段作用域
 
+    // ===== 声明阶段：对全部源文件依次执行，之后才分析代码体 =====
+    void registerBuiltins();
+    void importBuiltinModule(const std::string& name);
+    void declareModule(Program& module);
+    void linkImports(Program& module);
+    void registerClasses(const std::vector<Program*>& modules);
+    void registerClass(ClassDecl& cls);
+    void resolveSignatures(Program& module);
+    void checkClassLayouts(const std::vector<ClassDecl*>& classes);
+    // 切换到某个源文件的顶层作用域
+    void enterModule(Program& module);
+
+    // 把类型中的类名解析为全局唯一的名称；allowTuple：允许多返回值
+    void resolveType(const ASTNode& node, TypeInfo& type, bool allowTuple = false);
+    SymbolInfo* resolveClass(const std::string& name);
+    void resolveParams(const ParamList* params);
+
+    void analyzeModule(Program& module);
     void analyzeClass(ClassDecl& cls);
     void analyzeMember(ASTNode& member, Scope*& bodyScope, ParamList* params, StmtList* body,
-                       Expr* returnValue, ReturnKind kind);
-    void checkClassLayouts(Program& program);
+                       Expr* returnValue, ReturnKind kind, const TypeInfo& type = TypeInfo());
+    void analyzeCtorStart(CtorDecl& ctor);
 
-    void analyzeProgram(Program& program);
     void analyzeFunc(Func& func);
     void analyzeSpawn(SpawnStmt& spawn);
+    void analyzeLambda(LambdaExpr& lambda);
+    void analyzeDefer(DeferStmt& defer);
+    // 在新的捕获环境中分析函数体
+    void analyzeBody(Scope*& bodyScope, std::vector<SymbolInfo*>& captures, bool shared, const ParamList* params,
+                     const StmtList* body, ReturnKind kind, const TypeInfo& type);
     void analyzeSelect(SelectStmt& select);
+    void analyzeReturn(ReturnStmt& stmt);
+    void analyzeMultiDeclare(MultiDeclareStmt& stmt);
+    void analyzeMultiAssign(MultiAssignStmt& stmt);
+    TypeInfo analyzeMultiValue(const ASTNode& node, Expr& expr, size_t count);
     void analyzeStmt(Stmt& stmt);
     void analyzeStmts(const StmtList* list);
     void analyzeExpr(Expr& expr);
+    void analyzeTry(TryExpr& expr);
+    void analyzeSuper(SuperCallExpr& call);
+    void analyzeNew(NewExpr& expr);
+    void analyzeMemberAccess(MemberAccessExpr& member);
     void analyzeIdent(IdentExpr& ident);
+    void useFunctionAsValue(const ASTNode& node, SymbolInfo& function);
     void analyzeArgs(const ASTNode& node, const ArgList* args, const std::vector<TypeInfo>* paramTypes);
-    void analyzeCall(const ASTNode& node, const std::string& name, const ArgList* args);
-    void analyzeMethodCall(const MethodCallExpr& call);
+    void analyzeCall(FuncCallExpr& call);
+    void analyzeFunctionCall(const ASTNode& node, SymbolInfo& function, const std::string& name, const ArgList* args);
+    void analyzeValueCall(const ASTNode& node, const TypeInfo& type, const ArgList* args);
+    void analyzeMethodCall(MethodCallExpr& call);
     void analyzeTarget(Expr& target, const std::string& message); // 将被写入的左值
     TypeInfo analyzeChannel(Expr& channel, const ASTNode& node, const std::string& message);
     void analyzeBoolExpr(BoolExpr& boolExpr);
+    // name 是导入的模块时返回其中的成员，否则返回 nullptr
+    SymbolInfo* moduleMember(const Expr* target, const std::string& member);
+    const std::vector<TypeInfo>* findCtor(const std::string& className, size_t paramCount) const;
 
     void addCapture(const std::vector<CaptureFrame>& frames, SymbolInfo* symbol, Scope* declScope);
     void resolveIndirectCaptures();

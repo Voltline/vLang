@@ -1,0 +1,44 @@
+// 多文件：模块成员、同名符号隔离与跨文件继承
+import modules.utils;
+import modules.net.http;
+import os;
+
+class Point {
+    let z: int;
+}
+
+class P3 extends utils.Point {
+    let z: int;
+    P3() {
+        super(1, 2);
+        this.z = 3;
+    }
+}
+
+func bias() -> int {
+    return -1;
+}
+
+main {
+    output(utils.trim("x"), http.get("/"), bias(), utils.bias(), utils.d());
+    let p = new utils.Point(3, 4);
+    output(p.sum(), typename(p));
+    let q: *utils.Point = p.twin();
+    output(q.x);
+    let c = new http.Client();
+    c.hit();
+    output(c.hit());
+    let l: Point;
+    l.z = 5;
+    output(l.z, typename(l));
+    let r, e = utils.parse("");
+    output(r == nil, e.message());
+    let f = utils.trim;
+    output(f("v"), utils.GREEN);
+    let vs: vector<utils.Point>;
+    let pp: *utils.Point = new P3();
+    output(pp.sum());
+    let ps: map<string, *utils.Point>;
+    ps["a"] = pp;
+    output(ps["a"].y);
+}
