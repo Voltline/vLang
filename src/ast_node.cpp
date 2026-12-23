@@ -166,7 +166,7 @@ llvm::Value* StmtList::codeGen(CodeGenContext& ctx) const
     ctx.currentBlock = ctx.builder.GetInsertBlock(); // 初始插入点
 
     for (auto& stmt : stmts) {
-        if (ctx.currentBlock->getTerminator()) {
+        if (hasBlockTerminator(ctx.currentBlock)) {
             // 该块已终结，不再插入后续语句
             break;
         }

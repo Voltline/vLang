@@ -57,7 +57,11 @@ llvm::Value* DeclareStmt::codeGen(CodeGenContext& ctx) const
         }
     } else if (typeInfo.kind == SymbolKind::Array && typeInfo.pointerLevel == 0) {
         // 类型参数列表：i8* 和 i64
+#if LLVM_VERSION_MAJOR >= 20
+        auto memsetFn = llvm::Intrinsic::getOrInsertDeclaration(
+#else
         auto memsetFn = llvm::Intrinsic::getDeclaration(
+#endif
             &ctx.module,
             llvm::Intrinsic::memset,
             {
@@ -358,7 +362,7 @@ llvm::Value* IfStmt::codeGen(CodeGenContext& ctx) const
     ctx.pushCleanupScope();
     if_body->codeGen(ctx);
 
-    if (!ctx.currentBlock->getTerminator()) {
+    if (!hasBlockTerminator(ctx.currentBlock)) {
         ctx.builder.SetInsertPoint(ctx.currentBlock);
         emitScopeCleanup(ctx);
         ctx.builder.CreateBr(merge);
@@ -373,7 +377,7 @@ llvm::Value* IfStmt::codeGen(CodeGenContext& ctx) const
         ctx.pushCleanupScope();
         else_body->codeGen(ctx);
 
-        if (!ctx.currentBlock->getTerminator()) {
+        if (!hasBlockTerminator(ctx.currentBlock)) {
             ctx.builder.SetInsertPoint(ctx.currentBlock);
             emitScopeCleanup(ctx);
             ctx.builder.CreateBr(merge);
@@ -434,7 +438,7 @@ llvm::Value* WhileStmt::codeGen(CodeGenContext& ctx) const
     ctx.pushCleanupScope();
     loop_body->codeGen(ctx);
 
-    if (!ctx.currentBlock->getTerminator()) {
+    if (!hasBlockTerminator(ctx.currentBlock)) {
         ctx.builder.SetInsertPoint(ctx.currentBlock);
         emitScopeCleanup(ctx);
         ctx.builder.CreateBr(condBlock);
@@ -506,7 +510,7 @@ llvm::Value* ForStmt::codeGen(CodeGenContext& ctx) const
     ctx.pushCleanupScope();
     loop_body->codeGen(ctx);
 
-    if (!ctx.currentBlock->getTerminator()) {
+    if (!hasBlockTerminator(ctx.currentBlock)) {
         ctx.builder.SetInsertPoint(ctx.currentBlock);
         emitScopeCleanup(ctx);
         ctx.builder.CreateBr(stepBlock);
@@ -741,7 +745,7 @@ llvm::Value* ForRangeChannelStmt::codeGen(CodeGenContext& ctx) const
     ctx.pushCleanupScope();
     body->codeGen(ctx);
 
-    if (!ctx.currentBlock->getTerminator()) {
+    if (!hasBlockTerminator(ctx.currentBlock)) {
         ctx.builder.SetInsertPoint(ctx.currentBlock);
         emitScopeCleanup(ctx);
         ctx.builder.CreateBr(condBlock);
@@ -1340,7 +1344,7 @@ llvm::Value* SelectStmt::codeGen(CodeGenContext& ctx) const
 
             ctx.pushCleanupScope();
             cases[i]->body->codeGen(ctx);
-            if (!ctx.currentBlock->getTerminator()) {
+            if (!hasBlockTerminator(ctx.currentBlock)) {
                 emitScopeCleanup(ctx);
                 ctx.builder.CreateBr(afterBlock);
             } else {
@@ -1367,7 +1371,7 @@ llvm::Value* SelectStmt::codeGen(CodeGenContext& ctx) const
 
             ctx.pushCleanupScope();
             cases[i]->body->codeGen(ctx);
-            if (!ctx.currentBlock->getTerminator()) {
+            if (!hasBlockTerminator(ctx.currentBlock)) {
                 emitScopeCleanup(ctx);
                 ctx.builder.CreateBr(afterBlock);
             } else {
@@ -1391,7 +1395,7 @@ llvm::Value* SelectStmt::codeGen(CodeGenContext& ctx) const
 
         ctx.pushCleanupScope();
         cases[defaultIdx]->body->codeGen(ctx);
-        if (!ctx.currentBlock->getTerminator()) {
+        if (!hasBlockTerminator(ctx.currentBlock)) {
             emitScopeCleanup(ctx);
             ctx.builder.CreateBr(afterBlock);
         } else {

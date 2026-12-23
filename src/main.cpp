@@ -9,6 +9,8 @@
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Module.h>
 #include <llvm/TargetParser/Host.h>
+#include <llvm/TargetParser/Triple.h>
+#include <llvm/Config/llvm-config.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
@@ -38,6 +40,7 @@ int main(int argc, const char* argv[])
 {
     std::string inputFile;
     std::string outputFile = "a.out";
+    std::string targetTriple;
     bool emitAST = false;
     bool emitScope = false;
     bool emitIR = false;
@@ -53,6 +56,7 @@ int main(int argc, const char* argv[])
                       << "  -emit-scope    输出作用域信息\n"
                       << "  -emit-ir       输出 LLVM IR (.ll)\n"
                       << "  -emit-bc       输出 LLVM Bitcode (.bc)\n"
+                      << "  --target <t>   指定目标平台 Triple（用于交叉编译）\n"
                       << "  -o <file>      指定输出文件名\n"
                       << "  -help          显示此帮助信息\n";
             return 0;
@@ -69,6 +73,9 @@ int main(int argc, const char* argv[])
         else if (arg == "-emit-bc") emitBC = true;
         else if (arg == "-o" && i + 1 < argc) {
             outputFile = argv[++i];
+        }
+        else if ((arg == "--target" || arg == "-target") && i + 1 < argc) {
+            targetTriple = argv[++i];
         }
         else if (inputFile.empty() && std::filesystem::exists(arg)) {
             inputFile = arg;
@@ -122,7 +129,12 @@ int main(int argc, const char* argv[])
     // 使用输入文件名作为 module 名
     llvm::Module module(std::filesystem::path(inputFile).filename().string(), context);
     // 修改Triple信息以适应平台
-    module.setTargetTriple(llvm::sys::getDefaultTargetTriple());
+    std::string resolvedTriple = targetTriple.empty() ? llvm::sys::getDefaultTargetTriple() : targetTriple;
+#if LLVM_VERSION_MAJOR >= 21
+    module.setTargetTriple(llvm::Triple(resolvedTriple));
+#else
+    module.setTargetTriple(resolvedTriple);
+#endif
     CodeGenContext ctx{ context, module, builder };
 
     llvm::Value* val = rootProgram->codeGen(ctx);
