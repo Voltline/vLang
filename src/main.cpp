@@ -135,6 +135,9 @@ int main(int argc, const char* argv[])
 #else
     module.setTargetTriple(resolvedTriple);
 #endif
+    // 默认布局中 i64 仅按 4 字节对齐，与实际目标不符，会使含 i64 字段的对象尺寸偏小。
+    // 支持的目标均为 64 位小端；clang / llc 会在后端替换为目标的完整布局。
+    module.setDataLayout("e-i64:64-i128:128-n32:64-S128");
     CodeGenContext ctx{ context, module, builder };
 
     llvm::Value* val = rootProgram->codeGen(ctx);

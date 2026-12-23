@@ -91,10 +91,11 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
         return phi;
     }
 
-    // ===== 比较运算（原有逻辑）=====
+    // ===== 比较运算 =====
+    auto& b = ctx.builder;
     llvm::Value* lhsVal = lhs->codeGen(ctx);
+    lhsVal = stabilize(lhsVal, lhs.get(), mayRunCode(rhs.get()), ctx);
     llvm::Value* rhsVal = rhs->codeGen(ctx);
-
     if (!lhsVal || !rhsVal) {
         reportError("布尔表达式左右子表达式生成失败");
         return nullptr;
@@ -102,96 +103,65 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
 
     llvm::Type* lhsTy = lhsVal->getType();
     llvm::Type* rhsTy = rhsVal->getType();
+    const bool isEq = symbol == "==", isNe = symbol == "!=";
 
-    // 字符串比较
+    // 字符串按内容比较
     llvm::StructType* strTy = getL25StringType(ctx.context);
-    bool lhsIsStr = (lhsTy == strTy);
-    bool rhsIsStr = (rhsTy == strTy);
-    if (lhsIsStr || rhsIsStr) {
-        if (!lhsIsStr || !rhsIsStr) {
+    if (lhsTy == strTy || rhsTy == strTy) {
+        if (lhsTy != rhsTy) {
             reportError("字符串只能与字符串比较");
             return nullptr;
         }
-        if (symbol != "==" && symbol != "!=") {
+        if (!isEq && !isNe) {
             reportError("字符串仅支持 == 和 != 比较");
             return nullptr;
         }
-        ensureStringRuntimeDeclared(ctx);
-        llvm::Value* lhsData = ctx.builder.CreateExtractValue(lhsVal, 1, "lhs_str_data");
-        llvm::Value* rhsData = ctx.builder.CreateExtractValue(rhsVal, 1, "rhs_str_data");
-        llvm::Value* cmpResult = ctx.builder.CreateCall(
-            ctx.module.getFunction("strcmp"), { lhsData, rhsData }, "strcmp_result");
-        if (symbol == "==") {
-            return ctx.builder.CreateICmpEQ(cmpResult,
-                llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0), "str_eq");
-        } else {
-            return ctx.builder.CreateICmpNE(cmpResult,
-                llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0), "str_ne");
-        }
+        auto* ptrTy = llvm::PointerType::get(ctx.context, 0);
+        auto* i32Ty = b.getInt32Ty();
+        llvm::Value* equal = b.CreateCall(
+            runtimeFn(ctx, "l25_string_eq", i32Ty, { ptrTy, i32Ty, ptrTy, i32Ty }),
+            { b.CreateExtractValue(lhsVal, 1), b.CreateExtractValue(lhsVal, 0),
+              b.CreateExtractValue(rhsVal, 1), b.CreateExtractValue(rhsVal, 0) }, "str.eq");
+        return isEq ? b.CreateIsNotNull(equal) : b.CreateIsNull(equal);
     }
-
-    bool useFloat = lhsTy->isFloatingPointTy() || rhsTy->isFloatingPointTy();
-    bool usePointer = lhsTy->isPointerTy() || rhsTy->isPointerTy();
-
-    if (usePointer && !useFloat) {
-        llvm::Type* targetPtrTy = lhsTy->isPointerTy() ? lhsTy : rhsTy;
-        lhsVal = castValueToType(lhsVal, targetPtrTy, ctx);
-        rhsVal = castValueToType(rhsVal, targetPtrTy, ctx);
-        if (!lhsVal || !rhsVal) {
-            reportError("布尔表达式左右子表达式生成失败");
-            return nullptr;
-        }
-        if (symbol == "==") {
-            return ctx.builder.CreateICmpEQ(lhsVal, rhsVal, "ptr_cmpeq");
-        } else if (symbol == "!=") {
-            return ctx.builder.CreateICmpNE(lhsVal, rhsVal, "ptr_cmpne");
-        }
-        reportError("指针仅支持==和!=比较");
+    if (lhsTy->isAggregateType() || rhsTy->isAggregateType()) {
+        reportError("类实例不支持比较");
         return nullptr;
     }
 
-    if (useFloat) {
-        lhsVal = castValueToType(lhsVal, llvm::Type::getFloatTy(ctx.context), ctx);
-        rhsVal = castValueToType(rhsVal, llvm::Type::getFloatTy(ctx.context), ctx);
-        if (symbol == "==") {
-            return ctx.builder.CreateFCmpOEQ(lhsVal, rhsVal, "fcmp_eq");
-        } else if (symbol == "!=") {
-            return ctx.builder.CreateFCmpONE(lhsVal, rhsVal, "fcmp_ne");
-        } else if (symbol == "<") {
-            return ctx.builder.CreateFCmpOLT(lhsVal, rhsVal, "fcmp_lt");
-        } else if (symbol == "<=") {
-            return ctx.builder.CreateFCmpOLE(lhsVal, rhsVal, "fcmp_le");
-        } else if (symbol == ">") {
-            return ctx.builder.CreateFCmpOGT(lhsVal, rhsVal, "fcmp_gt");
-        } else if (symbol == ">=") {
-            return ctx.builder.CreateFCmpOGE(lhsVal, rhsVal, "fcmp_ge");
-        }
+    if (lhsTy->isFloatingPointTy() || rhsTy->isFloatingPointTy()) {
+        lhsVal = castValueToType(lhsVal, b.getFloatTy(), ctx);
+        rhsVal = castValueToType(rhsVal, b.getFloatTy(), ctx);
+        if (isEq) return b.CreateFCmpOEQ(lhsVal, rhsVal, "fcmp_eq");
+        if (isNe) return b.CreateFCmpUNE(lhsVal, rhsVal, "fcmp_ne");
+        if (symbol == "<")  return b.CreateFCmpOLT(lhsVal, rhsVal, "fcmp_lt");
+        if (symbol == "<=") return b.CreateFCmpOLE(lhsVal, rhsVal, "fcmp_le");
+        if (symbol == ">")  return b.CreateFCmpOGT(lhsVal, rhsVal, "fcmp_gt");
+        if (symbol == ">=") return b.CreateFCmpOGE(lhsVal, rhsVal, "fcmp_ge");
         reportError("不支持的布尔操作符");
         return nullptr;
     }
 
-    lhsVal = castValueToType(lhsVal, llvm::Type::getInt32Ty(ctx.context), ctx);
-    rhsVal = castValueToType(rhsVal, llvm::Type::getInt32Ty(ctx.context), ctx);
-    if (symbol == "==") {
-        return ctx.builder.CreateICmpEQ(lhsVal, rhsVal, "cmpeq");
-    } else if (symbol == "!=") {
-        return ctx.builder.CreateICmpNE(lhsVal, rhsVal, "cmpne");
-    } else if (symbol == "<") {
-        return ctx.builder.CreateICmpSLT(lhsVal, rhsVal, "cmplt");
-    } else if (symbol == "<=") {
-        return ctx.builder.CreateICmpSLE(lhsVal, rhsVal, "cmple");
-    } else if (symbol == ">") {
-        return ctx.builder.CreateICmpSGT(lhsVal, rhsVal, "cmpgt");
-    } else if (symbol == ">=") {
-        return ctx.builder.CreateICmpSGE(lhsVal, rhsVal, "cmpge");
+    const bool usePointer = lhsTy->isPointerTy() || rhsTy->isPointerTy();
+    if (usePointer && !isEq && !isNe) {
+        reportError("指针仅支持==和!=比较");
+        return nullptr;
     }
-
+    llvm::Type* commonTy = usePointer ? llvm::PointerType::get(ctx.context, 0) : promotedIntType(lhsVal, rhsVal, ctx);
+    lhsVal = castValueToType(lhsVal, commonTy, ctx);
+    rhsVal = castValueToType(rhsVal, commonTy, ctx);
+    if (isEq) return b.CreateICmpEQ(lhsVal, rhsVal, "cmpeq");
+    if (isNe) return b.CreateICmpNE(lhsVal, rhsVal, "cmpne");
+    if (symbol == "<")  return b.CreateICmpSLT(lhsVal, rhsVal, "cmplt");
+    if (symbol == "<=") return b.CreateICmpSLE(lhsVal, rhsVal, "cmple");
+    if (symbol == ">")  return b.CreateICmpSGT(lhsVal, rhsVal, "cmpgt");
+    if (symbol == ">=") return b.CreateICmpSGE(lhsVal, rhsVal, "cmpge");
     reportError("不支持的布尔操作符");
     return nullptr;
 }
 
 // ===== 整数常量节点 =====
-NumberExpr::NumberExpr(int val) : value(val) {}
+NumberExpr::NumberExpr(int64_t val) : value(val) {}
 
 void NumberExpr::print(int indent) const
 {
@@ -200,7 +170,10 @@ void NumberExpr::print(int indent) const
 
 llvm::Value* NumberExpr::codeGen(CodeGenContext& ctx) const
 {
-    return llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), value);
+    // 超出 int 范围的字面量为 i64
+    bool wide = value != static_cast<int32_t>(value);
+    llvm::Type* ty = wide ? ctx.builder.getInt64Ty() : ctx.builder.getInt32Ty();
+    return llvm::ConstantInt::get(ty, static_cast<uint64_t>(value), true);
 }
 
 // ===== 浮点常量节点 =====
@@ -239,18 +212,15 @@ void UnaryExpr::print(int indent) const
 
 llvm::Value* UnaryExpr::codeGen(CodeGenContext& ctx) const
 {
-    llvm::Value* RHS = rhs->codeGen(ctx);
-    switch (op) {
-    case '+':
-        return RHS;
-    case '-':
-        if (RHS->getType()->isFloatingPointTy()) {
-            return ctx.builder.CreateFNeg(RHS);
-        }
-        return ctx.builder.CreateNeg(RHS);
-    default:
+    llvm::Value* val = rhs->codeGen(ctx);
+    if (!val) return nullptr;
+    if (val->getType()->isAggregateType() || val->getType()->isPointerTy()) {
+        reportError("一元运算仅支持数值类型");
         return nullptr;
     }
+    if (val->getType()->isIntegerTy()) val = castValueToType(val, promotedIntType(val, val, ctx), ctx);
+    if (op == '+') return val;
+    return val->getType()->isFloatingPointTy() ? ctx.builder.CreateFNeg(val) : ctx.builder.CreateNeg(val);
 }
 
 // ===== 取地址表达式节点 =====
@@ -266,22 +236,9 @@ void AddressOfExpr::print(int indent) const
 llvm::Value* AddressOfExpr::codeGen(CodeGenContext& ctx) const
 {
     if (auto ident = dynamic_cast<IdentExpr*>(target.get())) {
-        SymbolInfo* symbol = scope->lookup(ident->ident);
-        if (!symbol || !symbol->addr) {
-            reportError("变量未声明或未分配空间: " + ident->ident);
-            return nullptr;
-        }
-        if (symbol->kind == SymbolKind::Array) {
-            // 取数组首元素地址
-            std::vector<llvm::Value*> indices;
-            indices.push_back(llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0));
-            for (size_t i = 0; i < symbol->dimensions.size(); ++i) {
-                indices.push_back(llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0));
-            }
-            llvm::Type* arrayType = buildArrayType(llvm::Type::getInt32Ty(ctx.context), symbol->dimensions);
-            return ctx.builder.CreateGEP(arrayType, symbol->addr, indices, ident->ident + "_addr");
-        }
-        return symbol->addr;
+        // 数组的首元素地址与数组地址相同
+        if (evaluateExprType(ident).kind == SymbolKind::Array) return ident->codeGen(ctx);
+        return emitAddress(ident, ctx);
     }
     if (auto subscript = dynamic_cast<ArraySubscriptExpr*>(target.get())) {
         return subscript->getAddress(ctx);
@@ -312,11 +269,7 @@ llvm::Value* DereferenceExpr::getPointerValue(CodeGenContext& ctx) const
 
 llvm::Value* DereferenceExpr::codeGen(CodeGenContext& ctx) const
 {
-    llvm::Value* ptrVal = getPointerValue(ctx);
-    if (!ptrVal) return nullptr;
-    TypeInfo pointeeInfo = evaluateExprType(this);
-    llvm::Type* loadType = typeInfoToLLVMValueType(pointeeInfo, ctx.context);
-    return ctx.builder.CreateLoad(loadType, ptrVal, "deref");
+    return loadValue(getPointerValue(ctx), evaluateExprType(this), ctx);
 }
 
 // ===== 二元运算符节点 =====
@@ -330,138 +283,16 @@ void BinaryExpr::print(int indent) const
     rhs->print(indent + 2);
 }
 
-llvm::Value* BinaryExpr::codeGen(CodeGenContext& ctx) const 
+llvm::Value* BinaryExpr::codeGen(CodeGenContext& ctx) const
 {
-    llvm::Value* LHS = lhs->codeGen(ctx);
-    llvm::Value* RHS = rhs->codeGen(ctx);
-    if (!LHS || !RHS) {
+    llvm::Value* lhsVal = lhs->codeGen(ctx);
+    lhsVal = stabilize(lhsVal, lhs.get(), mayRunCode(rhs.get()), ctx);
+    llvm::Value* rhsVal = rhs->codeGen(ctx);
+    if (!lhsVal || !rhsVal) {
         reportError("二元运算的子表达式生成失败");
         return nullptr;
     }
-
-    // 字符串拼接
-    llvm::StructType* strTy = getL25StringType(ctx.context);
-    bool lhsIsStr = (LHS->getType() == strTy);
-    bool rhsIsStr = (RHS->getType() == strTy);
-    if (lhsIsStr || rhsIsStr) {
-        if (op != '+') {
-            reportError("字符串仅支持 + 运算（拼接）");
-            return nullptr;
-        }
-        if (!lhsIsStr || !rhsIsStr) {
-            reportError("字符串拼接要求两侧均为字符串类型");
-            return nullptr;
-        }
-        ensureStringRuntimeDeclared(ctx);
-        auto* i64Ty = llvm::Type::getInt64Ty(ctx.context);
-        auto* i32Ty = llvm::Type::getInt32Ty(ctx.context);
-
-        // 提取各自的 len 和 data
-        llvm::Value* lhsLen = ctx.builder.CreateExtractValue(LHS, 0, "lhs_len");
-        llvm::Value* lhsData = ctx.builder.CreateExtractValue(LHS, 1, "lhs_data");
-        llvm::Value* rhsLen = ctx.builder.CreateExtractValue(RHS, 0, "rhs_len");
-        llvm::Value* rhsData = ctx.builder.CreateExtractValue(RHS, 1, "rhs_data");
-
-        // newLen = lhsLen + rhsLen
-        llvm::Value* newLen = ctx.builder.CreateAdd(lhsLen, rhsLen, "new_len");
-        // allocSize = newLen + 1 (for null terminator)
-        llvm::Value* allocSize = ctx.builder.CreateAdd(newLen,
-            llvm::ConstantInt::get(i32Ty, 1), "alloc_size");
-        llvm::Value* allocSize64 = ctx.builder.CreateZExt(allocSize, i64Ty, "alloc_size64");
-
-        // buf = malloc(allocSize)
-        llvm::Value* buf = ctx.builder.CreateCall(
-            ctx.module.getFunction("malloc"), { allocSize64 }, "concat_buf");
-
-        // memcpy(buf, lhsData, lhsLen)
-        llvm::Value* lhsLen64 = ctx.builder.CreateZExt(lhsLen, i64Ty, "lhs_len64");
-        ctx.builder.CreateCall(ctx.module.getFunction("memcpy"),
-            { buf, lhsData, lhsLen64 });
-
-        // memcpy(buf + lhsLen, rhsData, rhsLen)
-        llvm::Value* rhsLen64 = ctx.builder.CreateZExt(rhsLen, i64Ty, "rhs_len64");
-        llvm::Value* bufOffset = ctx.builder.CreateGEP(
-            llvm::Type::getInt8Ty(ctx.context), buf, { lhsLen64 }, "buf_offset");
-        // copy rhsLen + 1 to include null terminator
-        llvm::Value* rhsCopyLen = ctx.builder.CreateAdd(rhsLen64,
-            llvm::ConstantInt::get(i64Ty, 1), "rhs_copy_len");
-        ctx.builder.CreateCall(ctx.module.getFunction("memcpy"),
-            { bufOffset, rhsData, rhsCopyLen });
-
-        // 构建结果 __l25_string
-        llvm::Value* result = llvm::UndefValue::get(strTy);
-        result = ctx.builder.CreateInsertValue(result, newLen, 0, "concat_set_len");
-        result = ctx.builder.CreateInsertValue(result, buf, 1, "concat_set_data");
-
-        // 释放中间拼接产生的临时缓冲区（链式 a + b + c 中的中间结果）
-        auto* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
-        llvm::FunctionCallee freeFn = ctx.module.getOrInsertFunction("free",
-            llvm::FunctionType::get(llvm::Type::getVoidTy(ctx.context), {i8PtrTy}, false));
-        if (isOwnedStringExpr(lhs.get())) {
-            llvm::Function* func = ctx.builder.GetInsertBlock()->getParent();
-            llvm::BasicBlock* freeLhsBB = llvm::BasicBlock::Create(ctx.context, "concat.free.lhs", func);
-            llvm::BasicBlock* contLhsBB = llvm::BasicBlock::Create(ctx.context, "concat.cont.lhs", func);
-            llvm::Value* lhsNull = ctx.builder.CreateICmpEQ(lhsData, llvm::ConstantPointerNull::get(static_cast<llvm::PointerType*>(i8PtrTy)));
-            ctx.builder.CreateCondBr(lhsNull, contLhsBB, freeLhsBB);
-            ctx.builder.SetInsertPoint(freeLhsBB);
-            ctx.builder.CreateCall(freeFn, {lhsData});
-            ctx.builder.CreateBr(contLhsBB);
-            ctx.builder.SetInsertPoint(contLhsBB);
-        }
-        if (isOwnedStringExpr(rhs.get())) {
-            llvm::Function* func = ctx.builder.GetInsertBlock()->getParent();
-            llvm::BasicBlock* freeRhsBB = llvm::BasicBlock::Create(ctx.context, "concat.free.rhs", func);
-            llvm::BasicBlock* contRhsBB = llvm::BasicBlock::Create(ctx.context, "concat.cont.rhs", func);
-            llvm::Value* rhsNull = ctx.builder.CreateICmpEQ(rhsData, llvm::ConstantPointerNull::get(static_cast<llvm::PointerType*>(i8PtrTy)));
-            ctx.builder.CreateCondBr(rhsNull, contRhsBB, freeRhsBB);
-            ctx.builder.SetInsertPoint(freeRhsBB);
-            ctx.builder.CreateCall(freeFn, {rhsData});
-            ctx.builder.CreateBr(contRhsBB);
-            ctx.builder.SetInsertPoint(contRhsBB);
-        }
-
-        return result;
-    }
-
-    bool useFloat = LHS->getType()->isFloatingPointTy() || RHS->getType()->isFloatingPointTy();
-    if (useFloat) {
-        LHS = castValueToType(LHS, llvm::Type::getFloatTy(ctx.context), ctx);
-        RHS = castValueToType(RHS, llvm::Type::getFloatTy(ctx.context), ctx);
-        switch (op) {
-        case '+':
-            return ctx.builder.CreateFAdd(LHS, RHS, "faddtmp");
-        case '-':
-            return ctx.builder.CreateFSub(LHS, RHS, "fsubtmp");
-        case '*':
-            return ctx.builder.CreateFMul(LHS, RHS, "fmultmp");
-        case '/':
-            return ctx.builder.CreateFDiv(LHS, RHS, "fdivtmp");
-        case '%':
-            reportError("浮点数不支持取模运算");
-            return nullptr;
-        default:
-            reportError("不支持的二元运算符: " + std::string(1, op));
-            return nullptr;
-        }
-    }
-
-    LHS = castValueToType(LHS, llvm::Type::getInt32Ty(ctx.context), ctx);
-    RHS = castValueToType(RHS, llvm::Type::getInt32Ty(ctx.context), ctx);
-    switch (op) {
-    case '+':
-        return ctx.builder.CreateAdd(LHS, RHS, "addtmp");
-    case '-':
-        return ctx.builder.CreateSub(LHS, RHS, "subtmp");
-    case '*':
-        return ctx.builder.CreateMul(LHS, RHS, "multmp");
-    case '/':
-        return ctx.builder.CreateSDiv(LHS, RHS, "divtmp");
-    case '%':
-        return ctx.builder.CreateSRem(LHS, RHS, "modtmp");
-    default:
-        reportError("不支持的二元运算符: " + std::string(1, op));
-        return nullptr;
-    }
+    return emitArithmetic(*this, op, lhsVal, rhsVal, ctx);
 }
 
 // ===== 数组下标访问运算节点 =====
@@ -477,243 +308,41 @@ void ArraySubscriptExpr::print(int indent) const
     std::cout << std::string(indent, ' ') << "])" << std::endl;
 }
 
-llvm::Value* ArraySubscriptExpr::codeGen(CodeGenContext& ctx) const {
-    SymbolInfo* symbol = scope->lookup(array->ident);
-    if (!symbol) {
-        reportError("数组: " + array->ident + " 未声明");
-        return nullptr;
-    }
-
-    // ===== Vector 下标读取 =====
-    if (symbol->kind == SymbolKind::Vector) {
-        ensureContainerRuntimeDeclared(ctx);
-        llvm::Value* containerPtr = ctx.builder.CreateLoad(
-            llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0),
-            symbol->addr, "vec.load");
-        llvm::Value* idx = subscript[0]->codeGen(ctx);
-        idx = castValueToType(idx, llvm::Type::getInt64Ty(ctx.context), ctx);
-        llvm::FunctionCallee fn = ctx.module.getFunction("l25_vector_get");
-        llvm::Value* elemPtr = ctx.builder.CreateCall(fn, {containerPtr, idx}, "vec.sub.ptr");
-        TypeInfo elemType = getContainerElemType(symbol);
-        llvm::Type* elemLLVMTy = typeInfoToLLVMValueType(elemType, ctx.context);
-        llvm::Value* typedPtr = ctx.builder.CreateBitCast(elemPtr, llvm::PointerType::get(elemLLVMTy, 0));
-        return ctx.builder.CreateLoad(elemLLVMTy, typedPtr, "vec.sub.val");
-    }
-
-    // ===== Map 下标读取 =====
-    if (symbol->kind == SymbolKind::Map) {
-        ensureContainerRuntimeDeclared(ctx);
-        llvm::Value* containerPtr = ctx.builder.CreateLoad(
-            llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0),
-            symbol->addr, "map.load");
-        TypeInfo keyType = getContainerKeyType(symbol);
-        TypeInfo valType = getContainerValueType(symbol);
-        llvm::Type* keyLLVMTy = typeInfoToLLVMValueType(keyType, ctx.context);
-        llvm::Type* valLLVMTy = typeInfoToLLVMValueType(valType, ctx.context);
-        auto* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
-        llvm::Value* keyVal = subscript[0]->codeGen(ctx);
-        keyVal = castValueToType(keyVal, keyLLVMTy, ctx);
-        llvm::AllocaInst* keyTmp = ctx.builder.CreateAlloca(keyLLVMTy, nullptr, "map.sub.key");
-        ctx.builder.CreateStore(keyVal, keyTmp);
-        llvm::Value* keyPtr = ctx.builder.CreateBitCast(keyTmp, i8PtrTy);
-        llvm::FunctionCallee fn = ctx.module.getFunction("l25_map_get");
-        llvm::Value* valPtr = ctx.builder.CreateCall(fn, {containerPtr, keyPtr}, "map.sub.ptr");
-        llvm::Value* typedPtr = ctx.builder.CreateBitCast(valPtr, llvm::PointerType::get(valLLVMTy, 0));
-        return ctx.builder.CreateLoad(valLLVMTy, typedPtr, "map.sub.val");
-    }
-
-    // ===== Deque 下标读取 =====
-    if (symbol->kind == SymbolKind::Deque) {
-        ensureContainerRuntimeDeclared(ctx);
-        llvm::Value* containerPtr = ctx.builder.CreateLoad(
-            llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0),
-            symbol->addr, "deq.load");
-        llvm::Value* idx = subscript[0]->codeGen(ctx);
-        idx = castValueToType(idx, llvm::Type::getInt64Ty(ctx.context), ctx);
-        llvm::FunctionCallee fn = ctx.module.getFunction("l25_deque_get");
-        llvm::Value* elemPtr = ctx.builder.CreateCall(fn, {containerPtr, idx}, "deq.sub.ptr");
-        TypeInfo elemType = getContainerElemType(symbol);
-        llvm::Type* elemLLVMTy = typeInfoToLLVMValueType(elemType, ctx.context);
-        llvm::Value* typedPtr = ctx.builder.CreateBitCast(elemPtr, llvm::PointerType::get(elemLLVMTy, 0));
-        return ctx.builder.CreateLoad(elemLLVMTy, typedPtr, "deq.sub.val");
-    }
-
-    // ===== 指针下标访问（new T[n] 返回的堆指针）=====
-    if (symbol->pointerLevel > 0 && symbol->kind == SymbolKind::Pointer) {
-        llvm::Type* elemTy = symbol->isFloat
-            ? llvm::Type::getFloatTy(ctx.context)
-            : llvm::Type::getInt32Ty(ctx.context);
-        llvm::Type* ptrTy = llvm::PointerType::get(elemTy, 0);
-        llvm::Value* basePtr = ctx.builder.CreateLoad(ptrTy, symbol->addr, "ptr.load");
-        llvm::Value* idx = subscript[0]->codeGen(ctx);
-        if (!idx) return nullptr;
-        llvm::Value* gep = ctx.builder.CreateGEP(elemTy, basePtr, {idx}, "ptr.elem");
-        return ctx.builder.CreateLoad(elemTy, gep, "ptr.elem.val");
-    }
-
-    // ===== 原始数组下标 =====
-
-    llvm::Value* arrayAlloca = symbol->addr;
-    llvm::Value* arrayPtr = nullptr;
-
-    // 构造数组的完整类型：[d1 x [d2 x ... [dn x i32]]]
-    llvm::Type* elementType = symbol->isFloat ? llvm::Type::getFloatTy(ctx.context) : llvm::Type::getInt32Ty(ctx.context);
-    for (int i = symbol->dimensions.size() - 1; i >= 0; --i) {
-        elementType = llvm::ArrayType::get(elementType, symbol->dimensions[i]);
-    }
-
-    if (symbol->isFuncParam) {
-        // 函数参数情况，形如：alloca ptr -> store ptr to array
-        arrayPtr = ctx.builder.CreateLoad(llvm::PointerType::get(elementType, 0), arrayAlloca, array->ident + "_loaded");
-    } else {
-        // 本地变量（alloca 的就是数组）
-        arrayPtr = arrayAlloca;
-    }
-
-    if (!arrayPtr) {
-        reportError("数组: " + array->ident + " 未分配空间");
-        return nullptr;
-    }
-
-    // 计算下标
-    std::vector<llvm::Value*> indices;
-    indices.push_back(llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0));
-    for (auto& expr: subscript) {
-        llvm::Value* index = expr->codeGen(ctx);
-        if (index) {
-            indices.push_back(index);
-        }
-    }
-
-    if (indices.size() - 1 != symbol->dimensions.size()) {
-        reportError("数组维度不匹配，无法访问: " + std::to_string(indices.size() - 1) + " != " + std::to_string(symbol->dimensions.size()));
-        return nullptr;
-    }
-
-    llvm::Value* gep = ctx.builder.CreateGEP(
-        elementType,
-        arrayPtr,
-        indices,
-        "array_elem"
-    );
-
-    llvm::Type* valueType = symbol->isFloat ? llvm::Type::getFloatTy(ctx.context) : llvm::Type::getInt32Ty(ctx.context);
-    return ctx.builder.CreateLoad(valueType, gep, "load_elem");
+llvm::Value* ArraySubscriptExpr::codeGen(CodeGenContext& ctx) const
+{
+    return loadValue(getAddress(ctx), evaluateExprType(this), ctx);
 }
 
-llvm::Value* ArraySubscriptExpr::getAddress(CodeGenContext& ctx) const {
-    SymbolInfo* symbol = scope->lookup(array->ident);
-    if (!symbol) {
-        reportError("数组: " + array->ident + " 未声明");
-        return nullptr;
-    }
+llvm::Value* ArraySubscriptExpr::getAddress(CodeGenContext& ctx) const
+{
+    SymbolInfo* symbol = identSymbol(array.get());
+    llvm::Value* base = emitAddress(array.get(), ctx);
+    if (!base) return nullptr;
+    TypeInfo type = typeInfoFromSymbol(symbol);
+    auto& b = ctx.builder;
 
-    // ===== Vector 下标地址（用于 v[i] = x）=====
-    if (symbol->kind == SymbolKind::Vector) {
-        ensureContainerRuntimeDeclared(ctx);
-        llvm::Value* containerPtr = ctx.builder.CreateLoad(
-            llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0),
-            symbol->addr, "vec.addr.load");
-        llvm::Value* idx = subscript[0]->codeGen(ctx);
-        idx = castValueToType(idx, llvm::Type::getInt64Ty(ctx.context), ctx);
-        llvm::FunctionCallee fn = ctx.module.getFunction("l25_vector_get");
-        llvm::Value* elemPtr = ctx.builder.CreateCall(fn, {containerPtr, idx}, "vec.addr.ptr");
-        TypeInfo elemType = getContainerElemType(symbol);
-        llvm::Type* elemLLVMTy = typeInfoToLLVMValueType(elemType, ctx.context);
-        return ctx.builder.CreateBitCast(elemPtr, llvm::PointerType::get(elemLLVMTy, 0));
-    }
-
-    // ===== Map 下标地址（用于 m[k] = v）=====
-    if (symbol->kind == SymbolKind::Map) {
-        ensureContainerRuntimeDeclared(ctx);
-        llvm::Value* containerPtr = ctx.builder.CreateLoad(
-            llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0),
-            symbol->addr, "map.addr.load");
-        TypeInfo keyType = getContainerKeyType(symbol);
-        TypeInfo valType = getContainerValueType(symbol);
-        llvm::Type* keyLLVMTy = typeInfoToLLVMValueType(keyType, ctx.context);
-        llvm::Type* valLLVMTy = typeInfoToLLVMValueType(valType, ctx.context);
-        auto* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
-        llvm::Value* keyVal = subscript[0]->codeGen(ctx);
-        keyVal = castValueToType(keyVal, keyLLVMTy, ctx);
-        llvm::AllocaInst* keyTmp = ctx.builder.CreateAlloca(keyLLVMTy, nullptr, "map.addr.key");
-        ctx.builder.CreateStore(keyVal, keyTmp);
-        llvm::Value* keyPtr = ctx.builder.CreateBitCast(keyTmp, i8PtrTy);
-        // l25_map_get auto-inserts if key doesn't exist
-        llvm::FunctionCallee fn = ctx.module.getFunction("l25_map_get");
-        llvm::Value* valPtr = ctx.builder.CreateCall(fn, {containerPtr, keyPtr}, "map.addr.ptr");
-        return ctx.builder.CreateBitCast(valPtr, llvm::PointerType::get(valLLVMTy, 0));
-    }
-
-    // ===== Deque 下标地址（用于 d[i] = x）=====
-    if (symbol->kind == SymbolKind::Deque) {
-        ensureContainerRuntimeDeclared(ctx);
-        llvm::Value* containerPtr = ctx.builder.CreateLoad(
-            llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0),
-            symbol->addr, "deq.addr.load");
-        llvm::Value* idx = subscript[0]->codeGen(ctx);
-        idx = castValueToType(idx, llvm::Type::getInt64Ty(ctx.context), ctx);
-        llvm::FunctionCallee fn = ctx.module.getFunction("l25_deque_get");
-        llvm::Value* elemPtr = ctx.builder.CreateCall(fn, {containerPtr, idx}, "deq.addr.ptr");
-        TypeInfo elemType = getContainerElemType(symbol);
-        llvm::Type* elemLLVMTy = typeInfoToLLVMValueType(elemType, ctx.context);
-        return ctx.builder.CreateBitCast(elemPtr, llvm::PointerType::get(elemLLVMTy, 0));
-    }
-
-    // ===== 指针下标地址（new T[n] 返回的堆指针）=====
-    if (symbol->pointerLevel > 0 && symbol->kind == SymbolKind::Pointer) {
-        llvm::Type* elemTy = symbol->isFloat
-            ? llvm::Type::getFloatTy(ctx.context)
-            : llvm::Type::getInt32Ty(ctx.context);
-        llvm::Type* ptrTy = llvm::PointerType::get(elemTy, 0);
-        llvm::Value* basePtr = ctx.builder.CreateLoad(ptrTy, symbol->addr, "ptr.addr.load");
-        llvm::Value* idx = subscript[0]->codeGen(ctx);
-        if (!idx) return nullptr;
-        return ctx.builder.CreateGEP(elemTy, basePtr, {idx}, "ptr.addr.elem");
-    }
-
-    // ===== 原始数组下标地址 =====
-
-    llvm::Value* arrayAlloca = symbol->addr;
-    llvm::Value* arrayPtr = nullptr;
-
-    // 构造完整数组类型
-    llvm::Type* elementType = symbol->isFloat ? llvm::Type::getFloatTy(ctx.context) : llvm::Type::getInt32Ty(ctx.context);
-    for (int i = symbol->dimensions.size() - 1; i >= 0; --i) {
-        elementType = llvm::ArrayType::get(elementType, symbol->dimensions[i]);
-    }
-
-    if (symbol->isFuncParam) {
-        arrayPtr = ctx.builder.CreateLoad(llvm::PointerType::get(elementType, 0), arrayAlloca, array->ident + "_loaded");
-    } else {
-        arrayPtr = arrayAlloca;
-    }
-
-    if (!arrayPtr) {
-        reportError("数组: " + array->ident + " 未分配空间");
-        return nullptr;
-    }
-
-    // 构造 GEP 索引
+    // 先求值下标再读取基址：下标表达式可能改变变量指向
     std::vector<llvm::Value*> indices;
-    indices.push_back(llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0));
     for (const auto& expr : subscript) {
-        llvm::Value* idxVal = expr->codeGen(ctx);
-        if (!idxVal) {
-            reportError("存在无法作为下标的符号");
-            return nullptr;  // 错误处理
-        }
-        indices.push_back(idxVal);
+        indices.push_back(emitIndex(expr.get(), type, ctx));
+        if (!indices.back()) return nullptr;
     }
 
-    llvm::Value* gep = ctx.builder.CreateGEP(
-        elementType,
-        arrayPtr,
-        indices,
-        "array_elem"
-    );
-
-    return gep;
+    if (isContainerType(type)) {
+        return emitElementPointer(b.CreateLoad(b.getPtrTy(), base), type, indices[0], ctx);
+    }
+    // new T[n] 返回的堆指针
+    if (type.kind == SymbolKind::Pointer && type.pointerLevel > 0) {
+        llvm::Type* elemTy = typeInfoToLLVMValueType(subscriptElemType(type), ctx.context);
+        return b.CreateGEP(elemTy, b.CreateLoad(b.getPtrTy(), base), indices, "ptr.elem");
+    }
+    if (type.kind != SymbolKind::Array || indices.size() != type.dims.size()) {
+        reportError("数组维度不匹配，无法访问: " + array->ident);
+        return nullptr;
+    }
+    if (symbol->isFuncParam) base = b.CreateLoad(b.getPtrTy(), base, array->ident + "_loaded");
+    indices.insert(indices.begin(), b.getInt64(0));
+    return b.CreateGEP(typeInfoToLLVMValueType(type, ctx.context), base, indices, "array_elem");
 }
 
 // ===== 成员访问表达式 =====
@@ -728,105 +357,38 @@ void MemberAccessExpr::print(int indent) const
     member->print(indent + 2);
 }
 
-llvm::Value* MemberAccessExpr::getPointer(CodeGenContext& ctx) const
+llvm::Value* MemberAccessExpr::getPointer(CodeGenContext& ctx, llvm::Value** owner) const
 {
     TypeInfo baseType = evaluateExprType(target.get());
-        llvm::Value* baseValue = nullptr;
-    if (auto ident = dynamic_cast<IdentExpr*>(target.get())) {
-        if (SymbolInfo* symbol = ident->scope->lookup(ident->ident)) {
-            if (symbol->kind == SymbolKind::Class && symbol->pointerLevel == 0) {
-                baseValue = symbol->addr;
-            }
-        }
-    } else if (auto memberAccess = dynamic_cast<MemberAccessExpr*>(target.get())) {
-        // 如果中间成员是指针类型（如 n1.next 的 next: *Node），
-        // 需要 load 得到指针值，而非字段地址
-        TypeInfo memberType = evaluateExprType(target.get());
-        if (memberType.kind == SymbolKind::Class && memberType.pointerLevel > 0) {
-            baseValue = memberAccess->codeGen(ctx);
-        } else {
-            baseValue = memberAccess->getPointer(ctx);
-        }
-    } else if (auto arrayAccess = dynamic_cast<ArraySubscriptExpr*>(target.get())) {
-        baseValue = arrayAccess->getAddress(ctx);
-    }
-
-    if (!baseValue) {
-        baseValue = target->codeGen(ctx);
-    }
-
-    if (baseType.pointerLevel > 0) {
-        baseType.pointerLevel -= 1;
-    }
     auto layoutIt = classFieldLayouts.find(baseType.className);
-    if (layoutIt == classFieldLayouts.end()) {
+    llvm::StructType* structTy = layoutIt == classFieldLayouts.end() ? nullptr : classStructTypes[baseType.className];
+    if (!structTy) {
         reportError("无法找到类布局：" + baseType.className);
         return nullptr;
     }
-    int index = -1;
-    for (size_t i = 0; i < layoutIt->second.size(); ++i) {
-        if (layoutIt->second[i].first == member->ident) {
-            index = static_cast<int>(i);
-            break;
-        }
-    }
-    if (index < 0) {
+    const auto& layout = layoutIt->second;
+    auto field = std::find_if(layout.begin(), layout.end(), [&](const auto& f) { return f.first == member->ident; });
+    if (field == layout.end()) {
         reportError("成员不存在：" + member->ident);
         return nullptr;
     }
 
-    llvm::Value* ptr = baseValue;
-    if (!ptr->getType()->isPointerTy()) {
-        auto* tmp = ctx.builder.CreateAlloca(ptr->getType());
-        ctx.builder.CreateStore(ptr, tmp);
-        ptr = tmp;
+    llvm::Value* base = nullptr;
+    if (baseType.pointerLevel == 0 && isLValue(target.get())) {
+        base = emitAddress(target.get(), ctx, owner);
+    } else {
+        base = emitObjectPointer(target.get(), ctx);
+        if (owner && baseType.pointerLevel > 0) *owner = base;
     }
-
-    llvm::StructType* structTy = classStructTypes[baseType.className];
-    if (!structTy) {
-        reportError("无法找到类类型：" + baseType.className);
-        return nullptr;
-    }
-
-    llvm::PointerType* targetPtrTy = llvm::PointerType::get(structTy, 0);
-    if (ptr->getType() != targetPtrTy) {
-        ptr = ctx.builder.CreateBitCast(ptr, targetPtrTy);
-    }
-    return ctx.builder.CreateStructGEP(structTy, ptr, index, "fieldptr");
+    if (!base) return nullptr;
+    return ctx.builder.CreateStructGEP(structTy, base, static_cast<unsigned>(field - layout.begin()), member->ident + ".ptr");
 }
 
 llvm::Value* MemberAccessExpr::codeGen(CodeGenContext& ctx) const
 {
     llvm::Value* ptr = getPointer(ctx);
     if (!ptr) return nullptr;
-    TypeInfo baseType = evaluateExprType(target.get());
-    if (baseType.pointerLevel > 0) {
-        baseType.pointerLevel -= 1;
-    }
-    auto layoutIt = classFieldLayouts.find(baseType.className);
-    if (layoutIt == classFieldLayouts.end()) {
-        reportError("无法找到类布局：" + baseType.className);
-        return nullptr;
-    }
-    int index = -1;
-    for (size_t i = 0; i < layoutIt->second.size(); ++i) {
-        if (layoutIt->second[i].first == member->ident) {
-            index = static_cast<int>(i);
-            break;
-        }
-    }
-    if (index < 0) {
-        reportError("成员不存在：" + member->ident);
-        return nullptr;
-    }
-
-    llvm::Type* fieldTy = typeInfoToLLVMType(layoutIt->second[index].second, ctx.context, true);
-    if (!fieldTy) {
-        reportError("无法得到字段类型：" + member->ident);
-        return nullptr;
-    }
-
-    return ctx.builder.CreateLoad(fieldTy, ptr, "fieldload");
+    return ctx.builder.CreateLoad(typeInfoToLLVMType(evaluateExprType(this), ctx.context, true), ptr, member->ident);
 }
 
 // ===== 方法调用 =====
@@ -843,666 +405,136 @@ void MethodCallExpr::print(int indent) const
     if (args) args->print(indent + 2);
 }
 
+// 容器方法：参数形式为 (元素)、(下标)、(下标, 值) 或无参数
+static llvm::Value* emitContainerMethod(const MethodCallExpr& call, const TypeInfo& type, CodeGenContext& ctx)
+{
+    ensureContainerRuntimeDeclared(ctx);
+    auto& b = ctx.builder;
+    const std::string& name = call.method->ident;
+    const TypeInfo elem = containerElemType(type);
+    const auto arg = [&](size_t i) { return call.args->args[i].get(); };
+    const size_t argCount = call.args ? call.args->args.size() : 0;
+    const std::string prefix = type.kind == SymbolKind::Vector ? "l25_vector_" : type.kind == SymbolKind::Map ? "l25_map_"
+        : type.kind == SymbolKind::Deque ? "l25_deque_" : type.kind == SymbolKind::Queue ? "l25_queue_" : "l25_channel_";
+    llvm::Function* fn = ctx.module.getFunction(prefix + name);
+    if (!fn) {
+        call.reportError("未知的容器方法：" + name);
+        return nullptr;
+    }
+
+    bool argsRun = false;
+    for (size_t i = 0; i < argCount; ++i) argsRun = argsRun || mayRunCode(arg(i));
+    llvm::Value* container = call.target->codeGen(ctx);
+    if (!container) { call.reportError("容器变量无效"); return nullptr; }
+    container = stabilize(container, call.target.get(), argsRun, ctx);
+
+    // 求值元素并取得其所有权，交给容器
+    auto ownedElement = [&](size_t i) -> llvm::Value* {
+        llvm::Value* val = arg(i)->codeGen(ctx);
+        return takeOwned(convertValue(call, arg(i), val, elem, ctx), elem, ctx);
+    };
+    auto spill = [&](llvm::Value* val) {
+        llvm::AllocaInst* tmp = createEntryAlloca(ctx, val->getType(), "arg.tmp");
+        b.CreateStore(val, tmp);
+        return tmp;
+    };
+
+    if (name == "push" || name == "push_front" || name == "push_back" || name == "send") {
+        llvm::Value* val = ownedElement(0);
+        if (!val) return nullptr;
+        b.CreateCall(fn, { container, spill(val) });
+        return b.getInt32(0);
+    }
+    if (name == "pop" || name == "pop_front" || name == "pop_back" || name == "recv") {
+        llvm::AllocaInst* out = createEntryAlloca(ctx, typeInfoToLLVMValueType(elem, ctx.context), "elem.out");
+        b.CreateCall(fn, { container, out });
+        // 运行时已把取出的对象指针登记为临时根
+        if (elem.pointerLevel > 0) markGCTemps(ctx);
+        return trackOwned(loadValue(out, elem, ctx), elem, ctx);
+    }
+    if (name == "front" || name == "back") return loadValue(b.CreateCall(fn, { container }), elem, ctx);
+    if (name == "get" || name == "set" || name == "contains" || name == "erase") {
+        llvm::Value* index = emitIndex(arg(0), type, ctx);
+        if (!index) return nullptr;
+        if (name == "get") return loadValue(emitElementPointer(container, type, index, ctx), elem, ctx);
+        if (name == "set") {
+            if (type.kind == SymbolKind::Map) index = stabilize(index, arg(0), mayRunCode(arg(1)), ctx);
+            llvm::Value* val = ownedElement(1);
+            if (!val) return nullptr;
+            emitElementStore(container, type, index, val, ctx);
+            return b.getInt32(0);
+        }
+        llvm::Value* result = b.CreateCall(fn, { container, spill(index) });
+        return result->getType()->isVoidTy() ? b.getInt32(0) : result;
+    }
+    // len / close / closed
+    llvm::Value* result = b.CreateCall(fn, { container });
+    return result->getType()->isVoidTy() ? b.getInt32(0) : castValueToType(result, b.getInt32Ty(), ctx);
+}
+
+static llvm::Value* emitStringMethod(const MethodCallExpr& call, CodeGenContext& ctx)
+{
+    ensureStringRuntimeDeclared(ctx);
+    const std::string& name = call.method->ident;
+    const TypeInfo intType{ SymbolKind::Int, {}, 0 };
+    const TypeInfo stringType{ SymbolKind::String, {}, 0 };
+    std::vector<TypeInfo> params;
+    if (name == "substr") params = { intType, intType };
+    else if (name == "char_at") params = { intType };
+    else if (name == "find" || name == "contains") params = { stringType };
+    else if (name == "replace") params = { stringType, stringType };
+    else if (name != "to_upper" && name != "to_lower") {
+        call.reportError("未知的字符串方法：" + name);
+        return nullptr;
+    }
+
+    llvm::Value* self = call.target->codeGen(ctx);
+    if (!self) { call.reportError("字符串变量无效"); return nullptr; }
+    bool argsRun = call.args && std::any_of(call.args->args.begin(), call.args->args.end(),
+                                            [](const auto& a) { return mayRunCode(a.get()); });
+    self = stabilize(self, call.target.get(), argsRun, ctx);
+    std::vector<llvm::Value*> values;
+    if (!emitArguments(call, call.args.get(), params, values, ctx, false)) return nullptr;
+
+    std::vector<llvm::Value*> cArgs{ stringData(self, ctx), stringLen(self, ctx) };
+    for (size_t i = 0; i < values.size(); ++i) {
+        if (isStringType(params[i])) {
+            cArgs.push_back(stringData(values[i], ctx));
+            cArgs.push_back(stringLen(values[i], ctx));
+        } else {
+            cArgs.push_back(values[i]);
+        }
+    }
+    if (isStringType(evaluateExprType(&call))) return callStringFn("l25_string_" + name, cArgs, ctx);
+    return ctx.builder.CreateCall(ctx.module.getFunction("l25_string_" + name), cArgs);
+}
+
 llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
 {
     // 命名空间限定的函数调用（如 std.rand()）
     if (auto* identTarget = dynamic_cast<IdentExpr*>(target.get())) {
-        std::string qualifiedName = identTarget->ident + "." + method->ident;
-        SymbolInfo* funcSymbol = scope->lookup(qualifiedName);
-        if (funcSymbol && funcSymbol->kind == SymbolKind::Function) {
-
-            // ===== os.* 特殊处理（系统与文件系统运行时）=====
-            if (identTarget->ident == "os") {
-                ensureGCRuntimeDeclared(ctx);
-                const std::string& mname = method->ident;
-                auto* i32Ty = llvm::Type::getInt32Ty(ctx.context);
-
-                auto getArg = [&](int idx) -> llvm::Value* {
-                    return args->args[idx]->codeGen(ctx);
-                };
-                auto strData = [&](llvm::Value* strVal) -> llvm::Value* {
-                    return ctx.builder.CreateExtractValue(strVal, 1, "os.str.data");
-                };
-                auto strLen = [&](llvm::Value* strVal) -> llvm::Value* {
-                    return ctx.builder.CreateExtractValue(strVal, 0, "os.str.len");
-                };
-                auto buildString = [&](llvm::Value* len, llvm::Value* data) -> llvm::Value* {
-                    llvm::StructType* strTy = getL25StringType(ctx.context);
-                    llvm::Value* result = llvm::UndefValue::get(strTy);
-                    result = ctx.builder.CreateInsertValue(result, len, 0);
-                    result = ctx.builder.CreateInsertValue(result, data, 1);
-                    return result;
-                };
-
-                if (mname == "argc") {
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_argc"), {}, "os.argc");
-                }
-                if (mname == "getpid") {
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_getpid"), {}, "os.getpid");
-                }
-                if (mname == "argv") {
-                    llvm::Value* idxVal = castValueToType(getArg(0), i32Ty, ctx);
-                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "os.argv.outlen");
-                    llvm::Value* data = ctx.builder.CreateCall(ctx.module.getFunction("l25_os_argv"), {idxVal, outLen}, "os.argv.data");
-                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "os.argv.len");
-                    return buildString(len, data);
-                }
-                if (mname == "getenv") {
-                    llvm::Value* keyStr = getArg(0);
-                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "os.getenv.outlen");
-                    llvm::Value* data = ctx.builder.CreateCall(ctx.module.getFunction("l25_os_getenv"), {strData(keyStr), outLen}, "os.getenv.data");
-                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "os.getenv.len");
-                    return buildString(len, data);
-                }
-                if (mname == "getcwd") {
-                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "os.getcwd.outlen");
-                    llvm::Value* data = ctx.builder.CreateCall(ctx.module.getFunction("l25_os_getcwd"), {outLen}, "os.getcwd.data");
-                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "os.getcwd.len");
-                    return buildString(len, data);
-                }
-                if (mname == "read_file") {
-                    llvm::Value* pathStr = getArg(0);
-                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "os.read.outlen");
-                    llvm::Value* data = ctx.builder.CreateCall(ctx.module.getFunction("l25_os_read_file"), {strData(pathStr), outLen}, "os.read.data");
-                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "os.read.len");
-                    return buildString(len, data);
-                }
-                if (mname == "list_dir") {
-                    llvm::Value* pathStr = getArg(0);
-                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "os.ls.outlen");
-                    llvm::Value* data = ctx.builder.CreateCall(ctx.module.getFunction("l25_os_list_dir"), {strData(pathStr), outLen}, "os.ls.data");
-                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "os.ls.len");
-                    return buildString(len, data);
-                }
-                if (mname == "write_file") {
-                    llvm::Value* pathStr = getArg(0);
-                    llvm::Value* bodyStr = getArg(1);
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_write_file"),
-                        {strData(pathStr), strData(bodyStr), strLen(bodyStr)}, "os.write");
-                }
-                if (mname == "append_file") {
-                    llvm::Value* pathStr = getArg(0);
-                    llvm::Value* bodyStr = getArg(1);
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_append_file"),
-                        {strData(pathStr), strData(bodyStr), strLen(bodyStr)}, "os.append");
-                }
-                if (mname == "chdir") {
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_chdir"), {strData(getArg(0))}, "os.chdir");
-                }
-                if (mname == "exists") {
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_exists"), {strData(getArg(0))}, "os.exists");
-                }
-                if (mname == "is_dir") {
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_is_dir"), {strData(getArg(0))}, "os.is_dir");
-                }
-                if (mname == "file_size") {
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_file_size"), {strData(getArg(0))}, "os.file_size");
-                }
-                if (mname == "mkdir") {
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_mkdir"), {strData(getArg(0))}, "os.mkdir");
-                }
-                if (mname == "remove") {
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_remove"), {strData(getArg(0))}, "os.remove");
-                }
-                if (mname == "rename") {
-                    llvm::Value* oldStr = getArg(0);
-                    llvm::Value* newStr = getArg(1);
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_rename"),
-                        {strData(oldStr), strData(newStr)}, "os.rename");
-                }
-                if (mname == "spawn") {
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_spawn"), {strData(getArg(0))}, "os.spawn");
-                }
-                if (mname == "read_stdin") {
-                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "os.stdin.outlen");
-                    llvm::Value* data = ctx.builder.CreateCall(ctx.module.getFunction("l25_os_read_stdin"), {outLen}, "os.stdin.data");
-                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "os.stdin.len");
-                    return buildString(len, data);
-                }
-                if (mname == "stoi") {
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_stoi"), {strData(getArg(0))}, "os.stoi");
-                }
-                if (mname == "print") {
-                    llvm::Value* s = getArg(0);
-                    return ctx.builder.CreateCall(ctx.module.getFunction("l25_os_print"), {strData(s), strLen(s)}, "os.print");
-                }
-                reportError("未知的系统方法：" + mname);
-                return nullptr;
-            }
-
-            // ===== net.* 特殊处理（涉及字符串参数/返回值）=====
-            if (identTarget->ident == "net") {
-                ensureGCRuntimeDeclared(ctx);
-                const std::string& mname = method->ident;
-                auto* i32Ty   = llvm::Type::getInt32Ty(ctx.context);
-
-                auto getArg = [&](int idx) -> llvm::Value* {
-                    return args->args[idx]->codeGen(ctx);
-                };
-                auto strData = [&](llvm::Value* strVal) -> llvm::Value* {
-                    return ctx.builder.CreateExtractValue(strVal, 1, "str.data");
-                };
-                auto strLen = [&](llvm::Value* strVal) -> llvm::Value* {
-                    return ctx.builder.CreateExtractValue(strVal, 0, "str.len");
-                };
-                auto buildString = [&](llvm::Value* len, llvm::Value* data) -> llvm::Value* {
-                    llvm::StructType* strTy = getL25StringType(ctx.context);
-                    llvm::Value* result = llvm::UndefValue::get(strTy);
-                    result = ctx.builder.CreateInsertValue(result, len, 0);
-                    result = ctx.builder.CreateInsertValue(result, data, 1);
-                    return result;
-                };
-
-                if (mname == "tcp_listen") {
-                    llvm::Value* port = castValueToType(getArg(0), i32Ty, ctx);
-                    llvm::Function* fn = ctx.module.getFunction("l25_net_tcp_listen");
-                    return ctx.builder.CreateCall(fn, {port}, "tcp_listen");
-                }
-                if (mname == "tcp_accept") {
-                    llvm::Value* fd = castValueToType(getArg(0), i32Ty, ctx);
-                    llvm::Function* fn = ctx.module.getFunction("l25_net_tcp_accept");
-                    return ctx.builder.CreateCall(fn, {fd}, "tcp_accept");
-                }
-                if (mname == "tcp_connect") {
-                    llvm::Value* hostStr = getArg(0);
-                    llvm::Value* port = castValueToType(getArg(1), i32Ty, ctx);
-                    llvm::Function* fn = ctx.module.getFunction("l25_net_tcp_connect");
-                    return ctx.builder.CreateCall(fn, {strData(hostStr), port}, "tcp_connect");
-                }
-                if (mname == "tcp_send") {
-                    llvm::Value* fd = castValueToType(getArg(0), i32Ty, ctx);
-                    llvm::Value* dataStr = getArg(1);
-                    llvm::Function* fn = ctx.module.getFunction("l25_net_tcp_send");
-                    return ctx.builder.CreateCall(fn, {fd, strData(dataStr), strLen(dataStr)}, "tcp_send");
-                }
-                if (mname == "tcp_recv") {
-                    llvm::Value* fd = castValueToType(getArg(0), i32Ty, ctx);
-                    llvm::Value* maxLen = castValueToType(getArg(1), i32Ty, ctx);
-                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "recv.outlen");
-                    llvm::Function* fn = ctx.module.getFunction("l25_net_tcp_recv");
-                    llvm::Value* data = ctx.builder.CreateCall(fn, {fd, maxLen, outLen}, "recv.data");
-                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "recv.len");
-                    return buildString(len, data);
-                }
-                if (mname == "close") {
-                    llvm::Value* fd = castValueToType(getArg(0), i32Ty, ctx);
-                    llvm::Function* fn = ctx.module.getFunction("l25_net_close");
-                    ctx.builder.CreateCall(fn, {fd});
-                    return llvm::ConstantInt::get(i32Ty, 0);
-                }
-                if (mname == "udp_socket") {
-                    llvm::Function* fn = ctx.module.getFunction("l25_net_udp_socket");
-                    return ctx.builder.CreateCall(fn, {}, "udp_socket");
-                }
-                if (mname == "udp_bind") {
-                    llvm::Value* fd = castValueToType(getArg(0), i32Ty, ctx);
-                    llvm::Value* port = castValueToType(getArg(1), i32Ty, ctx);
-                    llvm::Function* fn = ctx.module.getFunction("l25_net_udp_bind");
-                    return ctx.builder.CreateCall(fn, {fd, port}, "udp_bind");
-                }
-                if (mname == "udp_sendto") {
-                    llvm::Value* fd = castValueToType(getArg(0), i32Ty, ctx);
-                    llvm::Value* hostStr = getArg(1);
-                    llvm::Value* port = castValueToType(getArg(2), i32Ty, ctx);
-                    llvm::Value* dataStr = getArg(3);
-                    llvm::Function* fn = ctx.module.getFunction("l25_net_udp_sendto");
-                    return ctx.builder.CreateCall(fn,
-                        {fd, strData(hostStr), port, strData(dataStr), strLen(dataStr)}, "udp_sendto");
-                }
-                if (mname == "udp_recvfrom") {
-                    llvm::Value* fd = castValueToType(getArg(0), i32Ty, ctx);
-                    llvm::Value* maxLen = castValueToType(getArg(1), i32Ty, ctx);
-                    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "recvfrom.outlen");
-                    llvm::Function* fn = ctx.module.getFunction("l25_net_udp_recvfrom");
-                    llvm::Value* data = ctx.builder.CreateCall(fn, {fd, maxLen, outLen}, "recvfrom.data");
-                    llvm::Value* len = ctx.builder.CreateLoad(i32Ty, outLen, "recvfrom.len");
-                    return buildString(len, data);
-                }
-                reportError("未知的网络方法：" + mname);
-                return nullptr;
-            }
-
-            // ===== 通用命名空间函数调用（std.*等）=====
-            llvm::Function* calleeFunc = ctx.module.getFunction(funcSymbol->llvmName);
-            if (funcSymbol->isBuiltin && !calleeFunc) {
-                ensureGCRuntimeDeclared(ctx);
-                calleeFunc = ctx.module.getFunction(funcSymbol->llvmName);
-            }
-            if (!calleeFunc) {
-                reportError("函数: " + qualifiedName + " LLVM 声明未找到");
-                return nullptr;
-            }
-
-            std::vector<llvm::Value*> argsV;
-            if (args) {
-                int idx = 0;
-                for (const auto& argExpr : args->args) {
-                    llvm::Value* argVal = argExpr->codeGen(ctx);
-                    if (!argVal) return nullptr;
-                    if (funcSymbol->isBuiltin) {
-                        auto* fnTy = calleeFunc->getFunctionType();
-                        if (idx < static_cast<int>(fnTy->getNumParams())) {
-                            argVal = castValueToType(argVal, fnTy->getParamType(idx), ctx);
-                        }
-                    }
-                    argsV.push_back(argVal);
-                    idx++;
-                }
-            }
-
-            if (calleeFunc->getReturnType()->isVoidTy()) {
-                ctx.builder.CreateCall(calleeFunc, argsV);
-                return llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), 0);
-            }
-            llvm::Value* result = ctx.builder.CreateCall(calleeFunc, argsV, qualifiedName + "_call");
-            if (funcSymbol->isBuiltin && result->getType()->isIntegerTy(64)) {
-                result = ctx.builder.CreateTrunc(result, llvm::Type::getInt32Ty(ctx.context), qualifiedName + "_trunc");
-            }
-            return result;
-        }
+        SymbolInfo* function = scope->lookup(identTarget->ident + "." + method->ident);
+        if (function && function->kind == SymbolKind::Function) return emitCall(*this, function, args.get(), ctx);
     }
 
-    TypeInfo baseType = evaluateExprType(target.get());
+    TypeInfo type = evaluateExprType(target.get());
+    if (isContainerType(type)) return emitContainerMethod(*this, type, ctx);
+    if (isStringType(type)) return emitStringMethod(*this, ctx);
 
-    // ===== 容器方法调用分发 =====
-    if (baseType.kind == SymbolKind::Vector || baseType.kind == SymbolKind::Map
-        || baseType.kind == SymbolKind::Deque || baseType.kind == SymbolKind::Queue
-        || baseType.kind == SymbolKind::Channel) {
-        ensureContainerRuntimeDeclared(ctx);
-        // 获取容器指针 (i8*)
-        llvm::Value* containerPtr = target->codeGen(ctx);
-        if (!containerPtr) { reportError("容器变量无效"); return nullptr; }
-
-        // 获取 symbol 以获取 typeParams
-        SymbolInfo* containerSym = nullptr;
-        if (auto ident = dynamic_cast<IdentExpr*>(target.get())) {
-            if (ident->scope) containerSym = ident->scope->lookup(ident->ident);
-        }
-
-        auto* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
-        auto* i32Ty = llvm::Type::getInt32Ty(ctx.context);
-        auto* i64Ty = llvm::Type::getInt64Ty(ctx.context);
-
-        const std::string& mname = method->ident;
-
-        if (baseType.kind == SymbolKind::Vector) {
-            TypeInfo elemType = containerSym ? getContainerElemType(containerSym) : TypeInfo{ SymbolKind::Int, {}, 0 };
-            llvm::Type* elemLLVMTy = typeInfoToLLVMValueType(elemType, ctx.context);
-
-            if (mname == "push") {
-                // push(elem): alloca elem, store, pass ptr
-                llvm::Value* elemVal = args->args[0]->codeGen(ctx);
-                elemVal = castValueToType(elemVal, elemLLVMTy, ctx);
-                llvm::AllocaInst* tmp = ctx.builder.CreateAlloca(elemLLVMTy, nullptr, "vec.push.tmp");
-                ctx.builder.CreateStore(elemVal, tmp);
-                llvm::Value* tmpCast = ctx.builder.CreateBitCast(tmp, i8PtrTy);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_vector_push");
-                ctx.builder.CreateCall(fn, {containerPtr, tmpCast});
-                return llvm::ConstantInt::get(i32Ty, 0);
-            } else if (mname == "pop") {
-                // pop(): alloca out, call, load and return
-                llvm::AllocaInst* out = ctx.builder.CreateAlloca(elemLLVMTy, nullptr, "vec.pop.out");
-                llvm::Value* outCast = ctx.builder.CreateBitCast(out, i8PtrTy);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_vector_pop");
-                ctx.builder.CreateCall(fn, {containerPtr, outCast});
-                return ctx.builder.CreateLoad(elemLLVMTy, out, "vec.pop.val");
-            } else if (mname == "get") {
-                // get(index): returns ptr to elem, load it
-                llvm::Value* idx = args->args[0]->codeGen(ctx);
-                idx = castValueToType(idx, i64Ty, ctx);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_vector_get");
-                llvm::Value* elemPtr = ctx.builder.CreateCall(fn, {containerPtr, idx}, "vec.get.ptr");
-                llvm::Value* typedPtr = ctx.builder.CreateBitCast(elemPtr, llvm::PointerType::get(elemLLVMTy, 0));
-                return ctx.builder.CreateLoad(elemLLVMTy, typedPtr, "vec.get.val");
-            } else if (mname == "set") {
-                // set(index, value)
-                llvm::Value* idx = args->args[0]->codeGen(ctx);
-                idx = castValueToType(idx, i64Ty, ctx);
-                llvm::Value* elemVal = args->args[1]->codeGen(ctx);
-                elemVal = castValueToType(elemVal, elemLLVMTy, ctx);
-                llvm::AllocaInst* tmp = ctx.builder.CreateAlloca(elemLLVMTy, nullptr, "vec.set.tmp");
-                ctx.builder.CreateStore(elemVal, tmp);
-                llvm::Value* tmpCast = ctx.builder.CreateBitCast(tmp, i8PtrTy);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_vector_set");
-                ctx.builder.CreateCall(fn, {containerPtr, idx, tmpCast});
-                return llvm::ConstantInt::get(i32Ty, 0);
-            } else if (mname == "len") {
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_vector_len");
-                llvm::Value* len64 = ctx.builder.CreateCall(fn, {containerPtr}, "vec.len");
-                return ctx.builder.CreateTrunc(len64, i32Ty, "vec.len.i32");
-            }
-        } else if (baseType.kind == SymbolKind::Map) {
-            TypeInfo keyType = containerSym ? getContainerKeyType(containerSym) : TypeInfo{ SymbolKind::Int, {}, 0 };
-            TypeInfo valType = containerSym ? getContainerValueType(containerSym) : TypeInfo{ SymbolKind::Int, {}, 0 };
-            llvm::Type* keyLLVMTy = typeInfoToLLVMValueType(keyType, ctx.context);
-            llvm::Type* valLLVMTy = typeInfoToLLVMValueType(valType, ctx.context);
-
-            // 辅助 lambda: 将 key 值存入 alloca 并返回 i8* 指针
-            auto emitKeyPtr = [&](llvm::Value* keyVal) -> llvm::Value* {
-                keyVal = castValueToType(keyVal, keyLLVMTy, ctx);
-                llvm::AllocaInst* tmp = ctx.builder.CreateAlloca(keyLLVMTy, nullptr, "map.key.tmp");
-                ctx.builder.CreateStore(keyVal, tmp);
-                return ctx.builder.CreateBitCast(tmp, i8PtrTy);
-            };
-
-            if (mname == "set") {
-                // set(key, value)
-                llvm::Value* keyVal = args->args[0]->codeGen(ctx);
-                llvm::Value* keyPtr = emitKeyPtr(keyVal);
-                llvm::Value* valVal = args->args[1]->codeGen(ctx);
-                valVal = castValueToType(valVal, valLLVMTy, ctx);
-                llvm::AllocaInst* valTmp = ctx.builder.CreateAlloca(valLLVMTy, nullptr, "map.val.tmp");
-                ctx.builder.CreateStore(valVal, valTmp);
-                llvm::Value* valPtr = ctx.builder.CreateBitCast(valTmp, i8PtrTy);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_map_set");
-                ctx.builder.CreateCall(fn, {containerPtr, keyPtr, valPtr});
-                return llvm::ConstantInt::get(i32Ty, 0);
-            } else if (mname == "get") {
-                // get(key): returns ptr to value, load it
-                llvm::Value* keyVal = args->args[0]->codeGen(ctx);
-                llvm::Value* keyPtr = emitKeyPtr(keyVal);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_map_get");
-                llvm::Value* valPtr = ctx.builder.CreateCall(fn, {containerPtr, keyPtr}, "map.get.ptr");
-                llvm::Value* typedPtr = ctx.builder.CreateBitCast(valPtr, llvm::PointerType::get(valLLVMTy, 0));
-                return ctx.builder.CreateLoad(valLLVMTy, typedPtr, "map.get.val");
-            } else if (mname == "contains") {
-                llvm::Value* keyVal = args->args[0]->codeGen(ctx);
-                llvm::Value* keyPtr = emitKeyPtr(keyVal);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_map_contains");
-                return ctx.builder.CreateCall(fn, {containerPtr, keyPtr}, "map.contains");
-            } else if (mname == "erase") {
-                llvm::Value* keyVal = args->args[0]->codeGen(ctx);
-                llvm::Value* keyPtr = emitKeyPtr(keyVal);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_map_erase");
-                ctx.builder.CreateCall(fn, {containerPtr, keyPtr});
-                return llvm::ConstantInt::get(i32Ty, 0);
-            } else if (mname == "len") {
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_map_len");
-                llvm::Value* len64 = ctx.builder.CreateCall(fn, {containerPtr}, "map.len");
-                return ctx.builder.CreateTrunc(len64, i32Ty, "map.len.i32");
-            }
-        } else if (baseType.kind == SymbolKind::Deque) {
-            TypeInfo elemType = containerSym ? getContainerElemType(containerSym) : TypeInfo{ SymbolKind::Int, {}, 0 };
-            llvm::Type* elemLLVMTy = typeInfoToLLVMValueType(elemType, ctx.context);
-
-            if (mname == "push_front") {
-                llvm::Value* elemVal = args->args[0]->codeGen(ctx);
-                elemVal = castValueToType(elemVal, elemLLVMTy, ctx);
-                llvm::AllocaInst* tmp = ctx.builder.CreateAlloca(elemLLVMTy, nullptr, "deq.pf.tmp");
-                ctx.builder.CreateStore(elemVal, tmp);
-                llvm::Value* tmpCast = ctx.builder.CreateBitCast(tmp, i8PtrTy);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_deque_push_front");
-                ctx.builder.CreateCall(fn, {containerPtr, tmpCast});
-                return llvm::ConstantInt::get(i32Ty, 0);
-            } else if (mname == "push_back") {
-                llvm::Value* elemVal = args->args[0]->codeGen(ctx);
-                elemVal = castValueToType(elemVal, elemLLVMTy, ctx);
-                llvm::AllocaInst* tmp = ctx.builder.CreateAlloca(elemLLVMTy, nullptr, "deq.pb.tmp");
-                ctx.builder.CreateStore(elemVal, tmp);
-                llvm::Value* tmpCast = ctx.builder.CreateBitCast(tmp, i8PtrTy);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_deque_push_back");
-                ctx.builder.CreateCall(fn, {containerPtr, tmpCast});
-                return llvm::ConstantInt::get(i32Ty, 0);
-            } else if (mname == "pop_front") {
-                llvm::AllocaInst* out = ctx.builder.CreateAlloca(elemLLVMTy, nullptr, "deq.pf.out");
-                llvm::Value* outCast = ctx.builder.CreateBitCast(out, i8PtrTy);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_deque_pop_front");
-                ctx.builder.CreateCall(fn, {containerPtr, outCast});
-                return ctx.builder.CreateLoad(elemLLVMTy, out, "deq.pf.val");
-            } else if (mname == "pop_back") {
-                llvm::AllocaInst* out = ctx.builder.CreateAlloca(elemLLVMTy, nullptr, "deq.pb.out");
-                llvm::Value* outCast = ctx.builder.CreateBitCast(out, i8PtrTy);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_deque_pop_back");
-                ctx.builder.CreateCall(fn, {containerPtr, outCast});
-                return ctx.builder.CreateLoad(elemLLVMTy, out, "deq.pb.val");
-            } else if (mname == "get") {
-                llvm::Value* idx = args->args[0]->codeGen(ctx);
-                idx = castValueToType(idx, i64Ty, ctx);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_deque_get");
-                llvm::Value* elemPtr = ctx.builder.CreateCall(fn, {containerPtr, idx}, "deq.get.ptr");
-                llvm::Value* typedPtr = ctx.builder.CreateBitCast(elemPtr, llvm::PointerType::get(elemLLVMTy, 0));
-                return ctx.builder.CreateLoad(elemLLVMTy, typedPtr, "deq.get.val");
-            } else if (mname == "set") {
-                llvm::Value* idx = args->args[0]->codeGen(ctx);
-                idx = castValueToType(idx, i64Ty, ctx);
-                llvm::Value* elemVal = args->args[1]->codeGen(ctx);
-                elemVal = castValueToType(elemVal, elemLLVMTy, ctx);
-                llvm::AllocaInst* tmp = ctx.builder.CreateAlloca(elemLLVMTy, nullptr, "deq.set.tmp");
-                ctx.builder.CreateStore(elemVal, tmp);
-                llvm::Value* tmpCast = ctx.builder.CreateBitCast(tmp, i8PtrTy);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_deque_set");
-                ctx.builder.CreateCall(fn, {containerPtr, idx, tmpCast});
-                return llvm::ConstantInt::get(i32Ty, 0);
-            } else if (mname == "front") {
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_deque_front");
-                llvm::Value* elemPtr = ctx.builder.CreateCall(fn, {containerPtr}, "deq.front.ptr");
-                llvm::Value* typedPtr = ctx.builder.CreateBitCast(elemPtr, llvm::PointerType::get(elemLLVMTy, 0));
-                return ctx.builder.CreateLoad(elemLLVMTy, typedPtr, "deq.front.val");
-            } else if (mname == "back") {
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_deque_back");
-                llvm::Value* elemPtr = ctx.builder.CreateCall(fn, {containerPtr}, "deq.back.ptr");
-                llvm::Value* typedPtr = ctx.builder.CreateBitCast(elemPtr, llvm::PointerType::get(elemLLVMTy, 0));
-                return ctx.builder.CreateLoad(elemLLVMTy, typedPtr, "deq.back.val");
-            } else if (mname == "len") {
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_deque_len");
-                llvm::Value* len64 = ctx.builder.CreateCall(fn, {containerPtr}, "deq.len");
-                return ctx.builder.CreateTrunc(len64, i32Ty, "deq.len.i32");
-            }
-        } else if (baseType.kind == SymbolKind::Queue) {
-            TypeInfo elemType = containerSym ? getContainerElemType(containerSym) : TypeInfo{ SymbolKind::Int, {}, 0 };
-            llvm::Type* elemLLVMTy = typeInfoToLLVMValueType(elemType, ctx.context);
-
-            if (mname == "push") {
-                llvm::Value* elemVal = args->args[0]->codeGen(ctx);
-                elemVal = castValueToType(elemVal, elemLLVMTy, ctx);
-                llvm::AllocaInst* tmp = ctx.builder.CreateAlloca(elemLLVMTy, nullptr, "que.push.tmp");
-                ctx.builder.CreateStore(elemVal, tmp);
-                llvm::Value* tmpCast = ctx.builder.CreateBitCast(tmp, i8PtrTy);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_queue_push");
-                ctx.builder.CreateCall(fn, {containerPtr, tmpCast});
-                return llvm::ConstantInt::get(i32Ty, 0);
-            } else if (mname == "pop") {
-                llvm::AllocaInst* out = ctx.builder.CreateAlloca(elemLLVMTy, nullptr, "que.pop.out");
-                llvm::Value* outCast = ctx.builder.CreateBitCast(out, i8PtrTy);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_queue_pop");
-                ctx.builder.CreateCall(fn, {containerPtr, outCast});
-                return ctx.builder.CreateLoad(elemLLVMTy, out, "que.pop.val");
-            } else if (mname == "front") {
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_queue_front");
-                llvm::Value* elemPtr = ctx.builder.CreateCall(fn, {containerPtr}, "que.front.ptr");
-                llvm::Value* typedPtr = ctx.builder.CreateBitCast(elemPtr, llvm::PointerType::get(elemLLVMTy, 0));
-                return ctx.builder.CreateLoad(elemLLVMTy, typedPtr, "que.front.val");
-            } else if (mname == "back") {
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_queue_back");
-                llvm::Value* elemPtr = ctx.builder.CreateCall(fn, {containerPtr}, "que.back.ptr");
-                llvm::Value* typedPtr = ctx.builder.CreateBitCast(elemPtr, llvm::PointerType::get(elemLLVMTy, 0));
-                return ctx.builder.CreateLoad(elemLLVMTy, typedPtr, "que.back.val");
-            } else if (mname == "len") {
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_queue_len");
-                llvm::Value* len64 = ctx.builder.CreateCall(fn, {containerPtr}, "que.len");
-                return ctx.builder.CreateTrunc(len64, i32Ty, "que.len.i32");
-            }
-        } else if (baseType.kind == SymbolKind::Channel) {
-            TypeInfo elemType = containerSym ? getContainerElemType(containerSym) : TypeInfo{ SymbolKind::Int, {}, 0 };
-            llvm::Type* elemLLVMTy = typeInfoToLLVMValueType(elemType, ctx.context);
-
-            if (mname == "send") {
-                llvm::Value* elemVal = args->args[0]->codeGen(ctx);
-                elemVal = castValueToType(elemVal, elemLLVMTy, ctx);
-                // 字符串需要深拷贝（channel 接收方独立拥有一份）
-                if (elemType.kind == SymbolKind::String && elemType.pointerLevel == 0) {
-                    elemVal = emitStringDeepCopy(elemVal, ctx);
-                }
-                llvm::AllocaInst* tmp = ctx.builder.CreateAlloca(elemLLVMTy, nullptr, "ch.send.tmp");
-                ctx.builder.CreateStore(elemVal, tmp);
-                llvm::Value* tmpCast = ctx.builder.CreateBitCast(tmp, i8PtrTy);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_channel_send");
-                ctx.builder.CreateCall(fn, {containerPtr, tmpCast});
-                return llvm::ConstantInt::get(i32Ty, 0);
-            } else if (mname == "recv") {
-                llvm::AllocaInst* out = ctx.builder.CreateAlloca(elemLLVMTy, nullptr, "ch.recv.out");
-                llvm::Value* outCast = ctx.builder.CreateBitCast(out, i8PtrTy);
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_channel_recv");
-                ctx.builder.CreateCall(fn, {containerPtr, outCast});
-                return ctx.builder.CreateLoad(elemLLVMTy, out, "ch.recv.val");
-            } else if (mname == "len") {
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_channel_len");
-                llvm::Value* len64 = ctx.builder.CreateCall(fn, {containerPtr}, "ch.len");
-                return ctx.builder.CreateTrunc(len64, i32Ty, "ch.len.i32");
-            } else if (mname == "close") {
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_channel_close");
-                ctx.builder.CreateCall(fn, {containerPtr});
-                return llvm::ConstantInt::get(i32Ty, 0);
-            } else if (mname == "closed") {
-                llvm::FunctionCallee fn = ctx.module.getFunction("l25_channel_closed");
-                llvm::Value* result = ctx.builder.CreateCall(fn, {containerPtr}, "ch.closed");
-                return result;
-            }
-        }
-        reportError("未知的容器方法：" + mname);
-        return nullptr;
-    }
-
-    // ===== 字符串方法调用分发 =====
-    if (baseType.kind == SymbolKind::String) {
-        ensureStringRuntimeDeclared(ctx);
-        // 获取字符串 { i32 len, i8* data } 值
-        llvm::Value* strVal = target->codeGen(ctx);
-        if (!strVal) { reportError("字符串变量无效"); return nullptr; }
-
-        auto* i32Ty   = llvm::Type::getInt32Ty(ctx.context);
-
-        llvm::Value* strLen  = ctx.builder.CreateExtractValue(strVal, 0, "str.len");
-        llvm::Value* strData = ctx.builder.CreateExtractValue(strVal, 1, "str.data");
-
-        const std::string& mname = method->ident;
-
-        auto getArgVal = [&](int idx) -> llvm::Value* {
-            return args->args[idx]->codeGen(ctx);
-        };
-
-        // Helper: build a new __l25_string from {newLen, newData}
-        auto buildString = [&](llvm::Value* newLen, llvm::Value* newData) -> llvm::Value* {
-            llvm::StructType* strTy = getL25StringType(ctx.context);
-            llvm::Value* result = llvm::UndefValue::get(strTy);
-            result = ctx.builder.CreateInsertValue(result, newLen, 0, "str.set.len");
-            result = ctx.builder.CreateInsertValue(result, newData, 1, "str.set.data");
-            return result;
-        };
-
-        if (mname == "substr") {
-            // substr(pos: int, len: int) -> string
-            llvm::Value* pos = castValueToType(getArgVal(0), i32Ty, ctx);
-            llvm::Value* subLen = castValueToType(getArgVal(1), i32Ty, ctx);
-            llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "substr.outlen");
-            llvm::Function* fn = ctx.module.getFunction("l25_string_substr");
-            llvm::Value* newData = ctx.builder.CreateCall(fn, {strData, strLen, pos, subLen, outLen}, "substr.data");
-            llvm::Value* newLen = ctx.builder.CreateLoad(i32Ty, outLen, "substr.len");
-            return buildString(newLen, newData);
-        }
-        if (mname == "find") {
-            // find(target: string) -> int
-            llvm::Value* argVal = getArgVal(0);
-            llvm::Value* needleData = ctx.builder.CreateExtractValue(argVal, 1, "find.needle.data");
-            llvm::Value* needleLen  = ctx.builder.CreateExtractValue(argVal, 0, "find.needle.len");
-            llvm::Function* fn = ctx.module.getFunction("l25_string_find");
-            return ctx.builder.CreateCall(fn, {strData, strLen, needleData, needleLen}, "find.result");
-        }
-        if (mname == "char_at") {
-            // char_at(index: int) -> int
-            llvm::Value* index = castValueToType(getArgVal(0), i32Ty, ctx);
-            llvm::Function* fn = ctx.module.getFunction("l25_string_char_at");
-            return ctx.builder.CreateCall(fn, {strData, strLen, index}, "char_at.result");
-        }
-        if (mname == "to_upper") {
-            // to_upper() -> string
-            llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "toupper.outlen");
-            llvm::Function* fn = ctx.module.getFunction("l25_string_to_upper");
-            llvm::Value* newData = ctx.builder.CreateCall(fn, {strData, strLen, outLen}, "toupper.data");
-            llvm::Value* newLen = ctx.builder.CreateLoad(i32Ty, outLen, "toupper.len");
-            return buildString(newLen, newData);
-        }
-        if (mname == "to_lower") {
-            // to_lower() -> string
-            llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "tolower.outlen");
-            llvm::Function* fn = ctx.module.getFunction("l25_string_to_lower");
-            llvm::Value* newData = ctx.builder.CreateCall(fn, {strData, strLen, outLen}, "tolower.data");
-            llvm::Value* newLen = ctx.builder.CreateLoad(i32Ty, outLen, "tolower.len");
-            return buildString(newLen, newData);
-        }
-        if (mname == "replace") {
-            // replace(old: string, new: string) -> string
-            llvm::Value* oldVal = getArgVal(0);
-            llvm::Value* newVal = getArgVal(1);
-            llvm::Value* oldData = ctx.builder.CreateExtractValue(oldVal, 1, "replace.old.data");
-            llvm::Value* oldLen  = ctx.builder.CreateExtractValue(oldVal, 0, "replace.old.len");
-            llvm::Value* newData = ctx.builder.CreateExtractValue(newVal, 1, "replace.new.data");
-            llvm::Value* newLen  = ctx.builder.CreateExtractValue(newVal, 0, "replace.new.len");
-            llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "replace.outlen");
-            llvm::Function* fn = ctx.module.getFunction("l25_string_replace");
-            llvm::Value* resultData = ctx.builder.CreateCall(fn,
-                {strData, strLen, oldData, oldLen, newData, newLen, outLen}, "replace.data");
-            llvm::Value* resultLen = ctx.builder.CreateLoad(i32Ty, outLen, "replace.len");
-            return buildString(resultLen, resultData);
-        }
-        if (mname == "contains") {
-            // contains(target: string) -> int
-            llvm::Value* argVal = getArgVal(0);
-            llvm::Value* needleData = ctx.builder.CreateExtractValue(argVal, 1, "contains.needle.data");
-            llvm::Value* needleLen  = ctx.builder.CreateExtractValue(argVal, 0, "contains.needle.len");
-            llvm::Function* fn = ctx.module.getFunction("l25_string_contains");
-            return ctx.builder.CreateCall(fn, {strData, strLen, needleData, needleLen}, "contains.result");
-        }
-        reportError("未知的字符串方法：" + mname);
-        return nullptr;
-    }
-
-    // ===== 类方法调用（原逻辑）=====
-    llvm::Value* baseValue = nullptr;
-    if (auto ident = dynamic_cast<IdentExpr*>(target.get())) {
-        if (SymbolInfo* symbol = ident->scope->lookup(ident->ident)) {
-            if (symbol->kind == SymbolKind::Class && symbol->pointerLevel == 0) {
-                baseValue = symbol->addr;
-            }
-        }
-    } else if (auto memberAccess = dynamic_cast<MemberAccessExpr*>(target.get())) {
-        baseValue = memberAccess->getPointer(ctx);
-    } else if (auto arrayAccess = dynamic_cast<ArraySubscriptExpr*>(target.get())) {
-        baseValue = arrayAccess->getAddress(ctx);
-    }
-
-    if (!baseValue) {
-        baseValue = target->codeGen(ctx);
-    }
-    llvm::StructType* structTy = classStructTypes[baseType.className];
-    if (!structTy) {
-        reportError("无法找到方法所属的类类型");
-        return nullptr;
-    }
-    llvm::Value* thisPtr = baseValue;
-    if (!thisPtr->getType()->isPointerTy()) {
-        auto* tmp = ctx.builder.CreateAlloca(thisPtr->getType());
-        ctx.builder.CreateStore(thisPtr, tmp);
-        thisPtr = tmp;
-    }
-    llvm::PointerType* targetPtrTy = llvm::PointerType::get(structTy, 0);
-    if (thisPtr->getType() != targetPtrTy) {
-        thisPtr = ctx.builder.CreateBitCast(thisPtr, targetPtrTy);
-    }
-    std::vector<llvm::Value*> callArgs;
-    callArgs.push_back(thisPtr);
-    if (args) {
-        for (const auto& arg : args->args) {
-            callArgs.push_back(arg->codeGen(ctx));
-        }
-    }
-    std::string funcName = baseType.className + "." + method->ident;
+    std::string funcName = type.className + "." + method->ident;
     llvm::Function* callee = ctx.module.getFunction(funcName);
-    if (!callee) {
+    if (type.kind != SymbolKind::Class || !callee) {
         reportError("未找到方法定义：" + funcName);
         return nullptr;
     }
-    return ctx.builder.CreateCall(callee, callArgs, "methodcall");
+    llvm::Value* thisPtr = emitObjectPointer(target.get(), ctx);
+    if (!thisPtr) return nullptr;
+    bool argsRun = args && std::any_of(args->args.begin(), args->args.end(),
+                                       [](const auto& a) { return mayRunCode(a.get()); });
+    if (type.pointerLevel > 0) thisPtr = stabilize(thisPtr, target.get(), argsRun, ctx);
+    std::vector<llvm::Value*> callArgs{ thisPtr };
+    if (!emitArguments(*this, args.get(), memberParamTypes[funcName], callArgs, ctx)) return nullptr;
+    return finishCall(ctx.builder.CreateCall(callee, callArgs), evaluateExprType(this), ctx);
 }
 
 // ===== new 表达式 =====
@@ -1524,71 +556,26 @@ llvm::Value* NewExpr::codeGen(CodeGenContext& ctx) const
         return nullptr;
     }
 
-    llvm::Type* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
-    llvm::Type* sizeTy = llvm::Type::getInt64Ty(ctx.context);
-
-    // GC 分配：l25_gc_alloc(size, scan_fn, dtor_fn)
-    ensureGCRuntimeDeclared(ctx);
-    uint64_t allocSize = ctx.module.getDataLayout().getTypeAllocSize(classTy);
-    llvm::Value* sizeVal = llvm::ConstantInt::get(sizeTy, allocSize);
-
-    // 获取 scan 函数（若此类有指针字段）
-    llvm::Function* scanFunc = ctx.module.getFunction("__gc_scan_" + className->ident);
-    llvm::Value* scanFnPtr = scanFunc
-        ? ctx.builder.CreateBitCast(scanFunc, i8PtrTy)
-        : llvm::ConstantPointerNull::get(static_cast<llvm::PointerType*>(i8PtrTy));
-
-    // 获取析构函数
-    std::string dtorNameStr = buildDtorName(className->ident);
-    llvm::Function* dtorFunc = ctx.module.getFunction(dtorNameStr);
-    llvm::Value* dtorFnPtr = dtorFunc
-        ? ctx.builder.CreateBitCast(dtorFunc, i8PtrTy)
-        : llvm::ConstantPointerNull::get(static_cast<llvm::PointerType*>(i8PtrTy));
-
-    llvm::FunctionCallee gcAllocFn = ctx.module.getFunction("l25_gc_alloc");
-    llvm::Value* rawPtr = ctx.builder.CreateCall(gcAllocFn, { sizeVal, scanFnPtr, dtorFnPtr }, "rawobj");
-    llvm::Value* typedPtr = ctx.builder.CreateBitCast(rawPtr, llvm::PointerType::get(classTy, 0), "obj");
+    // 对象由运行时清零，并在本语句结束前作为临时根存活
+    auto& b = ctx.builder;
+    auto* ptrTy = b.getPtrTy();
+    uint64_t size = ctx.module.getDataLayout().getTypeAllocSize(classTy);
+    markGCTemps(ctx);
+    llvm::Value* obj = b.CreateCall(runtimeFn(ctx, "l25_gc_alloc_temp", ptrTy, { b.getInt64Ty(), ptrTy, ptrTy }),
+        { b.getInt64(size), getClassScanFn(className->ident, ctx), getClassFinalizer(className->ident, ctx) }, "obj");
+    emitInitHeapFields(obj, className->ident, ctx);
 
     size_t argCount = args ? args->args.size() : 0;
     std::string ctorName = buildCtorName(className->ident, argCount);
-    if (llvm::Function* ctorFunc = ctx.module.getFunction(ctorName)) {
-        std::vector<llvm::Value*> callArgs;
-        callArgs.push_back(typedPtr);
-        if (args) {
-            for (size_t i = 0; i < args->args.size(); ++i) {
-                llvm::Value* argVal = args->args[i]->codeGen(ctx);
-                if (!argVal) return nullptr;
-                llvm::Type* expectedType = ctorFunc->getFunctionType()->getParamType(static_cast<unsigned>(i + 1));
-                argVal = castValueToType(argVal, expectedType, ctx);
-                callArgs.push_back(argVal);
-            }
-        }
-        ctx.builder.CreateCall(ctorFunc, callArgs);
-    } else {
-        if (argCount > 0) {
-            reportError("未找到匹配的构造函数：" + ctorName);
-            return nullptr;
-        }
-#if LLVM_VERSION_MAJOR >= 20
-        auto memsetFn = llvm::Intrinsic::getOrInsertDeclaration(
-#else
-        auto memsetFn = llvm::Intrinsic::getDeclaration(
-#endif
-            &ctx.module,
-            llvm::Intrinsic::memset,
-            { llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0), llvm::Type::getInt64Ty(ctx.context) }
-        );
-        llvm::Value* zeroVal = llvm::ConstantInt::get(llvm::Type::getInt8Ty(ctx.context), 0);
-        llvm::Value* isVolatile = llvm::ConstantInt::getFalse(ctx.context);
-        ctx.builder.CreateCall(memsetFn, {
-            ctx.builder.CreateBitCast(typedPtr, llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0)),
-            zeroVal,
-            sizeVal,
-            isVolatile
-        });
+    if (llvm::Function* ctor = ctx.module.getFunction(ctorName)) {
+        std::vector<llvm::Value*> callArgs{ obj };
+        if (!emitArguments(*this, args.get(), memberParamTypes[ctorName], callArgs, ctx)) return nullptr;
+        b.CreateCall(ctor, callArgs);
+    } else if (argCount > 0) {
+        reportError("未找到匹配的构造函数：" + ctorName);
+        return nullptr;
     }
-
-    return typedPtr;
+    return obj;
 }
 
 // ===== new T[n] 数组堆分配表达式 =====
@@ -1603,45 +590,17 @@ void NewArrayExpr::print(int indent) const
 
 llvm::Value* NewArrayExpr::codeGen(CodeGenContext& ctx) const
 {
-    // 计算数组大小
-    llvm::Value* sizeVal = sizeExpr->codeGen(ctx);
-    if (!sizeVal) {
-        reportError("new 数组大小表达式生成失败");
+    llvm::Value* count = sizeExpr->codeGen(ctx);
+    if (!count || !count->getType()->isIntegerTy()) {
+        reportError("new 数组大小必须是整数");
         return nullptr;
     }
 
-    // 转换为 i64
-    llvm::Type* i64Ty = llvm::Type::getInt64Ty(ctx.context);
-    if (sizeVal->getType() != i64Ty) {
-        if (sizeVal->getType()->isIntegerTy()) {
-            sizeVal = ctx.builder.CreateZExt(sizeVal, i64Ty, "arr.size.ext");
-        } else if (sizeVal->getType()->isFloatTy()) {
-            sizeVal = ctx.builder.CreateFPToUI(sizeVal, i64Ty, "arr.size.ftoi");
-        }
-    }
-
-    // 元素类型
-    llvm::Type* elemTy = isFloat
-        ? llvm::Type::getFloatTy(ctx.context)
-        : llvm::Type::getInt32Ty(ctx.context);
-    uint64_t elemSize = ctx.module.getDataLayout().getTypeAllocSize(elemTy);
-
-    // GC 分配：l25_gc_alloc(totalSize, NULL, NULL)
-    // 基本类型数组无指针字段（不需要 scan）、无析构函数
-    ensureGCRuntimeDeclared(ctx);
-    llvm::Type* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
-    llvm::Value* elemSizeVal = llvm::ConstantInt::get(i64Ty, elemSize);
-    llvm::Value* totalSize = ctx.builder.CreateMul(sizeVal, elemSizeVal, "newarr.totalsize");
-    llvm::Value* nullPtr = llvm::ConstantPointerNull::get(static_cast<llvm::PointerType*>(i8PtrTy));
-
-    llvm::FunctionCallee gcAllocFn = ctx.module.getFunction("l25_gc_alloc");
-    llvm::Value* rawPtr = ctx.builder.CreateCall(gcAllocFn, {totalSize, nullPtr, nullPtr}, "newarr.raw");
-
-    // 转换为目标指针类型
-    llvm::Type* ptrTy = llvm::PointerType::get(elemTy, 0);
-    llvm::Value* typedPtr = ctx.builder.CreateBitCast(rawPtr, ptrTy, "newarr.ptr");
-
-    return typedPtr;
+    // 数值数组没有指针字段，也不需要析构；大小非法时由运行时终止
+    auto& b = ctx.builder;
+    markGCTemps(ctx);
+    return b.CreateCall(runtimeFn(ctx, "l25_gc_alloc_array", b.getPtrTy(), { b.getInt64Ty(), b.getInt64Ty() }),
+                        { castValueToType(count, b.getInt64Ty(), ctx), b.getInt64(4) }, "newarr");
 }
 
 // ===== 标识符节点 =====
@@ -1677,42 +636,26 @@ void IdentExpr::print(int indent) const
     }
 }
 
-llvm::Value* IdentExpr::codeGen(CodeGenContext& ctx) const 
+llvm::Value* IdentExpr::codeGen(CodeGenContext& ctx) const
 {
-    SymbolInfo* symbol = scope->lookup(ident);
-
-    if (!symbol) {
+    SymbolInfo* info = identSymbol(this);
+    if (!info) {
         reportError("标识符: " + ident + " 不存在");
         return nullptr;
     }
-
-    // 如果为变量
-    if (symbol->isConst) {
-        return llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context), symbol->constIntValue);
-    } else if (symbol->kind == SymbolKind::Int || symbol->kind == SymbolKind::Float) {
-        llvm::Type* valueType = symbol->isFloat ? llvm::Type::getFloatTy(ctx.context) : llvm::Type::getInt32Ty(ctx.context);
-        return ctx.builder.CreateLoad(valueType, symbol->addr, ident);
-    } else if (symbol->kind == SymbolKind::Pointer) {
-        TypeInfo symbolType{ SymbolKind::Pointer, {}, symbol->pointerLevel, symbol->isFloat };
-        llvm::Type* valueType = typeInfoToLLVMValueType(symbolType, ctx.context);
-        return ctx.builder.CreateLoad(valueType, symbol->addr, ident);
-    } else if (symbol->kind == SymbolKind::Class) {
-        TypeInfo symbolType{ SymbolKind::Class, symbol->dimensions, symbol->pointerLevel, symbol->isFloat, symbol->className };
-        llvm::Type* valueType = typeInfoToLLVMValueType(symbolType, ctx.context);
-        return ctx.builder.CreateLoad(valueType, symbol->addr, ident);
-    } else if (symbol->kind == SymbolKind::String) {
-        llvm::Type* strTy = getL25StringType(ctx.context);
-        return ctx.builder.CreateLoad(strTy, symbol->addr, ident);
-    } else if (symbol->kind == SymbolKind::Array) {
-        return symbol->addr;
-    } else if (symbol->kind == SymbolKind::Vector || symbol->kind == SymbolKind::Map
-            || symbol->kind == SymbolKind::Deque  || symbol->kind == SymbolKind::Queue
-            || symbol->kind == SymbolKind::Channel) {
-        // 容器/channel 是不透明指针 (i8*)，直接 load
-        llvm::Type* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
-        return ctx.builder.CreateLoad(i8PtrTy, symbol->addr, ident);
+    if (info->isConst) return ctx.builder.getInt32(static_cast<uint32_t>(info->constIntValue));
+    if (info->kind == SymbolKind::Function || info->kind == SymbolKind::Program) {
+        reportError("不能作为值使用的标识符: " + ident);
+        return nullptr;
     }
 
-    reportError("不支持返回的标识符: " + ident);
-    return nullptr;
+    llvm::Value* addr = emitAddress(this, ctx);
+    if (!addr) return nullptr;
+    if (info->kind == SymbolKind::Array) {
+        // 数组以地址传递；数组形参的槽位中保存的是指向数组的指针
+        return info->isFuncParam ? ctx.builder.CreateLoad(ctx.builder.getPtrTy(), addr, ident) : addr;
+    }
+    llvm::Value* val = loadValue(addr, typeInfoFromSymbol(info), ctx);
+    if (!val) reportError("不支持的标识符类型: " + ident);
+    return val;
 }

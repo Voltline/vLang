@@ -1,0 +1,66 @@
+// 字符串所有权：返回值、参数、自赋值、拼接、容器元素与类字段
+class Person {
+    let name: string;
+    let friend: *Person;
+    Person(n: string) { this.name = n; }
+    func rename(n: string) -> string {
+        let old = this.name;
+        this.name = n;
+        return old;
+    }
+}
+
+func literal() -> string { return "literal"; }
+func local(n: int) -> string { let s = "n" + itos(n); return s; }
+func shout(s: string) -> string { s = s + "!"; s += "!"; return s; }
+func pick(s: string, early: int) -> string {
+    if (early == 1) { let t = s + "?"; return t; }
+    return s;
+}
+
+func main() -> int {
+    output(literal(), local(7));
+    let base = "ab" + "cd";
+    output(shout(base), base);
+    output(pick(base, 1), pick(base, 0), base);
+    base = base;
+    base += base;
+    output(base);
+
+    let empty: string;
+    if (empty == "") { output("empty"); }
+    empty += "x";
+    output(empty, strlen(empty));
+
+    let p: *Person = new Person("bob" + itos(1));
+    p.friend = new Person("eve");
+    let old = p.rename(p.name + "by");
+    p.friend.name = p.name;
+    p.name = "changed";
+    output(old, p.name, p.friend.name);
+
+    let v: vector<string>;
+    for (let i = 0; i < 100; i += 1) { v.push("item" + itos(i)); }
+    v[3] = v[4];
+    v[5] += "+" + v[6];
+    v[7] = v[7];
+    let last = v.pop();
+    output(v[3], v[4], v[5], v[7], last, v.len());
+
+    let m: map<string, string>;
+    m.set("k" + itos(1), "v1");
+    m["k1"] = m["k1"] + m["k1"];
+    m["k2"] = local(2);
+    m.erase("nothing");
+    output(m["k1"], m["k2"], m.len(), m.contains("k1"));
+    m.erase("k1");
+    output(m.len(), m.contains("k1"));
+
+    let d: deque<string>;
+    d.push_back("b"); d.push_front("a" + itos(0));
+    let q: queue<string>;
+    q.push(d.pop_front()); q.push(d.front());
+    output(q.pop(), q.pop(), d.len(), q.len());
+    output("Hello".to_upper().substr(1, 3).replace("L", "1" + "2"));
+    return 0;
+}

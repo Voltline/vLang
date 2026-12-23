@@ -7,6 +7,7 @@
  * srand(int seed)      – 设置随机种子
  */
 
+#include "l25_runtime.h"
 #include <stdlib.h>
 #include <time.h>
 
@@ -24,7 +25,9 @@ void l25_sleep_ms(int ms)
     struct timespec ts;
     ts.tv_sec  = ms / 1000;
     ts.tv_nsec = (ms % 1000) * 1000000L;
+    L25_BLOCK_BEGIN();
     nanosleep(&ts, NULL);
+    L25_BLOCK_END();
 #endif
 }
 

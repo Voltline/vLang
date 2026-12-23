@@ -1,0 +1,2 @@
+// 不同元素类型的容器不能互相赋值
+func main() -> int { let a: vector<int>; let b: vector<string>; a = b; return 0; }

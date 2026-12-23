@@ -58,7 +58,7 @@ extern Program* rootProgram;
 %}
 
 %union {
-    int num;
+    long long num;
     double fnum;
     std::string* ident;
     std::string* strval;
@@ -1404,7 +1404,11 @@ type_info:
     |
     LBRACKET dim_list RBRACKET base_type
     {
+        if ($4->kind != SymbolKind::Int && $4->kind != SymbolKind::Float) {
+            reportErrorAt("语法分析", @4.first_line, @4.first_column, "数组元素仅支持数值类型，请使用 vector");
+        }
         $$ = new TypeInfo{ SymbolKind::Array, *$2, 0, $4->isFloat };
+        $$->intBits = $4->intBits;
         delete $2;
         delete $4;
     }
