@@ -258,6 +258,18 @@ make test          # Compile all cases in test/; run those with a .expected file
 
 Or use `toolchain/vlang-vos app.vl -o app.elf` from the sibling [vOS](https://github.com/Voltline/vOS) repository.
 
+## Editor Support
+
+`editors/vim` is a Vim plugin for `.vl` files: filetype detection, syntax highlighting (including `f"..."` interpolation), indentation, and comment settings. Add it to the runtime path, for example in `~/.vimrc`:
+
+```vim
+set runtimepath+=/path/to/vLang/editors/vim
+filetype plugin indent on
+syntax on
+```
+
+vOS ships it with its built-in Vim.
+
 ## License
 
 MIT License.
