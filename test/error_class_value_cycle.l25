@@ -1,0 +1,4 @@
+// 类按值包含自身
+class A { let b: B; }
+class B { let a: A; }
+func main() -> int { return 0; }

@@ -41,7 +41,9 @@ int32_t l25_net_tcp_accept(int32_t listen_fd)
 {
     struct sockaddr_in client_addr;
     socklen_t len = sizeof(client_addr);
+    L25_BLOCK_BEGIN();
     int fd = accept(listen_fd, (struct sockaddr*)&client_addr, &len);
+    L25_BLOCK_END();
     return (int32_t)fd;
 }
 
@@ -79,7 +81,9 @@ char* l25_net_tcp_recv(int32_t fd, int32_t max_len, int32_t* out_len)
 {
     char* buf = (char*)malloc((size_t)max_len + 1);
     if (!buf) { *out_len = 0; return (char*)malloc(1); }
+    L25_BLOCK_BEGIN();
     ssize_t n = recv(fd, buf, (size_t)max_len, 0);
+    L25_BLOCK_END();
     if (n <= 0) {
         free(buf);
         *out_len = 0;
@@ -139,8 +143,10 @@ char* l25_net_udp_recvfrom(int32_t fd, int32_t max_len, int32_t* out_len)
 
     struct sockaddr_in from_addr;
     socklen_t from_len = sizeof(from_addr);
+    L25_BLOCK_BEGIN();
     ssize_t n = recvfrom(fd, buf, (size_t)max_len, 0,
                          (struct sockaddr*)&from_addr, &from_len);
+    L25_BLOCK_END();
     if (n <= 0) {
         free(buf);
         *out_len = 0;

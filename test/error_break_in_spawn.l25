@@ -1,0 +1,2 @@
+// spawn 块不能跳出外层循环
+func main() -> int { while (1 == 1) { spawn { break; } } return 0; }

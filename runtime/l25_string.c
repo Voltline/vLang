@@ -138,3 +138,45 @@ char* l25_itos(int32_t val, int32_t* out_len)
     r[n] = '\0';
     return r;
 }
+
+/* i64 → string */
+char* l25_i64tos(int64_t val, int32_t* out_len)
+{
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%lld", (long long)val);
+    char* r = (char*)malloc((size_t)n + 1);
+    memcpy(r, buf, (size_t)n + 1);
+    *out_len = (int32_t)n;
+    return r;
+}
+
+/* 深拷贝；空串（data == NULL）仍为 NULL */
+char* l25_string_dup(const char* data, int32_t len)
+{
+    if (!data) return NULL;
+    char* r = (char*)malloc((size_t)len + 1);
+    memcpy(r, data, (size_t)len);
+    r[len] = '\0';
+    return r;
+}
+
+/* 拼接；任一侧可为空串 */
+char* l25_string_concat(const char* a, int32_t a_len, const char* b, int32_t b_len, int32_t* out_len)
+{
+    if (!a) a_len = 0;
+    if (!b) b_len = 0;
+    char* r = (char*)malloc((size_t)a_len + (size_t)b_len + 1);
+    if (a_len) memcpy(r, a, (size_t)a_len);
+    if (b_len) memcpy(r + a_len, b, (size_t)b_len);
+    r[a_len + b_len] = '\0';
+    *out_len = a_len + b_len;
+    return r;
+}
+
+/* 相等比较；NULL 与 "" 相等 */
+int32_t l25_string_eq(const char* a, int32_t a_len, const char* b, int32_t b_len)
+{
+    if (!a) a_len = 0;
+    if (!b) b_len = 0;
+    return a_len == b_len && (a_len == 0 || memcmp(a, b, (size_t)a_len) == 0);
+}

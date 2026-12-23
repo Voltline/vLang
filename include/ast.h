@@ -67,31 +67,55 @@ class Scope;
 // ===== RAII 清理类型 =====
 enum class CleanupKind {
     String,      // 释放 string.data
-    ClassPtr,    // GC 模式下仅移除根
-    Vector,      // l25_vector_destroy
-    Map,         // l25_map_destroy
-    Deque,       // l25_deque_destroy
-    Queue,       // l25_queue_destroy
-    Channel,     // l25_channel_destroy
-    GCRoot,      // GC 根注销（this 指针 / 函数参数）
+    Container,   // 释放容器 / channel 的一个引用
+    GCRoot,      // GC 根注销（指针变量 / this / 参数）
+    ClassValue,  // 按值存放的类实例：注销指针字段的根并释放字段资源
 };
 
 struct CleanupEntry {
     llvm::Value* addr;       // 变量的 alloca 地址
     CleanupKind kind;
-    std::string className;   // 仅用于 ClassPtr（析构函数查找）
+    std::string className;   // 仅用于 ClassValue
 };
 
-struct CodeGenContext
+// 一条语句求值过程中产生的、尚无变量接管的拥有型临时值
+struct OwnedTemp {
+    llvm::AllocaInst* slot;  // 入口块中的槽位；被接管后置空
+    CleanupKind kind;
+    std::string className;
+};
+
+// 循环的跳转目标，以及进入循环时的清理栈深度
+struct LoopTarget {
+    llvm::BasicBlock* breakBlock;
+    llvm::BasicBlock* continueBlock;
+    size_t cleanupDepth;
+};
+
+// 与当前正在生成的函数绑定的状态；嵌套生成其他函数时由 FunctionScope 整体保存 / 恢复
+struct FunctionState {
+    // RAII 清理栈：每个作用域一个 CleanupEntry 列表
+    std::vector<std::vector<CleanupEntry>> cleanupStack;
+    std::vector<LoopTarget> loops;
+
+    // early return 支持：函数级别的返回块和返回值存储
+    llvm::BasicBlock* returnBlock = nullptr;
+    llvm::AllocaInst* retAlloca = nullptr;
+    TypeInfo returnType;
+
+    // 当前语句的临时值，以产生它的 LLVM 值为键
+    std::vector<std::pair<llvm::Value*, OwnedTemp>> ownedTemps;
+    llvm::Value* gcTempMark = nullptr;  // 函数入口处的 GC 临时根水位
+    bool gcTempsUsed = false;           // 当前语句是否登记过 GC 临时根
+};
+
+struct CodeGenContext: public FunctionState
 {
     llvm::LLVMContext& context;
     llvm::Module& module;
     llvm::IRBuilder<>& builder;
     llvm::Function* currentFunction;
     llvm::BasicBlock* currentBlock = nullptr;
-
-    // RAII 清理栈：每个作用域一个 CleanupEntry 列表
-    std::vector<std::vector<CleanupEntry>> cleanupStack;
 
     void pushCleanupScope() { cleanupStack.emplace_back(); }
     void popCleanupScope()  { if (!cleanupStack.empty()) cleanupStack.pop_back(); }
@@ -101,14 +125,6 @@ struct CodeGenContext
             cleanupStack.back().push_back({addr, kind, className});
         }
     }
-
-    // break / continue 目标栈
-    std::vector<llvm::BasicBlock*> breakTargets;
-    std::vector<llvm::BasicBlock*> continueTargets;
-
-    // early return 支持：函数级别的返回块和返回值存储
-    llvm::BasicBlock* returnBlock = nullptr;
-    llvm::AllocaInst* retAlloca = nullptr;
 
     // 构造函数简化传参
     CodeGenContext(llvm::LLVMContext& ctx,
@@ -121,6 +137,8 @@ extern std::unordered_map<std::string, llvm::StructType*> classStructTypes;
 extern std::unordered_map<std::string, std::vector<std::pair<std::string, TypeInfo>>> classFieldLayouts;
 extern std::unordered_map<std::string, std::unordered_map<std::string, TypeInfo>> classMethodReturnTypes;
 extern std::unordered_map<std::string, std::vector<std::string>> classMethodNames;
+// 构造函数与方法的形参类型，键为 LLVM 函数名
+extern std::unordered_map<std::string, std::vector<TypeInfo>> memberParamTypes;
 TypeInfo evaluateExprType(const Expr* expr);
 
 // AST节点基类
@@ -267,6 +285,10 @@ struct ClassDecl: public ASTNode
               std::vector<std::unique_ptr<MethodDecl>> methods,
               std::vector<std::unique_ptr<CtorDecl>> ctors,
               std::unique_ptr<DtorDecl> dtor = nullptr);
+
+    // 先于所有代码体执行，使类之间可以互相引用
+    void declareType(CodeGenContext& ctx) const;
+    void declareMembers(CodeGenContext& ctx) const;
 
     void print(int indent = 0) const override;
 
@@ -552,6 +574,7 @@ struct SpawnStmt: public Stmt
 {
     std::unique_ptr<StmtList> body;
     Scope* bodyScope = nullptr;
+    std::vector<SymbolInfo*> captures; // 按值捕获的外层变量
 
     explicit SpawnStmt(std::unique_ptr<StmtList> body);
 
@@ -589,8 +612,8 @@ struct BoolExpr: public ASTNode
 // 整数常量节点
 struct NumberExpr: public Expr
 {
-    int value;
-    NumberExpr(int val);
+    int64_t value;
+    NumberExpr(int64_t val);
     void print(int indent = 0) const override;
 
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
@@ -679,7 +702,7 @@ struct MemberAccessExpr: public Expr
     void print(int indent = 0) const override;
 
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
-    llvm::Value* getPointer(CodeGenContext& ctx) const;
+    llvm::Value* getPointer(CodeGenContext& ctx, llvm::Value** owner = nullptr) const;
 };
 
 // 方法调用表达式
@@ -728,6 +751,7 @@ struct IdentExpr: public Expr
 {
     std::string ident;
     TypeInfo type;
+    SymbolInfo* symbol = nullptr; // 语义分析时绑定的符号（按出现位置解析，不受后续同名声明影响）
     IdentExpr(const std::string& ident, TypeInfo type = TypeInfo());
 
     void print(int indent = 0) const override;

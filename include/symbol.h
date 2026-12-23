@@ -62,10 +62,12 @@ struct SymbolInfo
     std::string llvmName = "";               // LLVM中的唯一名字
     int pointerLevel = 0;               // 指针层级
     bool isFloat = false;               // 浮点标识
+    int intBits = 32;                   // 整数位宽（同 TypeInfo::intBits）
     std::string className;              // 类名（用于类及类指针类型）
     TypeInfo returnType;                // 函数/方法返回类型
     bool hasDestructor = false;         // 类是否定义析构函数
-    bool hasCleanup = false;            // 变量是否已注册 RAII 清理（用于类指针所有权跟踪）
+    bool isAssigned = false;            // 声明之后是否被重新赋值（参数据此决定是否需要私有副本）
+    bool escapes = false;               // 是否被取地址或被嵌套函数按引用捕获
     std::vector<TypeInfo> typeParams;   // 泛型参数（Vector/Map）
     // 类专用信息
     std::vector<std::pair<std::string, TypeInfo>> classFields; // 记录字段布局

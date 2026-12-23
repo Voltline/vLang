@@ -1,0 +1,2 @@
+// spawn 块不能返回值
+func main() -> int { spawn { return 1; } return 0; }

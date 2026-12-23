@@ -14,16 +14,8 @@ void StringLiteralExpr::print(int indent) const
 
 llvm::Value* StringLiteralExpr::codeGen(CodeGenContext& ctx) const
 {
-    llvm::StructType* strTy = getL25StringType(ctx.context);
-    // 创建全局常量字符串（含 null 终止符）
-    llvm::Constant* strConst = ctx.builder.CreateGlobalString(value, ".str");
-    // 构建 __l25_string { len, data }
-    llvm::Value* result = llvm::UndefValue::get(strTy);
-    llvm::Value* lenVal = llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context),
-                                                  static_cast<int>(value.size()));
-    result = ctx.builder.CreateInsertValue(result, lenVal, 0, "str_set_len");
-    result = ctx.builder.CreateInsertValue(result, strConst, 1, "str_set_data");
-    return result;
+    llvm::Constant* data = ctx.builder.CreateGlobalString(value, ".str");
+    return buildString(ctx.builder.getInt32(static_cast<uint32_t>(value.size())), data, ctx);
 }
 
 // ===== strlen 内建函数节点 =====
@@ -60,20 +52,7 @@ void ReadlnExpr::print(int indent) const
 
 llvm::Value* ReadlnExpr::codeGen(CodeGenContext& ctx) const
 {
-    ensureStringRuntimeDeclared(ctx);
-
-    auto* i32Ty    = llvm::Type::getInt32Ty(ctx.context);
-
-    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "readln.outlen");
-    llvm::Function* fn = ctx.module.getFunction("l25_readln");
-    llvm::Value* data = ctx.builder.CreateCall(fn, { outLen }, "readln.data");
-    llvm::Value* len  = ctx.builder.CreateLoad(i32Ty, outLen, "readln.len");
-
-    llvm::StructType* strTy = getL25StringType(ctx.context);
-    llvm::Value* result = llvm::UndefValue::get(strTy);
-    result = ctx.builder.CreateInsertValue(result, len, 0, "str.set.len");
-    result = ctx.builder.CreateInsertValue(result, data, 1, "str.set.data");
-    return result;
+    return callStringFn("l25_readln", {}, ctx);
 }
 
 // ===== itos 内建函数节点 =====
@@ -88,22 +67,11 @@ void ItosExpr::print(int indent) const
 
 llvm::Value* ItosExpr::codeGen(CodeGenContext& ctx) const
 {
-    ensureStringRuntimeDeclared(ctx);
-
     llvm::Value* val = value->codeGen(ctx);
     if (!val) { reportError("itos 参数表达式生成失败"); return nullptr; }
+    if (val->getType()->isAggregateType()) { reportError("itos 仅支持数值参数"); return nullptr; }
 
-    auto* i32Ty = llvm::Type::getInt32Ty(ctx.context);
-    llvm::Value* intVal = castValueToType(val, i32Ty, ctx);
-
-    llvm::AllocaInst* outLen = ctx.builder.CreateAlloca(i32Ty, nullptr, "itos.outlen");
-    llvm::Function* fn = ctx.module.getFunction("l25_itos");
-    llvm::Value* data = ctx.builder.CreateCall(fn, { intVal, outLen }, "itos.data");
-    llvm::Value* len  = ctx.builder.CreateLoad(i32Ty, outLen, "itos.len");
-
-    llvm::StructType* strTy = getL25StringType(ctx.context);
-    llvm::Value* result = llvm::UndefValue::get(strTy);
-    result = ctx.builder.CreateInsertValue(result, len, 0, "str.set.len");
-    result = ctx.builder.CreateInsertValue(result, data, 1, "str.set.data");
-    return result;
+    bool wide = val->getType()->isIntegerTy(64);
+    llvm::Type* argTy = wide ? ctx.builder.getInt64Ty() : ctx.builder.getInt32Ty();
+    return callStringFn(wide ? "l25_i64tos" : "l25_itos", { castValueToType(val, argTy, ctx) }, ctx);
 }

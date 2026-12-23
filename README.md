@@ -47,6 +47,16 @@ func main() -> int {
 }
 ```
 
+## Memory and Concurrency Model
+
+- **Strings** are values: each variable, field, and container element owns its own copy, released when its scope ends.
+- **Containers and channels** are shared by reference: assigning, passing, or returning one refers to the same instance, which is freed with its last reference. Elements may be scalars, strings, containers, object pointers, or plain classes; classes holding strings, containers, or pointers must be stored as `*T`.
+- **Objects** created with `new` are managed by an incremental tracing garbage collector (cycles are collected). `delete p` runs the destructor immediately and sets `p` to `nil`; the memory is reclaimed once no other alias can reach it.
+- **`spawn { ... }`** captures outer variables by value: strings and arrays are copied, containers and channels are shared. `return;` ends the block. The program waits for all spawned tasks before exiting.
+- **`channel<T>`** is an unbuffered rendezvous and `channel<T, N>` holds up to `N` elements. Receiving from a closed, drained channel yields the zero value (`let v, ok = ch.recv();` sets `ok` to `0`). Sending on, or closing, a closed channel aborts the program.
+- Containers are not synchronized; coordinate concurrent access through channels.
+- Out-of-range indexing of `vector` and `deque` aborts with a runtime panic.
+
 ## Build
 
 Requires `flex`, `bison`, and LLVM (18–23, e.g., Homebrew `llvm` on macOS or `llvm-18` on Linux):
@@ -54,6 +64,7 @@ Requires `flex`, `bison`, and LLVM (18–23, e.g., Homebrew `llvm` on macOS or `
 ```bash
 make vlangc        # Build the vlangc compiler
 make libl25rt.a    # Build the host runtime library
+make test          # Compile all cases in test/; run those with a .expected file
 ```
 
 ### Cross-Compiling for vOS (RV64)

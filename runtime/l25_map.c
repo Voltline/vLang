@@ -1,4 +1,5 @@
 #include "l25_runtime.h"
+#include "l25_container.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -12,10 +13,8 @@
 #define SLOT_USED    1
 #define SLOT_DELETED 2
 
-/* L25 string layout: { int32_t len, <4‑byte pad>, char* data } */
-typedef struct { int32_t len; int32_t _pad; char* data; } L25String;
-
 typedef struct {
+    L25Container base;  /* 必须是首字段 */
     void*    keys;       /* flat buffer: capacity * key_size  */
     void*    vals;       /* flat buffer: capacity * val_size  */
     uint8_t* states;     /* per‑slot state                    */
@@ -23,7 +22,9 @@ typedef struct {
     int64_t  size;       /* number of SLOT_USED entries       */
     int64_t  key_size;
     int64_t  val_size;
+    int64_t  used;       /* SLOT_USED + SLOT_DELETED，决定何时重建 */
     int32_t  key_type;
+    int32_t  val_kind;
 } L25Map;
 
 /* ------------------------------------------------------------------ */
@@ -41,8 +42,8 @@ static uint64_t fnv1a(const void* data, int64_t len) {
 
 static uint64_t hash_key(const void* key, int64_t key_size, int32_t key_type) {
     if (key_type == L25_KEY_STRING) {
-        const L25String* s = (const L25String*)key;
-        if (!s->data) return 0;
+        const L25Str* s = (const L25Str*)key;
+        if (!s->data || s->len == 0) return 0;
         return fnv1a(s->data, s->len);
     }
     return fnv1a(key, key_size);
@@ -51,10 +52,10 @@ static uint64_t hash_key(const void* key, int64_t key_size, int32_t key_type) {
 static int keys_equal(const void* a, const void* b,
                       int64_t key_size, int32_t key_type) {
     if (key_type == L25_KEY_STRING) {
-        const L25String* sa = (const L25String*)a;
-        const L25String* sb = (const L25String*)b;
+        const L25Str* sa = (const L25Str*)a;
+        const L25Str* sb = (const L25Str*)b;
         if (sa->len != sb->len) return 0;
-        if (!sa->data || !sb->data) return sa->data == sb->data;
+        if (sa->len == 0) return 1;
         return memcmp(sa->data, sb->data, (size_t)sa->len) == 0;
     }
     return memcmp(a, b, (size_t)key_size) == 0;
@@ -98,15 +99,54 @@ static int64_t probe(L25Map* m, const void* key, int* found) {
     return (first_deleted >= 0) ? first_deleted : 0;
 }
 
+static void map_trace(void* map, void (*mark)(void*)) {
+    L25Map* m = (L25Map*)map;
+    for (int64_t i = 0; i < m->capacity; ++i) {
+        if (m->states[i] != SLOT_USED) continue;
+        if (m->key_type == L25_KEY_PTR)       mark(*(void**)key_at(m, i));
+        if (m->val_kind == L25_ELEM_GCPTR)    mark(*(void**)val_at(m, i));
+    }
+}
+
+/* 是否含有需要 GC 追踪的指针；若有，修改结构时须持有 GC 锁 */
+static int32_t map_gc_kind(const L25Map* m) {
+    return (m->key_type == L25_KEY_PTR || m->val_kind == L25_ELEM_GCPTR) ? L25_ELEM_GCPTR : L25_ELEM_PLAIN;
+}
+
+/* 写入新键；字符串键由 map 拷贝一份 */
+static void store_key(L25Map* m, int64_t pos, const void* key) {
+    memcpy(key_at(m, pos), key, (size_t)m->key_size);
+    if (m->key_type == L25_KEY_STRING) {
+        L25Str* k = (L25Str*)key_at(m, pos);
+        if (k->data) {
+            char* copy = (char*)malloc((size_t)k->len + 1);
+            memcpy(copy, k->data, (size_t)k->len);
+            copy[k->len] = '\0';
+            k->data = copy;
+        }
+    }
+    if (m->key_type == L25_KEY_PTR) elem_barrier(L25_ELEM_GCPTR, key);
+    if (m->states[pos] == SLOT_EMPTY) m->used++;
+    m->states[pos] = SLOT_USED;
+    m->size++;
+}
+
+static void drop_entry(L25Map* m, int64_t pos) {
+    if (m->key_type == L25_KEY_STRING) elem_drop(L25_ELEM_STRING, key_at(m, pos));
+    elem_drop(m->val_kind, val_at(m, pos));
+}
+
 static void map_rehash(L25Map* m) {
     int64_t old_cap = m->capacity;
     void*    old_keys   = m->keys;
     void*    old_vals   = m->vals;
     uint8_t* old_states = m->states;
 
-    int64_t new_cap = old_cap * 2;
+    /* 墓碑较多时原容量重建即可，否则翻倍 */
+    int64_t new_cap = (m->size * 2 >= old_cap) ? old_cap * 2 : old_cap;
     m->capacity = new_cap;
     m->size     = 0;
+    m->used     = 0;
     m->keys   = calloc((size_t)new_cap, (size_t)m->key_size);
     m->vals   = calloc((size_t)new_cap, (size_t)m->val_size);
     m->states = (uint8_t*)calloc((size_t)new_cap, 1);
@@ -119,6 +159,7 @@ static void map_rehash(L25Map* m) {
             memcpy(val_at(m, pos), (char*)old_vals + i * m->val_size, (size_t)m->val_size);
             m->states[pos] = SLOT_USED;
             m->size++;
+            m->used++;
         }
     }
     free(old_keys);
@@ -130,8 +171,23 @@ static void map_rehash(L25Map* m) {
 /*  Public API                                                         */
 /* ------------------------------------------------------------------ */
 
+static void map_free(void* map) {
+    L25Map* m = (L25Map*)map;
+    container_untrace(&m->base);
+    for (int64_t i = 0; i < m->capacity; ++i) {
+        if (m->states[i] == SLOT_USED) drop_entry(m, i);
+    }
+    free(m->keys);
+    free(m->vals);
+    free(m->states);
+    free(m);
+}
+
 void* l25_map_create(int64_t key_size, int64_t val_size, int32_t key_type) {
     L25Map* m = (L25Map*)malloc(sizeof(L25Map));
+    container_init(&m->base, map_free);
+    m->used      = 0;
+    m->val_kind  = L25_ELEM_PLAIN;
     m->key_size  = key_size;
     m->val_size  = val_size;
     m->key_type  = key_type;
@@ -144,28 +200,34 @@ void* l25_map_create(int64_t key_size, int64_t val_size, int32_t key_type) {
 }
 
 void l25_map_destroy(void* map) {
-    if (!map) return;
+    l25_container_release(map);
+}
+
+void l25_map_set_kind(void* map, int32_t val_kind) {
     L25Map* m = (L25Map*)map;
-    free(m->keys);
-    free(m->vals);
-    free(m->states);
-    free(m);
+    m->val_kind = val_kind;
+    if (map_gc_kind(m) == L25_ELEM_GCPTR) container_set_trace(&m->base, map_trace);
 }
 
 void l25_map_set(void* map, const void* key, const void* val) {
     L25Map* m = (L25Map*)map;
-    /* Check load factor BEFORE insert */
-    if ((m->size + 1) * MAP_LOAD_DEN > m->capacity * MAP_LOAD_NUM) {
-        map_rehash(m);
-    }
+    int32_t gk = map_gc_kind(m);
+    elem_lock(gk);
     int found;
     int64_t pos = probe(m, key, &found);
-    memcpy(key_at(m, pos), key, (size_t)m->key_size);
-    memcpy(val_at(m, pos), val, (size_t)m->val_size);
-    if (!found) {
-        m->states[pos] = SLOT_USED;
-        m->size++;
+    if (found) {
+        elem_drop(m->val_kind, val_at(m, pos));
+    } else {
+        /* 仅在确实插入时检查负载 */
+        if ((m->used + 1) * MAP_LOAD_DEN > m->capacity * MAP_LOAD_NUM) {
+            map_rehash(m);
+            pos = probe(m, key, &found);
+        }
+        store_key(m, pos, key);
     }
+    memcpy(val_at(m, pos), val, (size_t)m->val_size);
+    elem_barrier(m->val_kind, val);
+    elem_unlock(gk);
 }
 
 void* l25_map_get(void* map, const void* key) {
@@ -174,14 +236,15 @@ void* l25_map_get(void* map, const void* key) {
     int64_t pos = probe(m, key, &found);
     if (!found) {
         /* Auto‑insert zero entry (like C++ operator[]) */
-        if ((m->size + 1) * MAP_LOAD_DEN > m->capacity * MAP_LOAD_NUM) {
+        int32_t gk = map_gc_kind(m);
+        elem_lock(gk);
+        if ((m->used + 1) * MAP_LOAD_DEN > m->capacity * MAP_LOAD_NUM) {
             map_rehash(m);
             pos = probe(m, key, &found);
         }
-        memcpy(key_at(m, pos), key, (size_t)m->key_size);
         memset(val_at(m, pos), 0, (size_t)m->val_size);
-        m->states[pos] = SLOT_USED;
-        m->size++;
+        store_key(m, pos, key);
+        elem_unlock(gk);
     }
     return val_at(m, pos);
 }
@@ -198,8 +261,12 @@ void l25_map_erase(void* map, const void* key) {
     int found;
     int64_t pos = probe(m, key, &found);
     if (found) {
+        int32_t gk = map_gc_kind(m);
+        elem_lock(gk);
+        drop_entry(m, pos);
         m->states[pos] = SLOT_DELETED;
         m->size--;
+        elem_unlock(gk);
     }
 }
 

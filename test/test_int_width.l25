@@ -1,0 +1,36 @@
+// 整数位宽：i64 / byte / bool / 大字面量
+extern func labs(x: i64) -> i64;
+extern func abs(x: int) -> int;
+
+class Wide {
+    let flag: bool;
+    let big: i64;
+    let small: byte;
+    func grow(d: i64) -> i64 { this.big += d; return this.big; }
+}
+
+func mul(a: i64, b: i64) -> i64 { return a * b; }
+
+func main() -> int {
+    let a: i64 = 3000000000;
+    let b = a + a;
+    output(a, b, mul(a, 3), labs(0 - a), abs(0 - 5));
+    let c: byte = 300;
+    let t: bool = true;
+    output(c, t, c + 1);
+    let w: *Wide = new Wide();
+    w.small = 255;
+    w.flag = true;
+    output(w.grow(5000000000), w.grow(1), w.small, w.flag);
+    let v: vector<i64>;
+    v.push(a); v.push(7);
+    v[1] *= a;
+    output(v[0], v[1], itos(v[1]) + "!");
+    let m: map<i64, byte>;
+    m[a] = 200;
+    output(m[a], m.contains(a), m.contains(b));
+    if (a > 2147483647) { output("gt"); }
+    let n: int = a / 1000;
+    output(n, -a, -c);
+    return 0;
+}

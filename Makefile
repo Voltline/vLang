@@ -53,7 +53,7 @@ test: all
 
 # AST 拆分后的目标文件
 AST_OBJS = codegen_utils.o ast_node.o ast_class.o ast_func.o ast_stmt.o ast_expr.o ast_string.o ast_reflect.o ast_spawn.o
-AST_HEADERS = $(INCDIR)/ast.h $(INCDIR)/codegen_utils.h
+AST_HEADERS = $(INCDIR)/ast.h $(INCDIR)/symbol.h $(INCDIR)/codegen_utils.h
 
 # 链接
 vlangc: lexer.o parser.o $(AST_OBJS) symbol.o semanticAnalysis.o errorReporter.o main.o
@@ -67,10 +67,10 @@ lexer.cpp: $(SRCDIR)/lexer.l parser.tab.hpp
 	$(FLEX) --nounput -o lexer.cpp $(SRCDIR)/lexer.l
 
 # 生成文件编译
-lexer.o: lexer.cpp
+lexer.o: lexer.cpp $(AST_HEADERS)
 	$(CXX) $(CXXFLAGS) -c lexer.cpp
 
-parser.o: parser.tab.cpp
+parser.o: parser.tab.cpp $(AST_HEADERS)
 	$(CXX) $(CXXFLAGS) -c parser.tab.cpp -o parser.o
 
 # AST 各模块编译
@@ -102,59 +102,60 @@ ast_spawn.o: $(SRCDIR)/ast_spawn.cpp $(AST_HEADERS)
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/ast_spawn.cpp
 
 # 其他模块编译
-symbol.o: $(SRCDIR)/symbol.cpp $(INCDIR)/symbol.h
+symbol.o: $(SRCDIR)/symbol.cpp $(AST_HEADERS) $(INCDIR)/symbol.h
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/symbol.cpp
 
-semanticAnalysis.o: $(SRCDIR)/semanticAnalysis.cpp $(INCDIR)/semanticAnalysis.h
+semanticAnalysis.o: $(SRCDIR)/semanticAnalysis.cpp $(AST_HEADERS) $(INCDIR)/semanticAnalysis.h
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/semanticAnalysis.cpp
 
-errorReporter.o: $(SRCDIR)/errorReporter.cpp $(INCDIR)/errorReporter.h
+errorReporter.o: $(SRCDIR)/errorReporter.cpp $(AST_HEADERS) $(INCDIR)/errorReporter.h
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/errorReporter.cpp
 
-main.o: $(SRCDIR)/main.cpp
+main.o: $(SRCDIR)/main.cpp $(AST_HEADERS)
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/main.cpp
 
 # ===== 运行时库 =====
 RUNTIME_DIR = runtime
+RUNTIME_HEADERS = $(RUNTIME_DIR)/l25_runtime.h $(RUNTIME_DIR)/l25_container.h $(RUNTIME_DIR)/l25_gc.h
 CC := $(shell \
   if [ -x /opt/homebrew/opt/llvm/bin/clang ]; then echo /opt/homebrew/opt/llvm/bin/clang; \
   elif command -v clang-18 >/dev/null 2>&1; then echo clang-18; \
   else echo clang; fi)
 
-l25_vector.o: $(RUNTIME_DIR)/l25_vector.c $(RUNTIME_DIR)/l25_runtime.h
+l25_vector.o: $(RUNTIME_DIR)/l25_vector.c $(RUNTIME_HEADERS)
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_vector.c -I$(RUNTIME_DIR) -o l25_vector.o
 
-l25_map.o: $(RUNTIME_DIR)/l25_map.c $(RUNTIME_DIR)/l25_runtime.h
+l25_map.o: $(RUNTIME_DIR)/l25_map.c $(RUNTIME_HEADERS)
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_map.c -I$(RUNTIME_DIR) -o l25_map.o
 
-l25_gc.o: $(RUNTIME_DIR)/l25_gc.c $(RUNTIME_DIR)/l25_gc.h
+l25_gc.o: $(RUNTIME_DIR)/l25_gc.c $(RUNTIME_HEADERS)
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_gc.c -I$(RUNTIME_DIR) -o l25_gc.o
 
-l25_deque.o: $(RUNTIME_DIR)/l25_deque.c $(RUNTIME_DIR)/l25_runtime.h
+l25_deque.o: $(RUNTIME_DIR)/l25_deque.c $(RUNTIME_HEADERS)
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_deque.c -I$(RUNTIME_DIR) -o l25_deque.o
 
-l25_queue.o: $(RUNTIME_DIR)/l25_queue.c $(RUNTIME_DIR)/l25_runtime.h
+l25_queue.o: $(RUNTIME_DIR)/l25_queue.c $(RUNTIME_HEADERS)
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_queue.c -I$(RUNTIME_DIR) -o l25_queue.o
 
-l25_thread.o: $(RUNTIME_DIR)/l25_thread.c $(RUNTIME_DIR)/l25_runtime.h
+l25_thread.o: $(RUNTIME_DIR)/l25_thread.c $(RUNTIME_HEADERS)
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_thread.c -I$(RUNTIME_DIR) -o l25_thread.o -pthread
 
-l25_channel.o: $(RUNTIME_DIR)/l25_channel.c $(RUNTIME_DIR)/l25_runtime.h
+l25_channel.o: $(RUNTIME_DIR)/l25_channel.c $(RUNTIME_HEADERS)
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_channel.c -I$(RUNTIME_DIR) -o l25_channel.o -pthread
 
-l25_clock.o: $(RUNTIME_DIR)/l25_clock.c $(RUNTIME_DIR)/l25_runtime.h
+l25_clock.o: $(RUNTIME_DIR)/l25_clock.c $(RUNTIME_HEADERS)
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_clock.c -I$(RUNTIME_DIR) -o l25_clock.o
 
-l25_stdlib.o: $(RUNTIME_DIR)/l25_stdlib.c $(RUNTIME_DIR)/l25_runtime.h
+l25_stdlib.o: $(RUNTIME_DIR)/l25_stdlib.c $(RUNTIME_HEADERS)
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_stdlib.c -I$(RUNTIME_DIR) -o l25_stdlib.o
 
-l25_string.o: $(RUNTIME_DIR)/l25_string.c $(RUNTIME_DIR)/l25_runtime.h
+l25_string.o: $(RUNTIME_DIR)/l25_string.c $(RUNTIME_HEADERS)
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_string.c -I$(RUNTIME_DIR) -o l25_string.o
 
-l25_net.o: $(RUNTIME_DIR)/l25_net.c $(RUNTIME_DIR)/l25_runtime.h
+l25_net.o: $(RUNTIME_DIR)/l25_net.c $(RUNTIME_HEADERS)
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_net.c -I$(RUNTIME_DIR) -o l25_net.o
 
-l25_os.o: $(RUNTIME_DIR)/l25_os.c $(RUNTIME_DIR)/l25_runtime.h
+l25_os.o: $(RUNTIME_DIR)/l25_os.c $(RUNTIME_HEADERS)
 	$(CC) -O2 -c $(RUNTIME_DIR)/l25_os.c -I$(RUNTIME_DIR) -o l25_os.o
 
 libl25rt.a: l25_vector.o l25_map.o l25_gc.o l25_deque.o l25_queue.o l25_thread.o l25_channel.o l25_clock.o l25_stdlib.o l25_string.o l25_net.o l25_os.o
