@@ -268,8 +268,7 @@ if (err.kind() == os.Kind.NOT_FOUND) { ... }
 | `struct`、`union`、定长数组 | C 布局；受管时用已有的 kind `VALUE` |
 | `span` | `VlangSpan` 24 字节，只出现在参数和局部变量里，不需要类型描述 |
 | 带负载 `enum` | `{u32 tag; 负载}`，用 kind `VALUE` |
-| 装盒的局部变量 | 普通计数对象，kind `VALUE` |
-| `vector` | 共享缓冲区的写入规则（4.4），只是行为说明，不改布局 |
+| `vector` | 共享缓冲区的写入规则（4.6），只是行为说明，不改布局 |
 
 `abi.md` 会增加这些表示，`abi_layout_test.c` 会增加 `VlangSpan` 的检查。
 
