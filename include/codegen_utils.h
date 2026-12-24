@@ -113,6 +113,8 @@ TypeInfo arrayElemType(const TypeInfo& type);
 bool isSpanType(const TypeInfo& type);
 TypeInfo spanElemType(const TypeInfo& type);
 llvm::StructType* vlangSpanType(llvm::LLVMContext& ctx);
+bool isRawPtrType(const TypeInfo& type);
+TypeInfo rawPtrElemType(const TypeInfo& type);
 bool isStringType(const TypeInfo& type);
 bool isContainerType(const TypeInfo& type);
 bool isClassValueType(const TypeInfo& type);   // 按值存放的元组

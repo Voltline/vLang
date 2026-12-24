@@ -34,6 +34,7 @@ private:
 
     Scope* currentScope = nullptr;
     int loopDepth = 0; // 循环嵌套深度（用于 break 校验）
+    int unsafeDepth = 0; // unsafe 块嵌套深度
     ReturnKind returnKind = ReturnKind::None;
     TypeInfo returnType; // 当前函数的返回类型，仅 ReturnKind::Value 时有意义
     std::vector<CaptureFrame> captureFrames;

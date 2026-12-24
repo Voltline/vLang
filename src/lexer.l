@@ -152,6 +152,9 @@ ident {letter}({letter}|[0-9])*
 "queue"     { return genericKeyword(QUEUE); }
 "channel"   { return genericKeyword(CHANNEL); }
 "span"      { return genericKeyword(SPAN_KW); }
+"rawptr"    { return genericKeyword(RAWPTR_KW); }
+"unsafe"    { updateLocationAndColumn(); return UNSAFE_KW; }
+"asm"       { updateLocationAndColumn(); return ASM_KW; }
 "spawn"     { updateLocationAndColumn(); return SPAWN; }
 "defer"     { updateLocationAndColumn(); return DEFER; }
 "try"       { updateLocationAndColumn(); return TRY; }

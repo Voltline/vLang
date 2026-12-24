@@ -4,6 +4,7 @@
 #include <llvm/IR/Type.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/DataLayout.h>
+#include <llvm/IR/InlineAsm.h>
 #include <algorithm>
 #include <functional>
 
@@ -546,6 +547,53 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
 
     b.SetInsertPoint(afterBlock);
     emitScopeCleanup(ctx);
+    return nullptr;
+}
+
+// ===== unsafe 块语句 =====
+UnsafeStmt::UnsafeStmt(std::unique_ptr<StmtList> body) : body(std::move(body)) {}
+
+void UnsafeStmt::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "Unsafe" << std::endl;
+    if (body) body->print(indent + 2);
+}
+
+llvm::Value* UnsafeStmt::codeGen(CodeGenContext& ctx) const
+{
+    ctx.pushCleanupScope();
+    if (body) body->codeGen(ctx);
+    if (!ctx.builder.GetInsertBlock()->empty() && ctx.builder.GetInsertBlock()->back().isTerminator()) {
+        ctx.cleanupStack.pop_back();
+    } else {
+        emitScopeCleanup(ctx);
+    }
+    return nullptr;
+}
+
+// ===== 内联汇编语句 =====
+AsmStmt::AsmStmt(std::string asmTemplate, std::string constraints, std::vector<std::unique_ptr<Expr>> args)
+    : asmTemplate(std::move(asmTemplate)), constraints(std::move(constraints)), args(std::move(args)) {}
+
+void AsmStmt::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "Asm(\"" << asmTemplate << "\", \"" << constraints << "\")" << std::endl;
+}
+
+llvm::Value* AsmStmt::codeGen(CodeGenContext& ctx) const
+{
+    auto& b = ctx.builder;
+    std::vector<llvm::Value*> vals;
+    std::vector<llvm::Type*> argTypes;
+    for (const auto& a : args) {
+        llvm::Value* v = a->codeGen(ctx);
+        if (!v) return nullptr;
+        vals.push_back(v);
+        argTypes.push_back(v->getType());
+    }
+    auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), argTypes, false);
+    auto* ia = llvm::InlineAsm::get(fnTy, asmTemplate, constraints, /*hasSideEffects=*/true);
+    b.CreateCall(fnTy, ia, vals);
     return nullptr;
 }
 

@@ -1,0 +1,4 @@
+裸指针操作 .raw_ptr() 只能在 unsafe 块中使用
+裸指针操作 .read() 只能在 unsafe 块中使用
+裸指针转换 rawptr<int>(...) 只能在 unsafe 块中使用
+内联汇编 asm 只能在 unsafe 块中使用

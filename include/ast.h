@@ -541,6 +541,29 @@ struct ForInStmt: public Stmt
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
+// unsafe 块语句: unsafe { ... }
+struct UnsafeStmt: public Stmt
+{
+    std::unique_ptr<StmtList> body;
+    Scope* bodyScope = nullptr;
+
+    explicit UnsafeStmt(std::unique_ptr<StmtList> body);
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+// 内联汇编语句: asm("template", "constraints", args...)
+struct AsmStmt: public Stmt
+{
+    std::string asmTemplate;
+    std::string constraints;
+    std::vector<std::unique_ptr<Expr>> args;
+
+    AsmStmt(std::string asmTemplate, std::string constraints, std::vector<std::unique_ptr<Expr>> args);
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
 // match 语句的模式与分支
 struct MatchPattern
 {

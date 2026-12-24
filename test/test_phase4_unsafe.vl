@@ -1,0 +1,39 @@
+// Phase 4 Step 1: unsafe 块、rawptr<T>、指针运算、volatile 读写、as_span 与内联 asm
+
+struct Pair {
+    let a: i32;
+    let b: i32;
+}
+
+func main() {
+    let buf: [4]i32 = [10, 20, 30, 40];
+    let sum = 0;
+
+    unsafe {
+        let p: rawptr<i32> = buf.span().raw_ptr();
+        let p2: rawptr<i32> = p.offset(2);
+        let addr_diff = p2.addr() - p.addr();
+        println("offset_bytes:", addr_diff, p.read(), p2.read());
+
+        // volatile 读写与字节偏移
+        p2.volatile_write(99);
+        let p3 = p.add_bytes(12);
+        p3.write(77);
+        println("volatile:", p2.volatile_read(), buf[2], buf[3]);
+
+        // 地址往返与裸指针类型重解释
+        let addr: usize = p.addr();
+        let p_back = rawptr<i32>(addr);
+        let p_bytes = rawptr<u8>(p_back);
+        println("roundtrip:", p_back == p, p_bytes != nil, p_bytes.read());
+
+        // rawptr.as_span(len) 零拷贝视图
+        let view = p.as_span(4);
+        for x in view { sum += x; }
+
+        // 内联汇编空指令（跨 ARM64 / x86_64 / RV64 通用 nop）
+        asm("nop");
+    }
+
+    println("sum:", sum);
+}

@@ -247,7 +247,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 
 %token FUNC EXTERN LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT MATCH_KW CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE SIZEOF_KW ALIGNOF_KW OFFSETOF_KW
-%token VECTOR MAP DEQUE QUEUE CHANNEL SPAN_KW SPAWN IN WEAK
+%token VECTOR MAP DEQUE QUEUE CHANNEL SPAN_KW RAWPTR_KW UNSAFE_KW ASM_KW SPAWN IN WEAK
 %token FSTR_BEGIN FSTR_OPEN FSTR_CLOSE FSTR_END
 %token ARROW
 %token ASSIGN PLUS_ASSIGN MINUS_ASSIGN STAR_ASSIGN DIV_ASSIGN MOD_ASSIGN AND_ASSIGN OR_ASSIGN XOR_ASSIGN SHL_ASSIGN SHR_ASSIGN
@@ -774,6 +774,10 @@ block_stmt:
     {
         $$ = at(@1, new DeferStmt(std::unique_ptr<StmtList>($3)));
     }
+    | UNSAFE_KW LBRACE stmt_list RBRACE
+    {
+        $$ = at(@1, new UnsafeStmt(std::unique_ptr<StmtList>($3)));
+    }
     | nested_func_stmt
     {
         $$ = $1;
@@ -822,6 +826,24 @@ simple_stmt:
         std::vector<std::unique_ptr<Stmt>> body;
         body.push_back(std::unique_ptr<Stmt>($2));
         $$ = at(@1, new DeferStmt(std::make_unique<StmtList>(std::move(body))));
+    }
+    | ASM_KW LPAREN STRING_LITERAL RPAREN
+    {
+        $$ = at(@1, new AsmStmt(*$3, "", {}));
+        delete $3;
+    }
+    | ASM_KW LPAREN STRING_LITERAL COMMA STRING_LITERAL RPAREN
+    {
+        $$ = at(@1, new AsmStmt(*$3, *$5, {}));
+        delete $3;
+        delete $5;
+    }
+    | ASM_KW LPAREN STRING_LITERAL COMMA STRING_LITERAL COMMA arg_list RPAREN
+    {
+        $$ = at(@1, new AsmStmt(*$3, *$5, std::move($7->args)));
+        delete $3;
+        delete $5;
+        delete $7;
     }
     ;
 
@@ -1402,6 +1424,11 @@ expr:
     {
         $$ = at(@$, new CastExpr(makeType(SymbolKind::String), std::unique_ptr<Expr>($3)));
     }
+    | RAWPTR_KW LT type_info GT LPAREN expr RPAREN
+    {
+        std::unique_ptr<TypeInfo> ty(genericType(SymbolKind::RawPtr, $3));
+        $$ = at(@$, new CastExpr(*ty, std::unique_ptr<Expr>($6)));
+    }
     | VECTOR LT type_info GT LPAREN opt_args RPAREN
     {
         std::unique_ptr<TypeInfo> ty(genericType(SymbolKind::Vector, $3));
@@ -1667,6 +1694,7 @@ base_type:
     }
     | VECTOR LT type_info GT                 { $$ = genericType(SymbolKind::Vector, $3); }
     | SPAN_KW LT qualified_type GT           { $$ = genericType(SymbolKind::Span, $3); }
+    | RAWPTR_KW LT type_info GT              { $$ = genericType(SymbolKind::RawPtr, $3); }
     | MAP LT type_info COMMA type_info GT    { $$ = genericType(SymbolKind::Map, $3, $5); }
     | DEQUE LT type_info GT                  { $$ = genericType(SymbolKind::Deque, $3); }
     | QUEUE LT type_info GT                  { $$ = genericType(SymbolKind::Queue, $3); }

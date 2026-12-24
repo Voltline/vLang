@@ -756,6 +756,7 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
         llvm::Value* spLen = b.CreateExtractValue(sp, 1, "span.len");
         if (method->ident == "len") return b.CreateTrunc(spLen, b.getInt32Ty());
         if (method->ident == "empty") return b.CreateICmpEQ(spLen, b.getInt64(0));
+        if (method->ident == "raw_ptr") return b.CreateExtractValue(sp, 0, "span.rawptr");
         if (method->ident == "span") {
             const size_t argCount = args ? args->args.size() : 0;
             llvm::Value* pos = argCount == 2 ? castValueToType(args->args[0]->codeGen(ctx), b.getInt64Ty(), ctx) : b.getInt64(0);
@@ -786,6 +787,46 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
             res = b.CreateInsertValue(res, count, 1);
             res = b.CreateInsertValue(res, spOwner, 2);
             return trackOwned(res, type, ctx);
+        }
+    }
+    if (isRawPtrType(type)) {
+        auto& b = ctx.builder;
+        llvm::Value* p = target->codeGen(ctx);
+        if (!p) return nullptr;
+        const TypeInfo elem = rawPtrElemType(type);
+        llvm::Type* elemTy = elem.isVoid ? static_cast<llvm::Type*>(b.getInt8Ty()) : typeInfoToLLVMValueType(elem, ctx.context);
+        const std::string& m = method->ident;
+        if (m == "addr") {
+            return b.CreatePtrToInt(p, b.getInt64Ty(), "rawptr.addr");
+        }
+        if (m == "offset") {
+            llvm::Value* n = castValueToType(args->args[0]->codeGen(ctx), b.getInt64Ty(), ctx);
+            return b.CreateGEP(elemTy, p, { n }, "rawptr.off");
+        }
+        if (m == "add_bytes") {
+            llvm::Value* n = castValueToType(args->args[0]->codeGen(ctx), b.getInt64Ty(), ctx);
+            return b.CreateGEP(b.getInt8Ty(), p, { n }, "rawptr.bytes");
+        }
+        if (m == "read" || m == "volatile_read") {
+            auto* ld = b.CreateLoad(elemTy, p, m == "volatile_read" ? "vload" : "rload");
+            if (m == "volatile_read") ld->setVolatile(true);
+            return ld;
+        }
+        if (m == "write" || m == "volatile_write") {
+            llvm::Value* v = convertValue(*this, args->args[0].get(), args->args[0]->codeGen(ctx), elem, ctx);
+            if (!v) return nullptr;
+            auto* st = b.CreateStore(v, p);
+            if (m == "volatile_write") st->setVolatile(true);
+            return b.getInt32(0);
+        }
+        if (m == "as_span") {
+            llvm::Value* len = castValueToType(args->args[0]->codeGen(ctx), b.getInt64Ty(), ctx);
+            llvm::StructType* spanTy = vlangSpanType(ctx.context);
+            llvm::Value* sp = llvm::UndefValue::get(spanTy);
+            sp = b.CreateInsertValue(sp, p, 0);
+            sp = b.CreateInsertValue(sp, len, 1);
+            sp = b.CreateInsertValue(sp, llvm::ConstantPointerNull::get(b.getPtrTy()), 2);
+            return sp;
         }
     }
     if (isContainerType(type)) return emitContainerMethod(*this, type, ctx);

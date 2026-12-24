@@ -1360,6 +1360,17 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
         analyzeMultiAssign(*multiAssign);
     } else if (auto forIn = dynamic_cast<ForInStmt*>(&stmt)) {
         analyzeForIn(*forIn);
+    } else if (auto unsafeStmt = dynamic_cast<UnsafeStmt*>(&stmt)) {
+        unsafeStmt->bodyScope = enterScope();
+        unsafeDepth++;
+        analyzeStmts(unsafeStmt->body.get());
+        unsafeDepth--;
+        exitScope();
+    } else if (auto asmStmt = dynamic_cast<AsmStmt*>(&stmt)) {
+        if (unsafeDepth == 0) {
+            reportError(*asmStmt, "内联汇编 asm 只能在 unsafe 块中使用");
+        }
+        for (auto& a : asmStmt->args) analyzeExpr(*a);
     } else if (auto matchStmt = dynamic_cast<MatchStmt*>(&stmt)) {
         analyzeMatch(*matchStmt);
     } else if (auto selectStmt = dynamic_cast<SelectStmt*>(&stmt)) {
@@ -1415,7 +1426,7 @@ void SemanticAnalyzer::analyzePrintable(std::unique_ptr<Expr>& expr, const Forma
         expr = std::move(call);
         type = stringType;
     }
-    const bool isPointer = type.pointerLevel > 0 && !isFuncValueType(type);
+    const bool isPointer = (type.pointerLevel > 0 && !isFuncValueType(type)) || isRawPtrType(type);
     const bool isNumber = !isPointer && (type.kind == SymbolKind::Int || type.kind == SymbolKind::Float || type.kind == SymbolKind::Enum);
     if (!isPointer && !isNumber && !isStringType(type)) {
         reportError(*expr, "不能输出类型为 " + describeType(type) + " 的值");
@@ -1928,11 +1939,17 @@ static const std::map<std::string, std::pair<size_t, size_t>>* builtinMethods(Sy
         {"len", {0, 0}}, {"span", {0, 2}}
     };
     static const Methods spanMethods{
-        {"len", {0, 0}}, {"empty", {0, 0}}, {"span", {0, 2}}
+        {"len", {0, 0}}, {"empty", {0, 0}}, {"span", {0, 2}}, {"raw_ptr", {0, 0}}
+    };
+    static const Methods rawPtrMethods{
+        {"addr", {0, 0}}, {"offset", {1, 1}}, {"add_bytes", {1, 1}},
+        {"read", {0, 0}}, {"write", {1, 1}}, {"volatile_read", {0, 0}}, {"volatile_write", {1, 1}},
+        {"as_span", {1, 1}}
     };
     switch (kind) {
     case SymbolKind::Array:   typeName = "array";   return &arrayMethods;
     case SymbolKind::Span:    typeName = "span";    return &spanMethods;
+    case SymbolKind::RawPtr:  typeName = "rawptr";  return &rawPtrMethods;
     case SymbolKind::Weak:    typeName = "weak";    return &weakMethods;
     case SymbolKind::Vector:  typeName = "vector";  return &vectorMethods;
     case SymbolKind::Map:     typeName = "map";     return &mapMethods;
@@ -1989,6 +2006,11 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
 
     std::string typeName;
     if (const auto* methods = targetType.pointerLevel == 0 ? builtinMethods(targetType.kind, typeName) : nullptr) {
+        if (isRawPtrType(targetType) || (isSpanType(targetType) && name == "raw_ptr")) {
+            if (unsafeDepth == 0) {
+                reportError(call, "裸指针操作 ." + name + "() 只能在 unsafe 块中使用");
+            }
+        }
         analyzeArgs(call, call.args.get(), nullptr);
         const bool storesElement = name == "push" || name == "push_front" || name == "push_back"
             || name == "send" || name == "set" || name == "insert"
@@ -2162,6 +2184,7 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         auto alignUp = [](uint64_t v, uint64_t a) -> uint64_t { return a > 1 ? ((v + a - 1) / a) * a : v; };
         std::function<LayoutInfo(const TypeInfo&)> layoutOf = [&](const TypeInfo& t) -> LayoutInfo {
             if (t.pointerLevel > 0 || t.kind == SymbolKind::String || t.kind == SymbolKind::Weak
+                || t.kind == SymbolKind::RawPtr
                 || isContainerType(t) || t.kind == SymbolKind::Pointer || t.kind == SymbolKind::Function) {
                 return { 8, 8 };
             }
@@ -2329,6 +2352,17 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
     } else if (auto castExpr = dynamic_cast<CastExpr*>(&expr)) {
         resolveType(*castExpr, castExpr->targetType);
         if (castExpr->value) analyzeExpr(*castExpr->value);
+        if (isRawPtrType(castExpr->targetType)) {
+            if (unsafeDepth == 0) {
+                reportError(*castExpr, "裸指针转换 " + describeType(castExpr->targetType) + "(...) 只能在 unsafe 块中使用");
+            }
+            if (castExpr->value) {
+                TypeInfo src = evaluateExprType(castExpr->value.get());
+                if (src.kind != SymbolKind::Int && !isRawPtrType(src)) {
+                    reportError(*castExpr, "rawptr<T>(...) 只接受整数地址或另一个 rawptr，实际为 " + describeType(src));
+                }
+            }
+        }
     } else if (auto addrExpr = dynamic_cast<const AddressOfExpr*>(&expr)) {
         analyzeExpr(*addrExpr->target);
         if (auto* target = dynamic_cast<IdentExpr*>(addrExpr->target.get()); target && target->symbol) {

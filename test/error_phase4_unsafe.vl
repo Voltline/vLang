@@ -1,0 +1,10 @@
+// Phase 4 Step 1: unsafe 块外禁止使用裸指针操作与内联汇编
+
+func main() {
+    let buf: [4]i32 = [1, 2, 3, 4];
+    let p = buf.span().raw_ptr();
+    let v = p.read();
+    let q = rawptr<i32>(0);
+    asm("nop");
+    println(v, q);
+}

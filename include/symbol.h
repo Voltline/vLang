@@ -25,13 +25,14 @@ enum class SymbolKind {
     Channel,
     Weak,       // weak T：typeParams[0] 为 T
     Span,       // span<T> / span<readonly T>：只借用视图，typeParams[0] 为 T
+    RawPtr,     // rawptr<T>：unsafe 裸指针，typeParams[0] 为 T
     Function,
     Program,
     Invalid
 };
 
 const char* const SymbolName[] {
-    "Int", "Float", "String", "Enum", "Array", "Pointer", "Class", "Vector", "Map", "Deque", "Queue", "Channel", "Weak", "Span", "Function", "Program", "Invalid"
+    "Int", "Float", "String", "Enum", "Array", "Pointer", "Class", "Vector", "Map", "Deque", "Queue", "Channel", "Weak", "Span", "RawPtr", "Function", "Program", "Invalid"
 };
 
 struct TypeInfo

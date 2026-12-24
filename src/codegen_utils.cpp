@@ -247,6 +247,16 @@ TypeInfo spanElemType(const TypeInfo& type)
     return type.typeParams.empty() ? TypeInfo{ SymbolKind::Int, {}, 0 } : type.typeParams[0];
 }
 
+bool isRawPtrType(const TypeInfo& type)
+{
+    return type.kind == SymbolKind::RawPtr && type.pointerLevel == 0;
+}
+
+TypeInfo rawPtrElemType(const TypeInfo& type)
+{
+    return type.typeParams.empty() ? TypeInfo{ SymbolKind::Int, {}, 0 } : type.typeParams[0];
+}
+
 llvm::StructType* vlangSpanType(llvm::LLVMContext& ctx)
 {
     if (auto* ty = llvm::StructType::getTypeByName(ctx, "__VlangSpan")) return ty;
@@ -296,6 +306,8 @@ llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx,
         baseType = isTaggedEnumType(typeInfo) ? static_cast<llvm::Type*>(getTaggedEnumStructType(typeInfo.className, ctx)) : scalarType;
     } else if (typeInfo.kind == SymbolKind::Span) {
         baseType = vlangSpanType(ctx);
+    } else if (typeInfo.kind == SymbolKind::RawPtr) {
+        baseType = llvm::PointerType::getUnqual(ctx);
     } else if (typeInfo.kind == SymbolKind::String || typeInfo.kind == SymbolKind::Weak
             || typeInfo.kind == SymbolKind::Vector || typeInfo.kind == SymbolKind::Map
             || typeInfo.kind == SymbolKind::Deque  || typeInfo.kind == SymbolKind::Queue
@@ -336,6 +348,8 @@ llvm::Type* typeInfoToLLVMValueType(const TypeInfo& typeInfo, llvm::LLVMContext&
         baseType = isTaggedEnumType(typeInfo) ? static_cast<llvm::Type*>(getTaggedEnumStructType(typeInfo.className, ctx)) : scalarType;
     } else if (typeInfo.kind == SymbolKind::Span) {
         baseType = vlangSpanType(ctx);
+    } else if (typeInfo.kind == SymbolKind::RawPtr) {
+        baseType = llvm::PointerType::getUnqual(ctx);
     } else if (typeInfo.kind == SymbolKind::String || typeInfo.kind == SymbolKind::Weak
             || typeInfo.kind == SymbolKind::Vector || typeInfo.kind == SymbolKind::Map
             || typeInfo.kind == SymbolKind::Deque  || typeInfo.kind == SymbolKind::Queue
@@ -504,6 +518,13 @@ llvm::Value* castTypedValue(llvm::Value* value, const TypeInfo& srcType, const T
                 casted = ctx.builder.CreateIntCast(casted, targetType, !dstType.isUnsigned, "intcast");
             }
             return casted;
+        }
+    }
+    if (targetType->isPointerTy()) {
+        if (srcTy->isPointerTy()) return value;
+        if (srcTy->isIntegerTy()) {
+            llvm::Value* wide = ctx.builder.CreateIntCast(value, ctx.builder.getInt64Ty(), false, "zext.ptr");
+            return ctx.builder.CreateIntToPtr(wide, targetType, "inttoptr");
         }
     }
     return castValueToType(value, targetType, ctx);
@@ -746,9 +767,39 @@ TypeInfo evaluateExprType(const Expr* expr)
         if (isSpanType(targetType)) {
             const std::string& mname = methodCall->method->ident;
             if (mname == "span") return targetType;
+            if (mname == "raw_ptr") {
+                TypeInfo rp{ SymbolKind::RawPtr, {}, 0 };
+                TypeInfo elem = spanElemType(targetType);
+                elem.isReadonly = false;
+                rp.typeParams.push_back(elem);
+                return rp;
+            }
             TypeInfo res{ SymbolKind::Int, {}, 0 };
             if (mname == "empty") { res.intBits = 1; res.isUnsigned = true; }
             return res;
+        }
+        if (isRawPtrType(targetType)) {
+            const std::string& mname = methodCall->method->ident;
+            const TypeInfo elem = rawPtrElemType(targetType);
+            if (mname == "addr") {
+                TypeInfo u{ SymbolKind::Int, {}, 0 };
+                u.intBits = 64;
+                u.isUnsigned = true;
+                return u;
+            }
+            if (mname == "offset" || mname == "add_bytes") return targetType;
+            if (mname == "read" || mname == "volatile_read") return elem;
+            if (mname == "write" || mname == "volatile_write") {
+                TypeInfo v{ SymbolKind::Invalid, {}, 0 };
+                v.isVoid = true;
+                return v;
+            }
+            if (mname == "as_span") {
+                TypeInfo sp{ SymbolKind::Span, {}, 0 };
+                sp.typeParams.push_back(elem);
+                return sp;
+            }
+            return TypeInfo{ SymbolKind::Int, {}, 0 };
         }
         auto retIt = classMethodReturnTypes.find(targetType.className);
         if (retIt != classMethodReturnTypes.end()) {
@@ -1643,6 +1694,9 @@ std::string describeType(const TypeInfo& type)
         const TypeInfo& e = type.typeParams[0];
         return std::string("span<") + (e.isReadonly ? "readonly " : "") + describeType(e) + ">";
     }
+    if (type.kind == SymbolKind::RawPtr) {
+        return "rawptr<" + (type.typeParams.empty() ? std::string("?") : describeType(type.typeParams[0])) + ">";
+    }
     if (type.isFloat || type.kind == SymbolKind::Float) return name + (type.floatBits == 64 ? "f64" : "float");
     if (type.kind == SymbolKind::Int || type.kind == SymbolKind::Pointer) {
         if (type.intBits == 1) return name + "bool";
@@ -1741,7 +1795,9 @@ static llvm::Value* convertChecked(const ASTNode& node, const TypeInfo& source, 
     if (!val || !target) return val;
     bool compatible = true;
     if (source.kind != SymbolKind::Invalid) {
-        if (isSpanType(type) || isSpanType(source)) {
+        if (isRawPtrType(type) || isRawPtrType(source)) {
+            compatible = (isRawPtrType(type) && isNil) || (isRawPtrType(type) && isRawPtrType(source) && sameType(type, source));
+        } else if (isSpanType(type) || isSpanType(source)) {
             if (isSpanType(type) && isSpanType(source)) {
                 TypeInfo te = spanElemType(type);
                 TypeInfo se = spanElemType(source);
