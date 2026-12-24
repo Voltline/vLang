@@ -86,6 +86,7 @@ struct SymbolInfo
     std::unordered_map<std::string, TypeInfo> methodReturnTypes; // 方法返回类型
     bool isBuiltin = false;              // 是否为内置函数（skip arg count check for variadic builtins）
     bool isExtern = false;               // 是否为 extern C FFI 函数声明
+    bool isVariadic = false;             // 是否为 C 可变参数函数 (...)
     bool isConst = false;                 // 是否为编译期常量（const / enum 值）
     bool isReadonly = false;              // 是否为运行期只读变量（readonly）
     bool hasConstValue = false;           // 是否已求得编译期常量值

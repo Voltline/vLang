@@ -89,6 +89,9 @@ ident {letter}({letter}|[0-9])*
 
 "func"      { updateLocationAndColumn(); return FUNC; }
 "extern"    { updateLocationAndColumn(); return EXTERN; }
+"export"    { updateLocationAndColumn(); return EXPORT_KW; }
+"@section"  { updateLocationAndColumn(); return AT_SECTION; }
+"@link_name" { updateLocationAndColumn(); return AT_LINK_NAME; }
 "class"     { updateLocationAndColumn(); return CLASS; }
 "struct"    { updateLocationAndColumn(); return STRUCT_KW; }
 "union"     { updateLocationAndColumn(); return UNION_KW; }
@@ -339,6 +342,7 @@ f\"         { updateLocationAndColumn(); BEGIN(FSTRING); return FSTR_BEGIN; }
 "->"        { updateLocationAndColumn(); return ARROW; }
 ";"         { updateLocationAndColumn(); return SEMICOLON; }
 ","         { updateLocationAndColumn(); return COMMA; }
+"..."       { updateLocationAndColumn(); return ELLIPSIS; }
 "."         { updateLocationAndColumn(); return DOT; }
 
 [ \t]+      { yycolumn += yyleng; }       // 空格和 Tab 只更新列号

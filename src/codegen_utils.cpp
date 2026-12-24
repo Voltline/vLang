@@ -2152,7 +2152,42 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
     auto& b = ctx.builder;
     std::vector<llvm::Value*> values;
     bool isForeign = function->isBuiltin || function->isExtern;
-    if (!emitArguments(node, args, function->paramTypes, values, ctx, !isForeign)) return nullptr;
+    if (function->isExtern) {
+        size_t count = args ? args->args.size() : 0;
+        if (function->isVariadic ? (count < function->paramTypes.size()) : (count != function->paramTypes.size())) {
+            node.reportError("外部函数参数数量不匹配：" + function->name);
+            return nullptr;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            const Expr* expr = args->args[i].get();
+            // 传递顶层函数给 C 回调参数时，直接传底层 C 可调用函数指针而非闭包对象
+            if (i < function->paramTypes.size() && (isFuncValueType(function->paramTypes[i]) || isRawPtrType(function->paramTypes[i]))) {
+                if (auto* id = dynamic_cast<const IdentExpr*>(expr)) {
+                    if (SymbolInfo* fsym = identSymbol(id); fsym && fsym->kind == SymbolKind::Function && fsym->value) {
+                        values.push_back(fsym->value);
+                        continue;
+                    }
+                }
+            }
+            llvm::Value* val = expr->codeGen(ctx);
+            if (!val) return nullptr;
+            if (i < function->paramTypes.size()) {
+                val = convertValue(node, expr, val, function->paramTypes[i], ctx);
+                if (!val) return nullptr;
+            } else {
+                // C 可变参数默认提升：float -> double，窄整数 -> i32，string -> char*
+                TypeInfo argTy = evaluateExprType(expr);
+                if (isStringType(argTy)) val = stringData(val, ctx);
+                else if (val->getType()->isFloatTy()) val = b.CreateFPExt(val, b.getDoubleTy(), "va.fpext");
+                else if (val->getType()->isIntegerTy() && val->getType()->getIntegerBitWidth() < 32) {
+                    val = b.CreateIntCast(val, i32Ty(ctx), !argTy.isUnsigned, "va.intprom");
+                }
+            }
+            values.push_back(val);
+        }
+    } else {
+        if (!emitArguments(node, args, function->paramTypes, values, ctx, !isForeign)) return nullptr;
+    }
 
     if (!isForeign) {
         auto* callee = llvm::cast_or_null<llvm::Function>(function->value);
@@ -2192,18 +2227,20 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
     }
     std::vector<llvm::Value*> cArgs;
     for (size_t i = 0; i < values.size(); ++i) {
-        if (isSpanType(function->paramTypes[i])) {
+        if (i < function->paramTypes.size() && isSpanType(function->paramTypes[i])) {
             cArgs.push_back(spill(values[i], ctx));
+        } else if (i < function->paramTypes.size() && function->isExtern && isStringType(function->paramTypes[i])) {
+            cArgs.push_back(stringData(values[i], ctx));
         } else {
-            cArgs.push_back(function->isExtern && isStringType(function->paramTypes[i]) ? stringData(values[i], ctx) : values[i]);
+            cArgs.push_back(values[i]);
         }
     }
     llvm::FunctionType* fnTy = callee->getFunctionType();
-    if (cArgs.size() != fnTy->getNumParams()) {
+    if (fnTy->isVarArg() ? (cArgs.size() < fnTy->getNumParams()) : (cArgs.size() != fnTy->getNumParams())) {
         node.reportError("外部函数 " + function->name + " 的参数与已有声明不一致");
         return nullptr;
     }
-    for (size_t i = 0; i < cArgs.size(); ++i) {
+    for (size_t i = 0; i < fnTy->getNumParams(); ++i) {
         cArgs[i] = castValueToType(cArgs[i], fnTy->getParamType(static_cast<unsigned>(i)), ctx);
     }
     llvm::Value* result = b.CreateCall(callee, cArgs);

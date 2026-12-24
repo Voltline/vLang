@@ -48,9 +48,11 @@ llvm::Function* Func::declare(CodeGenContext& ctx) const
     }
     // 重名由 LLVM 自动加后缀；加前缀避免覆盖 C 库中的同名函数
     const std::string llvmName = symbol->llvmName.empty() ? "vl." + name->ident : symbol->llvmName;
+    const bool external = isExportC || !linkName.empty() || llvmName == "__vlang_user_main";
     llvm::Function* function = llvm::Function::Create(
         llvm::FunctionType::get(returnLLVMType(returnType, ctx), argTypes, false),
-        llvmName == "__vlang_user_main" ? llvm::Function::ExternalLinkage : llvm::Function::InternalLinkage, llvmName, ctx.module);
+        external ? llvm::Function::ExternalLinkage : llvm::Function::InternalLinkage, llvmName, ctx.module);
+    if (!sectionName.empty()) function->setSection(sectionName);
     symbol->llvmName = function->getName().str();
     symbol->value = function;
     return function;

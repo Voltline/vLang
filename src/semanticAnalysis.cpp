@@ -361,8 +361,9 @@ void SemanticAnalyzer::declareModule(Program& module)
         const std::string& name = ext->name->ident;
         if (isTaken(*ext, name, "外部函数")) continue;
         SymbolInfo info(SymbolKind::Function, name);
-        info.llvmName = name;
+        info.llvmName = ext->linkName.empty() ? name : ext->linkName;
         info.isExtern = true;
+        info.isVariadic = ext->isVariadic;
         declareSymbol(name, info);
     }
     for (auto& enumDecl : module.enums) {
@@ -525,8 +526,10 @@ void SemanticAnalyzer::declareModule(Program& module)
         func->scope = currentScope;
         if (isTaken(*func, name, "函数 ")) continue;
         SymbolInfo info{ name, *func };
-        // 加前缀避免覆盖 C 库中的同名函数
-        info.llvmName = !prefix.empty() ? prefix + name : name == "main" ? "__vlang_user_main" : "vl." + name;
+        // export "C" 或 @link_name 使用未修饰的 C 符号名；其余加前缀避免覆盖 C 库符号
+        if (!func->linkName.empty()) info.llvmName = func->linkName;
+        else if (func->isExportC) info.llvmName = name;
+        else info.llvmName = !prefix.empty() ? prefix + name : name == "main" ? "__vlang_user_main" : "vl." + name;
         declareSymbol(name, info);
         if (name != "main") continue;
         if (!module.moduleName.empty()) reportError(*func, "被导入的文件不能包含 main：" + module.moduleName);
@@ -1854,8 +1857,9 @@ void SemanticAnalyzer::analyzeFunctionCall(const ASTNode& node, SymbolInfo& func
 {
     analyzeArgs(node, args, &function.paramTypes);
     size_t argCount = args ? args->args.size() : 0;
-    if (argCount != function.paramTypes.size()) {
-        reportError(node, "函数调用参数数量不匹配：" + name + " 调用需要" + std::to_string(function.paramTypes.size())
+    if (function.isVariadic ? (argCount < function.paramTypes.size()) : (argCount != function.paramTypes.size())) {
+        reportError(node, "函数调用参数数量不匹配：" + name + " 调用需要" + (function.isVariadic ? "至少" : "")
+                          + std::to_string(function.paramTypes.size())
                           + "个参数，但调用时传入" + std::to_string(argCount) + "个参数");
     }
     if (function.funcDef) callSites.push_back({ captureFrames, function.funcDef });

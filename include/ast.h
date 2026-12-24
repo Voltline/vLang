@@ -196,6 +196,8 @@ struct ExternFuncDecl: public ASTNode
     std::unique_ptr<IdentExpr> name;
     std::unique_ptr<ParamList> params;
     TypeInfo returnType;
+    bool isVariadic = false;
+    std::string linkName;
 
     ExternFuncDecl(std::unique_ptr<IdentExpr> name,
                    std::unique_ptr<ParamList> params,
@@ -343,6 +345,9 @@ struct Func: public Stmt
     TypeInfo returnType;
     Scope* body_scope;
     std::vector<SymbolInfo*> captures; // 闭包捕获列表
+    bool isExportC = false;
+    std::string sectionName;
+    std::string linkName;
 
     Func(std::unique_ptr<IdentExpr> name, std::unique_ptr<ParamList> params, std::unique_ptr<StmtList> stmts, std::unique_ptr<Expr> return_value, TypeInfo returnType = TypeInfo{ SymbolKind::Int, {} });
 

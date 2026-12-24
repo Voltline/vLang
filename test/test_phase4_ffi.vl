@@ -1,0 +1,47 @@
+// Phase 4 Step 2: C FFI 增强（可变参数 extern "C"、C 回调 qsort、export "C"、@link_name）
+
+extern "C" func snprintf(buf: rawptr<byte>, size: usize, fmt: string, ...) -> int;
+extern "C" func qsort(base: rawptr<void>, nmemb: usize, size: usize,
+                      compar: func(rawptr<i32>, rawptr<i32>) -> i32) -> void;
+
+export "C" func vlang_exported_mul(a: i32, b: i32) -> i32 {
+    return a * b;
+}
+
+@link_name("vlang_custom_sub")
+export "C" func sub_impl(a: i32, b: i32) -> i32 {
+    return a - b;
+}
+
+func cmp_i32(a: rawptr<i32>, b: rawptr<i32>) -> i32 {
+    let va: i32 = 0;
+    let vb: i32 = 0;
+    unsafe {
+        va = a.read();
+        vb = b.read();
+    }
+    if (va < vb) { return -1; }
+    if (va > vb) { return 1; }
+    return 0;
+}
+
+func main() {
+    // 1. 可变参数 C 函数 snprintf
+    let buf: [64]byte;
+    let n = 0;
+    unsafe {
+        n = snprintf(buf.span().raw_ptr(), 64, "k=%d s=%s f=%.1f", 42, "ok", 2.5);
+    }
+    println("snprintf:", n, string(buf.span(0, n)));
+
+    // 2. 将 vLang 顶层函数作为 C 回调传给 libc qsort
+    let nums: [5]i32 = [40, 10, 50, 20, 30];
+    unsafe {
+        let base = rawptr<void>(nums.span().raw_ptr());
+        qsort(base, 5, sizeof(i32), cmp_i32);
+    }
+    println("qsort:", nums[0], nums[1], nums[2], nums[3], nums[4]);
+
+    // 3. export "C" 与 @link_name 函数正常调用
+    println("export:", vlang_exported_mul(6, 7), sub_impl(10, 3));
+}

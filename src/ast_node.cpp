@@ -55,7 +55,7 @@ void ExternFuncDecl::print(int indent) const
 
 llvm::Value* ExternFuncDecl::codeGen(CodeGenContext& ctx) const
 {
-    const std::string& fnName = name->ident;
+    const std::string& fnName = linkName.empty() ? name->ident : linkName;
     if (auto* existing = ctx.module.getFunction(fnName)) {
         return existing;
     }
@@ -83,7 +83,7 @@ llvm::Value* ExternFuncDecl::codeGen(CodeGenContext& ctx) const
         if (!retTy) retTy = llvm::Type::getInt32Ty(ctx.context);
     }
 
-    llvm::FunctionType* fnTy = llvm::FunctionType::get(retTy, argTypes, false);
+    llvm::FunctionType* fnTy = llvm::FunctionType::get(retTy, argTypes, isVariadic);
     return llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, fnName, ctx.module);
 }
 

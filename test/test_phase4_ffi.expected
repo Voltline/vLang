@@ -1,0 +1,3 @@
+snprintf: 15 k=42 s=ok f=2.5
+qsort: 10 20 30 40 50
+export: 42 7
