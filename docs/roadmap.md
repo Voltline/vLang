@@ -144,6 +144,8 @@ Vitra 和系统组件需要的能力分散在各个阶段里，第六节专门�
 ## 五、Phase 3 到 Phase 9
 
 ### Phase 3：值类型与视图
+> 方案：[value-types.md](value-types.md)（草案，待评审）。
+
 - `struct`：值语义，按 C 布局，可以含受管字段（由编译器生成复制和销毁），支持 `@packed`、`@align(N)`。另有 `union`。
 - `sizeof`、`alignof`、`offsetof`，都是 `const usize`。
 - 切片 `[]T` 和 `[]byte`：
