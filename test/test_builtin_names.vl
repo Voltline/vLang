@@ -1,0 +1,30 @@
+// 内建容器与同步类型名不是关键字：带类型实参时是类型，否则可以作变量、字段、方法、函数和类名
+class Path {
+    let span: int;
+    let queue: vector<string>;
+    func map(f: func(string) -> string) -> vector<string> {
+        let out: vector<string> = [];
+        for s in this.queue { out.push(f(s)); }
+        return out;
+    }
+    func channel() -> int { return this.span * 2; }
+}
+class once { let fired: bool; }
+func vector(n: int) -> int { return n + 1; }
+func main() {
+    let map = 3;
+    let queue = 5;
+    let span = queue < 10 && map >= 3;
+    let deque: vector<map<string, vector<int>>> = [];
+    let channel: channel<int, 4>;
+    channel.send(map);
+    let p = new Path();
+    p.span = 21;
+    p.queue = ["a", "b"];
+    let up = p.map(func(s: string) -> string { return s + s; });
+    let fs: vector<func(int) -> int> = [func(x: int) -> int { return x * 3; }];
+    let o = new once();
+    let m: mutex<int>;
+    let plain: mutex;
+    println(span, queue > map, channel.recv(), p.channel(), up[1], vector(map), fs[0](2), o.fired, deque.len());
+}

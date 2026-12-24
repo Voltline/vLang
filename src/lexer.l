@@ -28,25 +28,19 @@ void updateLocationAndColumn()
 static int genericDepth = 0;
 static bool genericPending = false;
 
-// 内建的泛型类型名；只有紧跟 < 时（vector<int>）才把下一个 < 当作类型实参的开始，
-// 否则（v.span()、方法名、变量名后面的比较）< 仍是小于号
-static int genericKeyword(int token, bool typeArgsFollow = false)
-{
-    updateLocationAndColumn();
-    if (typeArgsFollow) genericPending = true;
-    return token;
-}
-
-static int genericKeywordWithArgs(const char* text)
+// 内建的泛型类型名后面跟着类型实参（vector<int>）：返回它的记号，并把下一个 < 当作类型实参的开始。
+// 不是内建名字时返回 0
+static int builtinGeneric(const char* text)
 {
     static const std::unordered_map<std::string, int> tokens{
         { "vector", VECTOR }, { "map", MAP }, { "deque", DEQUE }, { "queue", QUEUE },
         { "channel", CHANNEL }, { "span", SPAN_KW }, { "rawptr", RAWPTR_KW },
         { "atomic", SYNC_KW }, { "mutex", SYNC_KW }, { "rwlock", SYNC_KW },
     };
-    const int token = tokens.at(text);
-    if (token == SYNC_KW) yylval.ident = new std::string{ text };
-    return genericKeyword(token, true);
+    auto it = tokens.find(text);
+    if (it == tokens.end()) return 0;
+    if (it->second == SYNC_KW) yylval.ident = new std::string{ text };
+    return it->second;
 }
 
 // 源码中用到了由内建源码提供的声明（error、parse_int、readln 的双值形式）
@@ -167,16 +161,13 @@ ident {letter}({letter}|[0-9])*
 "fieldname" { updateLocationAndColumn(); return FIELDNAME; }
 "methodname" { updateLocationAndColumn(); return METHODNAME; }
 "invoke"  { updateLocationAndColumn(); return INVOKE; }
-("vector"|"map"|"deque"|"queue"|"channel"|"span"|"rawptr"|"atomic"|"mutex"|"rwlock")/[ \t]*"<" { return genericKeywordWithArgs(yytext); }
-"vector"    { return genericKeyword(VECTOR); }
-"map"       { return genericKeyword(MAP); }
-"deque"     { return genericKeyword(DEQUE); }
-"queue"     { return genericKeyword(QUEUE); }
-"channel"   { return genericKeyword(CHANNEL); }
-"span"      { return genericKeyword(SPAN_KW); }
-"rawptr"    { return genericKeyword(RAWPTR_KW); }
-"atomic"|"mutex"|"rwlock" { int t = genericKeyword(SYNC_KW); yylval.ident = new std::string{ yytext }; return t; }
-"condvar"|"once"|"cancel_token" { updateLocationAndColumn(); yylval.ident = new std::string{ yytext }; return SYNC_KW; }
+    /* 内建的泛型类型名不是关键字：只有后面跟着类型实参时（vector<int>）才是类型，
+       否则是普通名字（变量、字段、方法 map、span、queue 等）。不带类型参数的 mutex、condvar 等在语义分析中识别 */
+("vector"|"map"|"deque"|"queue"|"channel"|"span"|"rawptr"|"atomic"|"mutex"|"rwlock")/[ \t]*"<"[A-Za-z0-9_ \t,.:\[\]<>()\-]*">" {
+                updateLocationAndColumn();
+                genericPending = true;
+                return builtinGeneric(yytext);
+            }
 "unsafe"    { updateLocationAndColumn(); return UNSAFE_KW; }
 "asm"       { updateLocationAndColumn(); return ASM_KW; }
 "spawn"     { updateLocationAndColumn(); return SPAWN; }
@@ -311,16 +302,7 @@ f\"         { updateLocationAndColumn(); BEGIN(FSTRING); return FSTR_BEGIN; }
                 /* 紧跟类型实参的名字（Box<int>、max<T>(...)）：其中的 > 与 >> 都是右尖括号 */
                 updateLocationAndColumn();
                 genericPending = true;
-                static const std::unordered_map<std::string, int> builtinGenerics{
-                    { "vector", VECTOR }, { "map", MAP }, { "deque", DEQUE }, { "queue", QUEUE },
-                    { "channel", CHANNEL }, { "span", SPAN_KW }, { "rawptr", RAWPTR_KW },
-                    { "atomic", SYNC_KW }, { "mutex", SYNC_KW }, { "rwlock", SYNC_KW },
-                };
-                auto builtin = builtinGenerics.find(yytext);
-                if (builtin != builtinGenerics.end()) {
-                    if (builtin->second == SYNC_KW) yylval.ident = new std::string{ yytext };
-                    return builtin->second;
-                }
+                if (int token = builtinGeneric(yytext)) return token;
                 yylval.ident = new std::string{ yytext };
                 return GENERIC_IDENT;
             }

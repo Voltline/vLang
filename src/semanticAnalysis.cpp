@@ -679,6 +679,22 @@ SymbolInfo* SemanticAnalyzer::resolveClass(const std::string& name)
 void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool allowTuple)
 {
     const int level = type.pointerLevel;
+    // 不带类型参数的同步类型名（mutex、condvar、once 等）：没有同名的用户类型时是内建类型
+    if (type.kind == SymbolKind::Class && type.typeParams.empty() && type.pointerLevel == 1) {
+        static const std::set<std::string> plainSync{ "mutex", "rwlock", "condvar", "once", "cancel_token", "atomic" };
+        if (plainSync.count(type.className) && !moduleScope->lookup(type.className)) {
+            if (type.className == "atomic") {
+                reportError(node, "atomic 需要类型参数，例如 atomic<int>");
+            }
+            const std::string kind = type.className;
+            const bool isConst = type.isConst, isReadonly = type.isReadonly;
+            type = TypeInfo{ SymbolKind::Sync, {}, 0 };
+            type.className = kind;
+            type.isConst = isConst;
+            type.isReadonly = isReadonly;
+            return;
+        }
+    }
     // 泛型实例中的类型参数：换成代入的类型，保留 const / readonly
     if (type.kind == SymbolKind::Class && type.typeParams.empty()) {
         if (SymbolInfo* alias = moduleScope->lookup(type.className); alias && alias->kind == SymbolKind::TypeAlias) {

@@ -1579,11 +1579,6 @@ expr:
                                          std::unique_ptr<IdentExpr>(at(@3, new IdentExpr(*$3)))));
         delete $3;
     }
-    | expr DOT SPAN_KW %prec DOT
-    {
-        $$ = at(@2, new MemberAccessExpr(std::unique_ptr<Expr>($1),
-                                         std::unique_ptr<IdentExpr>(at(@3, new IdentExpr("span")))));
-    }
     | expr LBRACKET expr_list RBRACKET
     {
         $$ = at(@3, new ArraySubscriptExpr(std::unique_ptr<Expr>($1), std::move(*$3)));
@@ -1989,16 +1984,6 @@ base_type:
     | DEQUE LT type_info GT                  { $$ = genericType(SymbolKind::Deque, $3); }
     | QUEUE LT type_info GT                  { $$ = genericType(SymbolKind::Queue, $3); }
     | CHANNEL LT type_info GT                { $$ = genericType(SymbolKind::Channel, $3); }
-    | SYNC_KW
-    {
-        /* 同步类型：className 记录是哪一种；mutex、rwlock 不带类型参数时不保护值 */
-        $$ = new TypeInfo(makeType(SymbolKind::Sync));
-        $$->className = *$1;
-        if (*$1 == "atomic") {
-            reportErrorSpan("语法分析", @1.first_line, @1.first_column, @1.last_line, @1.last_column, "atomic 需要类型参数，例如 atomic<int>", "atomic<int>");
-        }
-        delete $1;
-    }
     | SYNC_KW LT type_info GT
     {
         $$ = genericType(SymbolKind::Sync, $3);
