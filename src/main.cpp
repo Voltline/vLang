@@ -126,10 +126,11 @@ std::filesystem::path makeTempPath(const std::string& tag, const std::string& ex
 
 void printHelp()
 {
-    std::cout << "用法: vlangc [run] <source.vl> [options] [-- run-args...]\n"
+    std::cout << "用法: vlangc [run | bindgen] <source.vl | header.h> [options] [-- run-args...]\n"
               << "\n编译模式:\n"
               << "  --check, -fsyntax-only  仅执行词法/语法/语义检查，不生成代码\n"
               << "  --run, run              编译到临时文件并立即运行，结束后自动清理\n"
+              << "  bindgen <header.h>      从 C 头文件生成 vLang FFI 绑定（支持 -o <out.vl>）\n"
               << "  -c                      仅编译为目标文件 (.o)\n"
               << "  -S                      输出目标汇编 (.s)\n"
               << "  -emit-ir                输出 LLVM IR (.ll)\n"
@@ -344,6 +345,31 @@ int main(int argc, const char* argv[])
 
     // 参数解析
     int i = 1;
+    if (i < argc && std::string(argv[i]) == "bindgen") {
+        std::filesystem::path exePath = llvm::sys::fs::getMainExecutable(
+            argv[0], reinterpret_cast<void*>(&findTool));
+        std::filesystem::path exeDir = exePath.parent_path();
+        std::string scriptPath;
+        for (const auto& cand : { exeDir / "tools" / "vlang_bindgen.py",
+                                  std::filesystem::path("tools/vlang_bindgen.py") }) {
+            if (std::filesystem::exists(cand)) {
+                scriptPath = cand.string();
+                break;
+            }
+        }
+        if (scriptPath.empty()) {
+            std::cerr << "vlangc bindgen: 未找到 tools/vlang_bindgen.py\n";
+            return 1;
+        }
+        std::string pyBin = findTool({"python3", "python"});
+        if (pyBin.empty()) {
+            std::cerr << "vlangc bindgen: 未找到 python3\n";
+            return 1;
+        }
+        std::vector<std::string> bgArgs{ pyBin, scriptPath };
+        for (int j = i + 1; j < argc; ++j) bgArgs.push_back(argv[j]);
+        return runProcess(bgArgs, false);
+    }
     if (i < argc && std::string(argv[i]) == "run") {
         runMode = true;
         ++i;
