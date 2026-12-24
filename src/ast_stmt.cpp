@@ -61,6 +61,21 @@ void AssignStmt::print(int indent) const
 
 llvm::Value* AssignStmt::codeGen(CodeGenContext& ctx) const
 {
+    if (overload && dynamic_cast<const ArraySubscriptExpr*>(name.get()) && compoundOp.empty()) {
+        return overload->codeGen(ctx); // x[i] = v → x.operator[]=(i, v)
+    }
+    if (overload) {
+        // a += b → a = a.operator+(b)；左侧不含调用（语义分析已检查），重复求值它的地址没有副作用
+        const TypeInfo type = evaluateExprType(name.get());
+        llvm::Value* val = overload->codeGen(ctx);
+        if (!val) return nullptr;
+        val = takeOwned(convertValue(*this, nullptr, val, type, ctx), type, ctx);
+        llvm::Value* owner = nullptr;
+        llvm::Value* addr = emitAddress(name.get(), ctx, &owner);
+        if (!addr || !val) return nullptr;
+        emitReplace(addr, val, type, owner, ctx);
+        return val;
+    }
     const TypeInfo type = evaluateExprType(name.get());
     llvm::Value* rhs = expr->codeGen(ctx);
     if (!rhs) {

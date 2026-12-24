@@ -933,9 +933,10 @@ void SemanticAnalyzer::registerClass(ClassDecl& cls)
 
     std::vector<std::string> ownMethods;
     for (auto& method : cls.methods) {
-        const std::string& methodName = method->name->ident;
         resolveParams(method->params.get());
         resolveType(*method, method->returnType, true);
+        if (method->isOperator) checkOperatorDecl(*method);
+        const std::string& methodName = method->name->ident;
         if (containsSpan(method->returnType)) {
             reportError(*method, "span<T> 只能借用，不能作为返回值");
         }
@@ -1732,6 +1733,8 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
                 storeConstValue(*sym, type, cval);
             }
         }
+    } else if (auto assign = dynamic_cast<AssignStmt*>(&stmt); assign && analyzeOperatorAssign(*assign)) {
+        // 运算符重载的赋值已处理
     } else if (auto assign = dynamic_cast<AssignStmt*>(&stmt)) {
         analyzeTarget(*assign->name, "赋值目标必须是变量、元素或成员");
         analyzeExpr(*assign->expr);
@@ -2292,6 +2295,202 @@ void SemanticAnalyzer::checkSpanBulk(MethodCallExpr& call, const TypeInfo& span,
                               + "（vector 与数组可以先调用 .span()）");
         }
     }
+}
+
+// ===== 运算符重载 =====
+// operator + (rhs: Vec3) 改名为 operator+(Vec3)：同一运算符可以按参数类型重载多个
+void SemanticAnalyzer::checkOperatorDecl(MethodDecl& method)
+{
+    const std::string symbol = method.name->ident.substr(8);
+    const std::vector<TypeInfo> params = paramTypesOf(method.params.get());
+    const size_t n = params.size();
+    const bool binary = symbol == "+" || symbol == "*" || symbol == "/" || symbol == "%";
+    bool ok = true;
+    if ((binary && n != 1) || (symbol == "-" && n > 1) || (symbol == "[]" && n != 1) || (symbol == "[]=" && n != 2)) {
+        const std::string want = symbol == "-" ? "0 个（取负）或 1 个" : symbol == "[]=" ? "2 个（下标和值）" : "1 个";
+        reportError(method, "operator " + symbol + " 需要 " + want + "参数，实际为 " + std::to_string(n) + " 个");
+        ok = false;
+    }
+    if (symbol != "[]=" && method.returnType.isVoid) {
+        reportError(method, "operator " + symbol + " 必须返回一个值");
+        ok = false;
+    }
+    std::string name = "operator" + symbol + "(";
+    for (size_t i = 0; i < n; ++i) {
+        TypeInfo t = params[i];
+        t.isReadonly = t.isConst = false;
+        name += (i ? ", " : "") + describeType(t);
+    }
+    method.name->ident = name + ")";
+    if (!ok) method.name->ident += "#invalid";
+}
+
+// 用户定义的 class 对象或 struct 值（不含字符串、容器、元组、函数值、接口）
+bool SemanticAnalyzer::isUserValueOrObject(const TypeInfo& type)
+{
+    if (type.kind != SymbolKind::Class || isTupleType(type) || isFuncValueType(type) || isInterfaceType(type)) return false;
+    if (!classSymbols.count(type.className)) return false;
+    return (type.pointerLevel == 0 && structTypeNames.count(type.className)) || type.pointerLevel == 1;
+}
+
+bool SemanticAnalyzer::hasOperators(const TypeInfo& type, const std::string& symbol)
+{
+    const bool isStruct = type.pointerLevel == 0 && structTypeNames.count(type.className) && !isTupleType(type);
+    const bool isClass = type.pointerLevel == 1 && type.kind == SymbolKind::Class && !isInterfaceType(type)
+                         && !isFuncValueType(type) && !isTupleType(type);
+    if (type.kind != SymbolKind::Class || (!isStruct && !isClass) || !classSymbols.count(type.className)) return false;
+    const std::string prefix = "operator" + symbol + "(";
+    for (const auto& [name, params] : classSymbols[type.className]->methodParamTypes) {
+        if (name.starts_with(prefix)) return true;
+    }
+    return false;
+}
+
+// 按实参类型选出重载：先找类型完全相同的，再找唯一一个可以隐式转换的（整数到浮点、子类到父类、nil 到引用）
+std::string SemanticAnalyzer::findOperator(const ASTNode& node, const TypeInfo& self, const std::string& symbol,
+                                           const std::vector<const Expr*>& args, bool report)
+{
+    const std::string prefix = "operator" + symbol + "(";
+    auto plain = [](TypeInfo t) {
+        t.isReadonly = t.isConst = false;
+        t.isInferred = false;
+        return describeType(t);
+    };
+    auto numeric = [](const TypeInfo& t) {
+        return t.pointerLevel == 0 && (t.kind == SymbolKind::Int || t.kind == SymbolKind::Float || t.isFloat);
+    };
+    std::vector<std::string> exact, convertible;
+    std::vector<std::string> signatures;
+    for (const auto& [name, params] : classSymbols[self.className]->methodParamTypes) {
+        if (!name.starts_with(prefix) || params.size() != args.size()) continue;
+        signatures.push_back(name);
+        bool same = true, fits = true;
+        for (size_t i = 0; i < args.size(); ++i) {
+            const TypeInfo arg = evaluateExprType(args[i]);
+            const bool isNil = dynamic_cast<const NilExpr*>(args[i]) != nullptr;
+            if (plain(arg) != plain(params[i])) same = false;
+            const bool ok = plain(arg) == plain(params[i]) || (numeric(arg) && numeric(params[i]))
+                            || (isNil && params[i].pointerLevel > 0)
+                            || (arg.kind == SymbolKind::Class && params[i].kind == SymbolKind::Class && arg.pointerLevel == 1
+                                && params[i].pointerLevel == 1 && isSubclassOf(arg.className, params[i].className));
+            if (!ok) fits = false;
+        }
+        if (same) exact.push_back(name);
+        else if (fits) convertible.push_back(name);
+    }
+    if (exact.size() == 1) return exact[0];
+    if (exact.empty() && convertible.size() == 1) return convertible[0];
+    if (!report) return "";
+    std::string argText;
+    for (size_t i = 0; i < args.size(); ++i) argText += (i ? ", " : "") + plain(evaluateExprType(args[i]));
+    std::sort(signatures.begin(), signatures.end());
+    std::string list;
+    for (const auto& s : signatures) list += "\n    " + s;
+    const std::string shown = symbol == "-" && args.empty() ? "-（取负）" : symbol;
+    if (exact.size() + convertible.size() > 1) {
+        reportError(node, describeType(self) + " 的 operator " + shown + " 有多个重载可以接受 (" + argText
+                          + ")，请把实参转换成其中一个的类型：" + list);
+    } else if (signatures.empty()) {
+        reportError(node, describeType(self) + " 没有接受 " + std::to_string(args.size()) + " 个参数的 operator " + shown);
+    } else {
+        reportError(node, describeType(self) + " 的 operator " + shown + " 不接受 (" + argText + ")，已有：" + list);
+    }
+    return "";
+}
+
+std::unique_ptr<MethodCallExpr> SemanticAnalyzer::makeOperatorCall(const ASTNode& node, const Expr* self,
+                                                                    const std::string& method,
+                                                                    const std::vector<const Expr*>& args)
+{
+    std::vector<std::unique_ptr<Expr>> refs;
+    for (const Expr* arg : args) {
+        refs.push_back(std::make_unique<ExprRef>(arg));
+        refs.back()->scope = currentScope;
+    }
+    auto argList = std::make_unique<ArgList>(std::move(refs));
+    auto target = std::make_unique<ExprRef>(self);
+    target->scope = currentScope;
+    auto methodName = std::make_unique<IdentExpr>(method);
+    auto call = std::make_unique<MethodCallExpr>(std::move(target), std::move(methodName), std::move(argList));
+    call->lineno = node.lineno;
+    call->column = node.column;
+    call->endLine = node.endLine;
+    call->endColumn = node.endColumn;
+    call->fileId = node.fileId;
+    call->scope = currentScope;
+    const TypeInfo selfType = evaluateExprType(self);
+    if (selfType.pointerLevel == 0) {
+        // 值类型的方法可能修改 this：参数需要自己的副本
+        if (auto* id = dynamic_cast<const IdentExpr*>(self); id && id->symbol) id->symbol->isAssigned = true;
+    }
+    const auto& params = classSymbols[selfType.className]->methodParamTypes[method];
+    for (size_t i = 0; i < args.size() && i < params.size(); ++i) {
+        expectType(node, params[i], const_cast<Expr*>(args[i]));
+    }
+    return call;
+}
+
+// x[i] = v 与 a op= b：成功处理（含报错）时返回 true
+bool SemanticAnalyzer::analyzeOperatorAssign(AssignStmt& assign)
+{
+    if (auto* sub = dynamic_cast<ArraySubscriptExpr*>(assign.name.get())) {
+        analyzeExpr(*sub->array);
+        const TypeInfo base = evaluateExprType(sub->array.get());
+        if (!hasOperators(base, "[]=") && !hasOperators(base, "[]")) {
+            // 普通的下标赋值（sub->array 再分析一次没有副作用）；复合赋值还要看元素类型是否重载了运算符
+            if (assign.compoundOp.empty()) return false;
+            goto compound;
+        }
+        for (const auto& index : sub->subscript) analyzeExpr(*index);
+        analyzeExpr(*assign.expr);
+        if (sub->subscript.size() != 1) {
+            reportError(*sub, "operator [] 只接受一个下标");
+            return true;
+        }
+        if (!assign.compoundOp.empty()) {
+            reportError(assign, "重载了 operator []= 的类型不支持复合赋值，请写作 x[i] = x[i] " + assign.compoundOp + " v");
+            return true;
+        }
+        if (!hasOperators(base, "[]=")) {
+            reportError(assign, describeType(base) + " 只定义了 operator []（读取），赋值需要 operator []=");
+            return true;
+        }
+        const std::string method = findOperator(assign, base, "[]=", { sub->subscript[0].get(), assign.expr.get() }, true);
+        if (!method.empty()) {
+            assign.overload = makeOperatorCall(assign, sub->array.get(), method, { sub->subscript[0].get(), assign.expr.get() });
+        }
+        return true;
+    }
+compound:
+    if (assign.compoundOp.empty() || std::string("+-*/%").find(assign.compoundOp) == std::string::npos) return false;
+    analyzeTarget(*assign.name, "赋值目标必须是变量、元素或成员");
+    const TypeInfo lhs = evaluateExprType(assign.name.get());
+    if (!hasOperators(lhs, assign.compoundOp)) {
+        if (isUserValueOrObject(lhs)) {
+            analyzeExpr(*assign.expr);
+            reportError(assign, describeType(lhs) + " 没有定义 operator " + assign.compoundOp);
+            return true;
+        }
+        analyzeExpr(*assign.expr);
+        expectType(assign, lhs, assign.expr.get());
+        return true;
+    }
+    analyzeExpr(*assign.expr);
+    if (mayRunCode(assign.name.get())) {
+        reportError(assign, "复合赋值的左侧含有调用，会被求值两次；请先存到变量里，或写作 a = a " + assign.compoundOp + " b");
+        return true;
+    }
+    const std::string method = findOperator(assign, lhs, assign.compoundOp, { assign.expr.get() }, true);
+    if (method.empty()) return true;
+    assign.overload = makeOperatorCall(assign, assign.name.get(), method, { assign.expr.get() });
+    const TypeInfo result = evaluateExprType(assign.overload.get());
+    TypeInfo a = result, b = lhs;
+    a.isReadonly = b.isReadonly = a.isConst = b.isConst = false;
+    if (describeType(a) != describeType(b)) {
+        reportError(assign, "operator " + assign.compoundOp + " 返回 " + describeType(result) + "，不能赋给 "
+                            + describeType(lhs) + "（复合赋值要求结果类型与左侧相同）");
+    }
+    return true;
 }
 
 void SemanticAnalyzer::analyzeAddrOf(FuncCallExpr& call)
@@ -3143,21 +3342,58 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         analyzeValueCall(*valueCall, evaluateExprType(valueCall->callee.get()), valueCall->args.get());
     } else if (auto superCall = dynamic_cast<SuperCallExpr*>(&expr)) {
         analyzeSuper(*superCall);
-    } else if (auto binary = dynamic_cast<const BinaryExpr*>(&expr)) {
+    } else if (auto binary = dynamic_cast<BinaryExpr*>(&expr)) {
         analyzeExpr(*binary->lhs);
         analyzeExpr(*binary->rhs);
+        const std::string symbol(1, binary->op);
+        const TypeInfo lhsType = evaluateExprType(binary->lhs.get());
+        const TypeInfo rhsType = evaluateExprType(binary->rhs.get());
+        if (std::string("+-*/%").find(binary->op) != std::string::npos) {
+            if (hasOperators(lhsType, symbol)) {
+                const std::string method = findOperator(*binary, lhsType, symbol, { binary->rhs.get() }, true);
+                if (!method.empty()) binary->overload = makeOperatorCall(*binary, binary->lhs.get(), method, { binary->rhs.get() });
+                return;
+            }
+            if (hasOperators(rhsType, symbol)) {
+                reportError(*binary, "operator " + symbol + " 定义在 " + describeType(rhsType) + " 上，只能用于它在左侧的运算，"
+                                     + "请交换两侧（例如 v * k 而不是 k * v）");
+                return;
+            }
+            if (isUserValueOrObject(lhsType)) {
+                reportError(*binary, describeType(lhsType) + " 没有定义 operator " + symbol);
+                return;
+            }
+        }
         if (evalComptimeFlag("no_alloc") && binary->op == '+') {
             if (isStringType(evaluateExprType(binary->lhs.get())) || isStringType(evaluateExprType(binary->rhs.get()))) {
                 reportError(*binary, "--no-alloc 模式下禁止字符串拼接（会触发堆分配）");
             }
         }
-    } else if (auto unary = dynamic_cast<const UnaryExpr*>(&expr)) {
+    } else if (auto unary = dynamic_cast<UnaryExpr*>(&expr)) {
         analyzeExpr(*unary->rhs);
+        if (unary->op == '-' && hasOperators(evaluateExprType(unary->rhs.get()), "-")) {
+            const TypeInfo type = evaluateExprType(unary->rhs.get());
+            const std::string method = findOperator(*unary, type, "-", {}, true);
+            if (!method.empty()) unary->overload = makeOperatorCall(*unary, unary->rhs.get(), method, {});
+        }
     } else if (auto funcCallExpr = dynamic_cast<FuncCallExpr*>(&expr)) {
         analyzeCall(*funcCallExpr);
-    } else if (auto subscript = dynamic_cast<const ArraySubscriptExpr*>(&expr)) {
+    } else if (auto subscript = dynamic_cast<ArraySubscriptExpr*>(&expr)) {
         analyzeExpr(*subscript->array);
         for (const auto& index : subscript->subscript) analyzeExpr(*index);
+        if (const TypeInfo base = evaluateExprType(subscript->array.get()); hasOperators(base, "[]") || hasOperators(base, "[]=")) {
+            if (subscript->subscript.size() != 1) {
+                reportError(*subscript, "operator [] 只接受一个下标");
+            } else if (!hasOperators(base, "[]")) {
+                reportError(*subscript, describeType(base) + " 只定义了 operator []=（赋值），读取需要 operator []");
+            } else {
+                const std::string method = findOperator(*subscript, base, "[]", { subscript->subscript[0].get() }, true);
+                if (!method.empty()) {
+                    subscript->overload = makeOperatorCall(*subscript, subscript->array.get(), method, { subscript->subscript[0].get() });
+                }
+            }
+            return;
+        }
         auto* ident = dynamic_cast<IdentExpr*>(subscript->array.get());
         if (ident && !ident->symbol) return;
         const TypeInfo type = evaluateExprType(subscript->array.get());

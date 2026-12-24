@@ -566,6 +566,10 @@ llvm::Value* castTypedValue(llvm::Value* value, const TypeInfo& srcType, const T
 
 TypeInfo evaluateExprType(const Expr* expr)
 {
+    if (auto* ref = dynamic_cast<const ExprRef*>(expr)) return evaluateExprType(ref->target);
+    if (auto* b = dynamic_cast<const BinaryExpr*>(expr); b && b->overload) return evaluateExprType(b->overload.get());
+    if (auto* u = dynamic_cast<const UnaryExpr*>(expr); u && u->overload) return evaluateExprType(u->overload.get());
+    if (auto* a = dynamic_cast<const ArraySubscriptExpr*>(expr); a && a->overload) return evaluateExprType(a->overload.get());
     if (!expr) return TypeInfo{ SymbolKind::Invalid, {}, 0 };
     if (auto num = dynamic_cast<const NumberExpr*>(expr)) {
         TypeInfo type{ SymbolKind::Int, {}, 0, false, "" };
@@ -1704,6 +1708,10 @@ void flushTemps(CodeGenContext& ctx)
 
 bool mayRunCode(const Expr* expr)
 {
+    if (auto* ref = dynamic_cast<const ExprRef*>(expr)) return mayRunCode(ref->target);
+    if (auto* b = dynamic_cast<const BinaryExpr*>(expr); b && b->overload) return true;
+    if (auto* u = dynamic_cast<const UnaryExpr*>(expr); u && u->overload) return true;
+    if (auto* a = dynamic_cast<const ArraySubscriptExpr*>(expr); a && a->overload) return true;
     if (!expr || dynamic_cast<const NumberExpr*>(expr) || dynamic_cast<const FloatNumberExpr*>(expr)
         || dynamic_cast<const NilExpr*>(expr) || dynamic_cast<const StringLiteralExpr*>(expr)) return false;
     if (auto* e = dynamic_cast<const IdentExpr*>(expr)) {
@@ -1731,6 +1739,7 @@ bool mayRunCode(const Expr* expr)
 // 借用的值是否不会被其他代码释放：字面量，或未逃逸的局部变量 / 形参
 static bool isStableOwner(const Expr* expr)
 {
+    if (auto* ref = dynamic_cast<const ExprRef*>(expr)) return isStableOwner(ref->target);
     if (dynamic_cast<const StringLiteralExpr*>(expr) || dynamic_cast<const NilExpr*>(expr)) return true;
     if (auto* ident = dynamic_cast<const IdentExpr*>(expr)) {
         SymbolInfo* symbol = identSymbol(ident);
@@ -2019,6 +2028,8 @@ SymbolInfo* identSymbol(const IdentExpr* ident)
 
 bool isLValue(const Expr* expr)
 {
+    if (auto* ref = dynamic_cast<const ExprRef*>(expr)) return isLValue(ref->target);
+    if (auto* a = dynamic_cast<const ArraySubscriptExpr*>(expr); a && a->overload) return false; // operator [] 返回的是值
     if (auto* ident = dynamic_cast<const IdentExpr*>(expr)) {
         SymbolInfo* symbol = identSymbol(ident);
         return !symbol || symbol->kind != SymbolKind::Function;
@@ -2032,6 +2043,7 @@ bool isLValue(const Expr* expr)
 
 llvm::Value* emitAddress(const Expr* expr, CodeGenContext& ctx, llvm::Value** owner)
 {
+    if (auto* ref = dynamic_cast<const ExprRef*>(expr)) return emitAddress(ref->target, ctx, owner);
     if (auto* ident = dynamic_cast<const IdentExpr*>(expr)) {
         SymbolInfo* symbol = identSymbol(ident);
         if (!symbol || !symbol->addr) {

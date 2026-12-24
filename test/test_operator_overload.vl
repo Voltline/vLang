@@ -1,0 +1,115 @@
+// 运算符重载：struct 与 class 上的算术运算和下标、按参数类型重载、取负、复合赋值、继承与重写、泛型类
+struct Vec3 {
+    let x: f64;
+    let y: f64;
+    let z: f64;
+    operator +(o: Vec3) -> Vec3 { return Vec3(x: this.x + o.x, y: this.y + o.y, z: this.z + o.z); }
+    operator -(o: Vec3) -> Vec3 { return Vec3(x: this.x - o.x, y: this.y - o.y, z: this.z - o.z); }
+    operator -() -> Vec3 { return Vec3(x: -this.x, y: -this.y, z: -this.z); }
+    operator *(k: f64) -> Vec3 { return Vec3(x: this.x * k, y: this.y * k, z: this.z * k); }
+    operator *(o: Vec3) -> Vec3 { return Vec3(x: this.x * o.x, y: this.y * o.y, z: this.z * o.z); }
+    operator /(k: f64) -> Vec3 { return Vec3(x: this.x / k, y: this.y / k, z: this.z / k); }
+    operator [](i: int) -> f64 {
+        if (i == 0) { return this.x; }
+        if (i == 1) { return this.y; }
+        return this.z;
+    }
+    func dot(o: Vec3) -> f64 { return this.x * o.x + this.y * o.y + this.z * o.z; }
+}
+
+struct Mat4 {
+    let m: [16]f64;
+    operator [](i: int) -> f64 { return this.m[i]; }
+    operator []=(i: int, v: f64) { this.m[i] = v; }
+    operator *(o: Mat4) -> Mat4 {
+        let r: Mat4;
+        for (let i = 0; i < 4; i += 1) {
+            for (let j = 0; j < 4; j += 1) {
+                let s = 0.0;
+                for (let k = 0; k < 4; k += 1) { s += this.m[i * 4 + k] * o.m[k * 4 + j]; }
+                r.m[i * 4 + j] = s;
+            }
+        }
+        return r;
+    }
+    operator *(v: Vec3) -> Vec3 {
+        return Vec3(x: this.m[0] * v.x + this.m[1] * v.y + this.m[2] * v.z + this.m[3],
+                    y: this.m[4] * v.x + this.m[5] * v.y + this.m[6] * v.z + this.m[7],
+                    z: this.m[8] * v.x + this.m[9] * v.y + this.m[10] * v.z + this.m[11]);
+    }
+}
+
+func identity() -> Mat4 {
+    let r: Mat4;
+    for (let i = 0; i < 4; i += 1) { r[i * 5] = 1.0; }
+    return r;
+}
+
+func translate(x: f64, y: f64, z: f64) -> Mat4 {
+    let r = identity();
+    r[3] = x; r[7] = y; r[11] = z;
+    return r;
+}
+
+// 类上的运算符：引用类型、重写、字符串字段
+class Money {
+    let cents: i64;
+    let currency: string;
+    Money(cents: i64, currency: string) { this.cents = cents; this.currency = currency; }
+    operator +(o: Money) -> Money { return new Money(this.cents + o.cents, this.currency); }
+    operator *(n: i64) -> Money { return new Money(this.cents * n, this.currency); }
+    func show() -> string { return f"{this.cents / 100}.{this.cents % 100:02d} {this.currency}"; }
+}
+
+class Grid<T> {
+    let w: int;
+    let cells: vector<T>;
+    Grid(w: int, h: int, fill: T) { this.w = w; this.cells.resize(w * h, fill); }
+    operator [](i: int) -> T { return this.cells[i]; }
+    operator []=(i: int, v: T) { this.cells[i] = v; }
+}
+
+func part1() {
+    let a = Vec3(x: 1.0, y: 2.0, z: 3.0);
+    let b = Vec3(x: 4.0, y: 5.0, z: 6.0);
+    let c = a + b * 2.0 - -a;
+    println(c.x, c.y, c.z, c[1], (a * b).z, (b / 2).x, a.dot(b));
+    let acc = Vec3(x: 0.0, y: 0.0, z: 0.0);
+    for (let i = 0; i < 3; i += 1) { acc += a; }
+    acc *= 2;
+    acc -= b;
+    println(acc.x, acc.y, acc.z);
+    let m = translate(10.0, 20.0, 30.0) * translate(1.0, 2.0, 3.0);
+    let p = m * a;
+    println(m[3], m[7], m[11], p.x, p.y, p.z);
+    let price = new Money(1999, "EUR");
+    let total = price * 3 + new Money(5, "EUR");
+    total += price;
+    println(total.show());
+    let g = new Grid<string>(3, 2, ".");
+    g[4] = "#";
+    g[0] = g[4] + "!";
+    println(g[0], g[1], g[4], g.cells.len());
+}
+class Num {
+    let v: int;
+    Num(v: int) { this.v = v; }
+    operator +(o: Num) -> Num { return new Num(this.v + o.v); }
+    operator *(k: int) -> Num { return new Num(this.v * k); }
+}
+class Loud extends Num {
+    Loud(v: int) { super(v); }
+    override operator +(o: Num) -> Num { return new Num(this.v + o.v + 1000); }
+}
+func add(a: Num, b: Num) -> Num { return a + b; }
+func part2() {
+    let q: Num = new Loud(1);
+    println(add(new Num(1), new Num(2)).v, add(q, new Loud(2)).v, (q * 3).v);
+}
+func part3() {
+    let v: vector<Vec3> = [Vec3(x: 1.0, y: 1.0, z: 1.0)];
+    v[0] *= 3;
+    v[0] += v[0];
+    println(v[0].x);
+}
+func main() { part1(); part2(); part3(); }

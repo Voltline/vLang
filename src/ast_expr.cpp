@@ -244,8 +244,22 @@ void UnaryExpr::print(int indent) const
     rhs->print(indent+2);
 }
 
+ExprRef::ExprRef(const Expr* target) : target(target)
+{
+    lineno = target->lineno;
+    column = target->column;
+    endLine = target->endLine;
+    endColumn = target->endColumn;
+    fileId = target->fileId;
+}
+
+void ExprRef::print(int indent) const { target->print(indent); }
+
+llvm::Value* ExprRef::codeGen(CodeGenContext& ctx) const { return target->codeGen(ctx); }
+
 llvm::Value* UnaryExpr::codeGen(CodeGenContext& ctx) const
 {
+    if (overload) return overload->codeGen(ctx);
     llvm::Value* val = rhs->codeGen(ctx);
     if (!val) return nullptr;
     if (val->getType()->isAggregateType() || val->getType()->isPointerTy()) {
@@ -331,6 +345,7 @@ void BinaryExpr::print(int indent) const
 
 llvm::Value* BinaryExpr::codeGen(CodeGenContext& ctx) const
 {
+    if (overload) return overload->codeGen(ctx);
     llvm::Value* lhsVal = lhs->codeGen(ctx);
     lhsVal = stabilize(lhsVal, lhs.get(), mayRunCode(rhs.get()), ctx);
     llvm::Value* rhsVal = rhs->codeGen(ctx);
@@ -360,6 +375,7 @@ void ArraySubscriptExpr::print(int indent) const
 
 llvm::Value* ArraySubscriptExpr::codeGen(CodeGenContext& ctx) const
 {
+    if (overload) return overload->codeGen(ctx);
     const TypeInfo type = evaluateExprType(array.get());
     if (!isStringType(type)) return loadValue(getAddress(ctx), evaluateExprType(this), ctx);
 

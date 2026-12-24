@@ -57,6 +57,15 @@ private:
     std::vector<ConstraintCheck> deferredConstraints; // 类型登记完成之前实例化的泛型类型
     bool checkConstraints(const ConstraintCheck& check);
     void analyzeAddrOf(FuncCallExpr& call);
+    // 运算符重载：声明的检查与改名，以及把运算改写成方法调用
+    void checkOperatorDecl(MethodDecl& method);
+    std::string findOperator(const ASTNode& node, const TypeInfo& self, const std::string& symbol,
+                             const std::vector<const Expr*>& args, bool report);
+    std::unique_ptr<MethodCallExpr> makeOperatorCall(const ASTNode& node, const Expr* self, const std::string& method,
+                                                     const std::vector<const Expr*>& args);
+    bool hasOperators(const TypeInfo& type, const std::string& symbol);
+    bool isUserValueOrObject(const TypeInfo& type);
+    bool analyzeOperatorAssign(AssignStmt& assign);
     void checkSpanBulk(MethodCallExpr& call, const TypeInfo& span, const std::string& name, size_t argCount);
     std::unordered_map<std::string, SymbolInfo*> classSymbols; // 类的唯一名称 → 符号
     std::unordered_map<std::string, EnumDecl*> enumDecls; // 已注册的枚举声明

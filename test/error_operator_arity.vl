@@ -1,0 +1,3 @@
+// 应当报错：二元运算符只能有一个参数
+struct W { let a: int; operator +(a: int, b: int) -> W { return this; } }
+func main() {}

@@ -115,6 +115,7 @@ ident {letter}({letter}|[0-9])*
 "extends"   { updateLocationAndColumn(); return EXTENDS; }
 "implements" { updateLocationAndColumn(); return IMPLEMENTS; }
 "interface" { updateLocationAndColumn(); return INTERFACE; }
+"operator"  { updateLocationAndColumn(); return OPERATOR; }
 "let"       { updateLocationAndColumn(); return LET; }
 "if"        { updateLocationAndColumn(); return IF; }
 "else"      { updateLocationAndColumn(); return ELSE; }

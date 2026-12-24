@@ -239,7 +239,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %type <format> fstring_parts
 %type <exprList> expr_list
 %type <enumValues> name_list
-%type <ident> dotted_name compound_assign
+%type <ident> dotted_name compound_assign operator_symbol
 
 %type <dims> dim_list
 %type <typeInfo> type_info qualified_type
@@ -258,7 +258,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 
 %token FUNC EXTERN EXPORT_KW AT_SECTION AT_LINK_NAME ELLIPSIS LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT MATCH_KW CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE SIZEOF_KW ALIGNOF_KW OFFSETOF_KW
-%token INTERFACE IMPLEMENTS
+%token INTERFACE IMPLEMENTS OPERATOR
 %token VECTOR MAP DEQUE QUEUE CHANNEL SPAN_KW RAWPTR_KW UNSAFE_KW ASM_KW SPAWN IN WEAK
 %token FSTR_BEGIN FSTR_OPEN FSTR_CLOSE FSTR_END
 %token ARROW
@@ -793,6 +793,24 @@ method_decl
         delete $2;
         delete $6;
     }
+    | OPERATOR operator_symbol LPAREN opt_params RPAREN opt_return_type LBRACE stmt_list RBRACE
+    {
+        $$ = at(@1, new MethodDecl(std::make_unique<IdentExpr>("operator" + *$2), std::unique_ptr<ParamList>($4), std::unique_ptr<StmtList>($8), nullptr, *$6));
+        $$->isOperator = true;
+        delete $2;
+        delete $6;
+    }
+    ;
+
+/* 可重载的运算符：算术运算与下标 */
+operator_symbol
+    : PLUS                     { $$ = new std::string("+"); }
+    | MINUS                    { $$ = new std::string("-"); }
+    | STAR                     { $$ = new std::string("*"); }
+    | DIVIDE                   { $$ = new std::string("/"); }
+    | MOD                      { $$ = new std::string("%"); }
+    | LBRACKET RBRACKET        { $$ = new std::string("[]"); }
+    | LBRACKET RBRACKET ASSIGN { $$ = new std::string("[]="); }
     ;
 
 ctor_decl

@@ -329,6 +329,7 @@ struct MethodDecl: public ASTNode
     TypeInfo returnType;
     Scope* bodyScope = nullptr;
     bool isOverride = false;
+    bool isOperator = false; // operator + (...)：语义分析时改名为 operator+(参数类型)
 
     MethodDecl(std::unique_ptr<IdentExpr> name, std::unique_ptr<ParamList> params, std::unique_ptr<StmtList> body, std::unique_ptr<Expr> return_value, TypeInfo returnType = TypeInfo{ SymbolKind::Int, {} });
 
@@ -429,6 +430,7 @@ struct AssignStmt: public Stmt
     std::unique_ptr<Expr> name;
     std::unique_ptr<Expr> expr;
     std::string compoundOp; // 空或 BinaryExpr 的运算符
+    std::unique_ptr<MethodCallExpr> overload; // x[i] = v 调用 operator []=，或 a += b 调用 operator +
 
     AssignStmt(std::unique_ptr<Expr> name, std::unique_ptr<Expr> expr, std::string compoundOp = "");
 
@@ -737,10 +739,20 @@ struct NilExpr: public Expr
 };
 
 // 一元运算符节点
+// 指向另一个表达式而不拥有它：运算符重载改写成方法调用时，接收者和实参仍归原来的节点所有
+struct ExprRef: public Expr
+{
+    const Expr* target;
+    explicit ExprRef(const Expr* target);
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
 struct UnaryExpr: public Expr
 {
     char op;
     std::unique_ptr<Expr> rhs;
+    std::unique_ptr<MethodCallExpr> overload; // -x 调用了 operator -()
     UnaryExpr(char op, std::unique_ptr<Expr> rhs);
     void print(int indent = 0) const override;
 
@@ -773,6 +785,7 @@ struct BinaryExpr: public Expr
 {
     char op; // + - * / % & | ^，'l' 为 <<，'r' 为 >>
     std::unique_ptr<Expr> lhs, rhs;
+    std::unique_ptr<MethodCallExpr> overload; // 左侧类型重载了这个运算符
     BinaryExpr(char op, std::unique_ptr<Expr> lhs, std::unique_ptr<Expr> rhs);
 
     void print(int indent = 0) const override;
@@ -785,6 +798,7 @@ struct ArraySubscriptExpr: public Expr
 {
     std::unique_ptr<Expr> array;
     std::vector<std::unique_ptr<Expr>> subscript;
+    std::unique_ptr<MethodCallExpr> overload; // 读取 x[i] 调用了 operator []
     ArraySubscriptExpr(std::unique_ptr<Expr> array, std::vector<std::unique_ptr<Expr>> subscript);
 
     void print(int indent = 0) const override;

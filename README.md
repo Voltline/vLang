@@ -179,6 +179,46 @@ func main() {
 - A derived object can be assigned to a variable of a base class; method calls are dispatched on the dynamic type. There is no downcast.
 - `typename`, `fieldcount`, `methodcount`, `fieldname`, `methodname`, and `invoke` use the dynamic type of the object.
 
+### Operator overloading
+
+A `struct` or `class` can define the arithmetic operators `+ - * / %`, negation, and subscripts. Each one is a method written `operator`:
+
+```vlang
+struct Vec3 {
+    let x: f64;
+    let y: f64;
+    let z: f64;
+    operator +(o: Vec3) -> Vec3 { return Vec3(x: this.x + o.x, y: this.y + o.y, z: this.z + o.z); }
+    operator -(o: Vec3) -> Vec3 { return Vec3(x: this.x - o.x, y: this.y - o.y, z: this.z - o.z); }
+    operator -() -> Vec3 { return Vec3(x: -this.x, y: -this.y, z: -this.z); }
+    operator *(k: f64) -> Vec3 { return Vec3(x: this.x * k, y: this.y * k, z: this.z * k); }
+    operator *(o: Vec3) -> Vec3 { return Vec3(x: this.x * o.x, y: this.y * o.y, z: this.z * o.z); }
+}
+
+struct Mat4 {
+    let m: [16]f64;
+    operator [](i: int) -> f64 { return this.m[i]; }
+    operator []=(i: int, v: f64) { this.m[i] = v; }
+}
+
+func main() {
+    let a = Vec3(x: 1.0, y: 2.0, z: 3.0);
+    let b = a + a * 2 - -a;   // ordinary precedence: a + (a * 2) - (-a)
+    b *= 0.5;                 // a op= b means a = a op b
+    let t: Mat4;
+    t[3] = b.x;
+    println(t[3]);
+}
+```
+
+- The value of the type is always on the left: `v * k` works, `k * v` does not. The operator is chosen by the type of the left operand.
+- One operator may have several overloads with different parameter types (`Mat4 * Mat4`, `Mat4 * Vec3`). The overload whose parameter type matches exactly is chosen; otherwise, the only one the argument converts to (an integer to a float, a subclass to its base, `nil` to a reference).
+- `operator -()` with no parameter is negation; with one, subtraction.
+- `operator [](i)` reads `x[i]`; `operator []=(i, v)` makes `x[i] = v` work. A type with only `[]` is read-only.
+- `a op= b` uses `operator op` and assigns the result back, so the result must have the type of `a`. The left side may not contain a call, since it is evaluated twice. `x[i] op= v` is not supported on a type that defines `[]=`; write `x[i] = x[i] op v`.
+- Operators are methods: classes inherit them, and a subclass replaces one with `override operator`. Calls on a class reference are dispatched on the dynamic type, and a `nil` left side aborts as for any method call.
+- Comparison, logical, bitwise and shift operators cannot be overloaded.
+
 ### Multiple files
 
 `import a.b;` looks for `a/b.vl` next to the importing file, then next to the main file. Members are accessed through the last segment: `b.func()`, `new b.Type()`, `b.ENUM_VALUE`. All top-level declarations are visible, cyclic imports are allowed, and imported files cannot contain `main`. `std`, `net`, and `os` are always the built-in modules.
