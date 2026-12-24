@@ -649,7 +649,7 @@ llvm::Value* MatchStmt::codeGen(CodeGenContext& ctx) const
             }
         }
         if (arms[i].body) arms[i].body->codeGen(ctx);
-        if (b.GetInsertBlock()->hasTerminator()) {
+        if (!b.GetInsertBlock()->empty() && b.GetInsertBlock()->back().isTerminator()) {
             ctx.cleanupStack.pop_back();
         } else {
             emitScopeCleanup(ctx);
