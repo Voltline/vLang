@@ -302,9 +302,54 @@ void SemanticAnalyzer::registerBuiltins()
         { "notify", { signalChannel, intType }, intType },
         { "terminal_size", {  }, intType },
         { "raw_mode", { boolType }, intType },
+        { "file_fd", { i64Type }, intType },
+        { "from_fd", { intType }, i64Type },
     };
     for (const auto& fn : osFunctions) {
         declareBuiltin(std::string("__os_") + fn.name, std::string("vlang_os_") + fn.name, fn.params, fn.returnType);
+    }
+    TypeInfo byteSpan{ SymbolKind::Span, {}, 0 };
+    {
+        TypeInfo b{ SymbolKind::Int, {}, 0 };
+        b.intBits = 8;
+        b.isUnsigned = true;
+        byteSpan.typeParams.push_back(b);
+    }
+    TypeInfo readonlyByteSpan = byteSpan;
+    readonlyByteSpan.typeParams[0].isReadonly = true;
+    // sys 模块（include/os_module.h 的 sysModuleSource）使用；指针以 i64 地址传递
+    const struct { const char* name; std::vector<TypeInfo> params; TypeInfo returnType; } sysFunctions[] = {
+        { "mmap", { i64Type, intType, intType, intType, i64Type }, i64Type },
+        { "munmap", { i64Type, i64Type }, intType },
+        { "ioctl", { intType, i64Type, i64Type }, intType },
+        { "poll", { i64Type, i64Type, intType }, intType },
+        { "epoll_create", {  }, intType },
+        { "epoll_ctl", { intType, intType, intType, i64Type, i64Type }, intType },
+        { "epoll_wait", { intType, i64Type, i64Type, intType }, intType },
+        { "memfd_create", { stringType, intType }, intType },
+        { "fcntl", { intType, intType, i64Type }, intType },
+        { "set_nonblocking", { intType, intType }, intType },
+        { "set_cloexec", { intType, intType }, intType },
+        { "add_seals", { intType, intType }, intType },
+        { "get_seals", { intType }, intType },
+        { "ftruncate", { intType, i64Type }, intType },
+        { "close", { intType }, intType },
+        { "read", { intType, byteSpan }, i64Type },
+        { "write", { intType, readonlyByteSpan }, i64Type },
+        { "eventfd", { intType, intType }, intType },
+        { "timerfd_create", { intType }, intType },
+        { "timerfd_set", { intType, i64Type, i64Type }, intType },
+        { "monotonic_ns", {  }, i64Type },
+        { "unix_listen", { stringType, intType, intType }, intType },
+        { "unix_connect", { stringType, intType }, intType },
+        { "accept", { intType }, intType },
+        { "socketpair", { intType }, i64Type },
+        { "send_fds", { intType, readonlyByteSpan, i64Type, i64Type }, i64Type },
+        { "recv_fds", { intType, byteSpan, i64Type, i64Type }, i64Type },
+        { "received_fds", {  }, intType },
+    };
+    for (const auto& fn : sysFunctions) {
+        declareBuiltin(std::string("__sys_") + fn.name, std::string("vlang_sys_") + fn.name, fn.params, fn.returnType);
     }
 }
 

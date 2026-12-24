@@ -1,0 +1,94 @@
+// sys 模块：mmap、poll、socketpair、非阻塞、SCM_RIGHTS 传递描述符、Unix 域套接字、ftruncate、File.fd() 与 os.from_fd
+import sys;
+import os;
+
+func run() -> error {
+    // 匿名映射与视图
+    let m, e = sys.mmap(-1, 4096, sys.PROT_READ | sys.PROT_WRITE, sys.MAP_PRIVATE | sys.MAP_ANONYMOUS, 0);
+    println(e == nil, m.len);
+    unsafe {
+        let px = rawptr<u32>(m.addr).as_span(int(m.len / 4));
+        px.fill(0xabcd);
+        px[1023] = 7;
+        println(px[0], px[1023], px.len());
+    }
+    m.unmap();
+
+    // socketpair + poll + 非阻塞
+    let a, b, e2 = sys.socketpair(sys.SOCK_STREAM);
+    println(e2 == nil);
+    try sys.set_nonblocking(b, true);
+    let buf: vector<byte> = [];
+    buf.resize(64, 0);
+    let n0, e3 = sys.read(b, buf.span());
+    println(n0, e3 != nil);
+    let msg: vector<byte> = [];
+    msg.resize(8, 0);
+    msg.span().write_u32(0, 0x11223344);
+    msg.span().write_u32(4, 42);
+    try sys.write(a, msg.span());
+    let fds: vector<sys.PollFd> = [sys.PollFd(fd: b, events: sys.POLLIN, revents: 0)];
+    let ready = try sys.poll(fds.span(), 1000);
+    println(ready, fds[0].revents & sys.POLLIN);
+    let n = try sys.read(b, buf.span());
+    println(n, buf.span().read_u32(0), buf.span().read_u32(4));
+
+    // 通过 SCM_RIGHTS 传递一个文件的描述符
+    let path = "/tmp/vlang_sys_test.txt";
+    try os.write_file(path, "hello through fd");
+    let f = try os.open(path, "r");
+    let sendList: vector<int> = [f.fd()];
+    let tag: vector<byte> = [];
+    tag.resize(1, 0x5a);
+    try sys.send_fds(a, tag.span(), sendList.span());
+    let got: vector<int> = [];
+    got.resize(4, -1);
+    let bytes, count = try sys.recv_fds(b, buf.span(), got.span());
+    println(bytes, buf[0], count, got[0] != f.fd() && got[0] >= 0);
+    let g = try os.from_fd(got[0], "received");
+    println(try g.read_all());
+    g.close();
+    f.close();
+    try os.remove(path);
+
+    // Unix 域套接字：监听、连接、接受
+    let sock = "/tmp/vlang_sys_test.sock";
+    let _ = os.remove(sock);
+    let server = try sys.unix_listen(sock, sys.SOCK_STREAM);
+    let client = try sys.unix_connect(sock, sys.SOCK_STREAM);
+    let peer = try sys.accept(server);
+    try sys.write(client, msg.span(0, 4));
+    let k = try sys.read(peer, buf.span());
+    println(k, buf.span().read_u32(0));
+    try sys.close(peer);
+    try sys.close(client);
+    try sys.close(server);
+    try os.remove(sock);
+
+    // 文件的 ftruncate 与 mmap 共享映射
+    let p2 = "/tmp/vlang_sys_map.bin";
+    let w = try os.open(p2, "w");
+    try sys.ftruncate(w.fd(), 8192);
+    w.close();
+    let r = try os.open(p2, "r+");
+    let shared = try sys.mmap(r.fd(), 8192, sys.PROT_READ | sys.PROT_WRITE, sys.MAP_SHARED, 0);
+    unsafe { rawptr<byte>(shared.addr).as_span(8192).write_u64(8, 0x0102030405060708); }
+    shared.unmap();
+    let back = try os.read_file(p2);
+    println(back.len(), int(back[8]), int(back[15]));
+    r.close();
+    try os.remove(p2);
+
+    let t0 = sys.monotonic_ns();
+    println(sys.monotonic_ns() >= t0);
+    try sys.close(a);
+    try sys.close(b);
+    let bad = sys.close(9999);
+    println(bad != nil, bad.kind() == os.Kind.INVALID || bad.kind() == os.Kind.OTHER);
+    return nil;
+}
+
+func main() {
+    let e = run();
+    if (e != nil) { println(e.message()); }
+}

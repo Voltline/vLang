@@ -221,6 +221,38 @@ func main() {
 
 Functions that can fail return an `error` as their last result. Its `kind()` is one of `os.NOT_FOUND`, `os.EXISTS`, `os.PERMISSION`, `os.NOT_DIR`, `os.IS_DIR`, `os.NOT_EMPTY`, `os.INVALID`, `os.INTERRUPTED`, `os.BROKEN_PIPE`, `os.NO_SPACE`, or `os.OTHER`. `std` provides `time()` and `format_time(time, format)` for timestamps.
 
+### The `sys` module
+
+`import sys;` is a thin layer over POSIX file descriptors, for servers and system programs such as the vOS window server. Descriptors are plain `int`s. Functions return `error` (or a value and an `error`) like `os`. Constants use Linux numbering, and the runtime translates them on other systems. Features that only Linux and vOS have (`epoll`, `memfd`, seals, `eventfd`, `timerfd`) fail with `ENOSYS` elsewhere.
+
+```vlang
+import sys;
+
+func serve(path: string) -> error {
+    let server = try sys.unix_listen(path, sys.SOCK_STREAM);
+    let client = try sys.accept(server);
+    let buf: vector<byte> = [];
+    buf.resize(64, 0);
+    let fds: vector<int> = [];
+    fds.resize(4, -1);
+    let n, count = try sys.recv_fds(client, buf.span(), fds.span());   // bytes plus SCM_RIGHTS descriptors
+    if (count > 0) {
+        let surface = try sys.mmap(fds[0], 4096, sys.PROT_READ, sys.MAP_SHARED, 0);
+        unsafe { println(rawptr<u32>(surface.addr).as_span(1024)[0]); }
+    }
+    println(n, buf.span().read_u32(0));
+    return nil;
+}
+```
+
+- Descriptors: `read`/`write` with byte spans, `close`, `ftruncate`, `fcntl` (raw), `set_nonblocking`, `set_cloexec`, `ioctl(fd, request, arg)` (pass an address as `addr_of(x).addr()`), and seals on memfds: `add_seals`/`get_seals` with `F_SEAL_*`.
+- Memory: `mmap(fd, len, prot, flags, offset)` returns a `Mapping` with `addr` and `len`, unmapped by `unmap()` or when it is destroyed. View it inside `unsafe` with `rawptr<T>(m.addr).as_span(n)`, and do not keep the view past the mapping. Use `fd = -1` with `MAP_ANONYMOUS` for anonymous memory.
+- Waiting: `poll(span<PollFd>, timeout_ms)`; `epoll_create`, `epoll_ctl(epfd, op, fd, events, data)` and `epoll_wait(epfd, span<EpollEvent>, timeout_ms)`; `eventfd`, `timerfd_create` with `timerfd_set(fd, initial_ns, interval_ns)`; and `monotonic_ns()`.
+- Unix domain sockets: `unix_listen(path, type)`, `unix_connect`, `accept`, `socketpair(type)`, and `send_fds(fd, bytes, fds)` / `recv_fds(fd, buf, fds)` for passing descriptors. `SOCK_STREAM`, `SOCK_DGRAM` and `SOCK_SEQPACKET` are supported; macOS has no `SOCK_SEQPACKET` for Unix sockets.
+- `memfd_create(name, flags)`.
+- Every descriptor `sys` creates is close-on-exec, including received ones.
+- `os` interop: `file.fd()` gives the descriptor of an `os.File`, which still owns it. `os.from_fd(fd, name)` wraps a descriptor in a `File` that takes ownership.
+
 ### Calling C libraries
 
 Declare a C function with `extern "C"` to call it directly. Strings are passed as `const char *`, and a returned `char *` is copied when stored.

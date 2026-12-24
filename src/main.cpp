@@ -231,14 +231,15 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
 {
     namespace fs = std::filesystem;
     std::map<std::string, Program*> loaded{ { fs::weakly_canonical(mainFile).string(), &main } };
-    std::set<std::string> names{ "error", "os" };
+    std::set<std::string> names{ "error", "os", "sys" };
     std::vector<std::pair<Program*, fs::path>> queue{ { &main, fs::path(mainFile).parent_path() } };
     const fs::path mainDir = fs::path(mainFile).parent_path();
     Program* osModule = nullptr;
+    Program* sysModule = nullptr;
     for (size_t next = 0; next < queue.size(); ++next) {
         auto [program, directory] = queue[next];
         for (auto& import : program->imports) {
-            if (evalComptimeFlag("freestanding") && (import.path == "os" || import.path == "net")) {
+            if (evalComptimeFlag("freestanding") && (import.path == "os" || import.path == "net" || import.path == "sys")) {
                 currentFileId = program->fileId;
                 reportErrorAt("语义分析", import.lineno, import.column,
                               "--freestanding 模式下不可导入宿主模块：" + import.path);
@@ -253,6 +254,16 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
                     }
                 }
                 import.module = osModule;
+                continue;
+            }
+            if (import.path == "sys") {
+                if (!sysModule) {
+                    if (auto module = parseText("sys", sysModuleSource)) {
+                        sysModule = module.get();
+                        main.modules.push_back(std::move(module));
+                    }
+                }
+                import.module = sysModule;
                 continue;
             }
             std::string relative = import.path;
@@ -270,7 +281,7 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
             currentFileId = program->fileId;
             if (file.empty()) {
                 reportErrorAt("语义分析", import.lineno, import.column,
-                              "未知的模块：" + import.path + "（可用：std、net、os，或同目录 / -I 目录下的 " + relative + ".vl）");
+                              "未知的模块：" + import.path + "（可用：std、net、os、sys，或同目录 / -I 目录下的 " + relative + ".vl）");
                 continue;
             }
             const std::string key = fs::weakly_canonical(file).string();

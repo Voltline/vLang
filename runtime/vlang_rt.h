@@ -57,8 +57,8 @@ static inline void elem_copy(const VlangType* t, void* dst, const void* src) {
 /* Two descriptors for a container kind: one with a trace function, used when the element type
  * can be part of a cycle, and one without */
 #define CONTAINER_TYPES(prefix, kind_, size_, drop_, trace_, name_)                                           \
-    static const VlangType prefix##_traced = {VLANG_ABI_VERSION, kind_, size_, 8, drop_, 0, trace_, name_, 0, 0, 0, {0}}; \
-    static const VlangType prefix##_plain  = {VLANG_ABI_VERSION, kind_, size_, 8, drop_, 0, 0, name_, 0, 0, 0, {0}};     \
+    static const VlangType prefix##_traced = {VLANG_ABI_VERSION, kind_, size_, 8, drop_, 0, trace_, name_, 0, 0, 0, 0, {0}}; \
+    static const VlangType prefix##_plain  = {VLANG_ABI_VERSION, kind_, size_, 8, drop_, 0, 0, name_, 0, 0, 0, 0, {0}};  \
     static const VlangType* prefix##_for(const VlangType* elem) { return elem->trace ? &prefix##_traced : &prefix##_plain; }
 
 /* ===== Strings ===== */

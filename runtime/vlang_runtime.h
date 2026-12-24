@@ -238,6 +238,38 @@ int32_t vlang_os_notify(void* channel, int32_t signal);
 int32_t vlang_os_kill(int32_t pid, int32_t signal);
 int32_t vlang_os_terminal_size(void);
 int32_t vlang_os_raw_mode(int32_t enable);
+int32_t vlang_os_file_fd(int64_t handle);
+int64_t vlang_os_from_fd(int32_t fd);
+
+/* sys：薄的 POSIX 层（runtime/vlang_os.c）；失败返回 -1，原因用 vlang_os_errno 取得 */
+int64_t vlang_sys_mmap(int64_t len, int32_t prot, int32_t flags, int32_t fd, int64_t offset);
+int32_t vlang_sys_munmap(int64_t addr, int64_t len);
+int32_t vlang_sys_ioctl(int32_t fd, int64_t request, int64_t arg);
+int32_t vlang_sys_poll(int64_t fds, int64_t count, int32_t timeout_ms);
+int32_t vlang_sys_epoll_create(void);
+int32_t vlang_sys_epoll_ctl(int32_t epfd, int32_t op, int32_t fd, int64_t events, int64_t data);
+int32_t vlang_sys_epoll_wait(int32_t epfd, int64_t out, int64_t max, int32_t timeout_ms);
+int32_t vlang_sys_memfd_create(const void* name, int32_t flags);
+int32_t vlang_sys_fcntl(int32_t fd, int32_t cmd, int64_t arg);
+int32_t vlang_sys_set_nonblocking(int32_t fd, int32_t on);
+int32_t vlang_sys_set_cloexec(int32_t fd, int32_t on);
+int32_t vlang_sys_add_seals(int32_t fd, int32_t seals);
+int32_t vlang_sys_get_seals(int32_t fd);
+int32_t vlang_sys_ftruncate(int32_t fd, int64_t len);
+int32_t vlang_sys_close(int32_t fd);
+int64_t vlang_sys_read(int32_t fd, const VlangSpan* buf);
+int64_t vlang_sys_write(int32_t fd, const VlangSpan* data);
+int32_t vlang_sys_eventfd(int32_t initial, int32_t flags);
+int32_t vlang_sys_timerfd_create(int32_t flags);
+int32_t vlang_sys_timerfd_set(int32_t fd, int64_t initial_ns, int64_t interval_ns);
+int64_t vlang_sys_monotonic_ns(void);
+int32_t vlang_sys_unix_listen(const void* path, int32_t type, int32_t backlog);
+int32_t vlang_sys_unix_connect(const void* path, int32_t type);
+int32_t vlang_sys_accept(int32_t fd);
+int64_t vlang_sys_socketpair(int32_t type);
+int64_t vlang_sys_send_fds(int32_t fd, const VlangSpan* data, int64_t fds, int64_t count);
+int64_t vlang_sys_recv_fds(int32_t fd, const VlangSpan* buf, int64_t fds, int64_t max);
+int32_t vlang_sys_received_fds(void);
 
 #ifdef __cplusplus
 }

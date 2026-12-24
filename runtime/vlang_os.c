@@ -829,3 +829,406 @@ int32_t vlang_os_raw_mode(int32_t enable)
     registered = 1;
     return 0;
 }
+
+/* ===== sys：薄的 POSIX 层（import sys;，include/os_module.h 的 sysModuleSource） =====
+ * 与 os 相同的约定：失败返回 -1，原因用 vlang_os_errno 取得。
+ * 常量一律采用 Linux 的编号；其他系统在这里转换，没有对应功能（epoll、memfd、eventfd、timerfd、封印）时以 ENOSYS 失败。 */
+#include <poll.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/timerfd.h>
+#endif
+
+static int64_t sys_ret(int64_t result)
+{
+    if (result < 0) g_errno = errno;
+    return result < 0 ? -1 : result;
+}
+
+__attribute__((unused)) static int32_t sys_nosys(void)
+{
+    g_errno = ENOSYS;
+    return -1;
+}
+
+int32_t vlang_os_file_fd(int64_t handle)
+{
+    VlangFile* file = (VlangFile*)(intptr_t)handle;
+    return file ? file->fd : -1;
+}
+
+int64_t vlang_os_from_fd(int32_t fd)
+{
+    if (fd < 0) {
+        g_errno = EBADF;
+        return 0;
+    }
+    return new_file(fd);
+}
+
+int64_t vlang_sys_mmap(int64_t len, int32_t prot, int32_t flags, int32_t fd, int64_t offset)
+{
+    int native = 0;
+    if (flags & 0x01) native |= MAP_SHARED;
+    if (flags & 0x02) native |= MAP_PRIVATE;
+    if (flags & 0x20) native |= MAP_ANON;
+    void* p = mmap(0, (size_t)len, prot, native, fd, (off_t)offset);
+    if (p == MAP_FAILED) {
+        g_errno = errno;
+        return -1;
+    }
+    return (int64_t)(intptr_t)p;
+}
+
+int32_t vlang_sys_munmap(int64_t addr, int64_t len)
+{
+    return (int32_t)sys_ret(munmap((void*)(intptr_t)addr, (size_t)len));
+}
+
+int32_t vlang_sys_ioctl(int32_t fd, int64_t request, int64_t arg)
+{
+    return (int32_t)sys_ret(ioctl(fd, (unsigned long)request, (void*)(intptr_t)arg));
+}
+
+/* fds 指向 count 个 sys.PollFd，布局与 struct pollfd 相同 */
+int32_t vlang_sys_poll(int64_t fds, int64_t count, int32_t timeout_ms)
+{
+    VLANG_BLOCK_BEGIN();
+    int r = poll((struct pollfd*)(intptr_t)fds, (nfds_t)count, timeout_ms);
+    VLANG_BLOCK_END();
+    return (int32_t)sys_ret(r);
+}
+
+int32_t vlang_sys_epoll_create(void)
+{
+#ifdef __linux__
+    return (int32_t)sys_ret(epoll_create1(EPOLL_CLOEXEC));
+#else
+    return sys_nosys();
+#endif
+}
+
+int32_t vlang_sys_epoll_ctl(int32_t epfd, int32_t op, int32_t fd, int64_t events, int64_t data)
+{
+#ifdef __linux__
+    struct epoll_event ev = { .events = (uint32_t)events, .data.u64 = (uint64_t)data };
+    return (int32_t)sys_ret(epoll_ctl(epfd, op, fd, &ev));
+#else
+    (void)epfd; (void)op; (void)fd; (void)events; (void)data;
+    return sys_nosys();
+#endif
+}
+
+/* out 指向 max 个 sys.EpollEvent { u32 events; u64 data; }（16 字节）；struct epoll_event 在 x86-64 上是紧凑布局，所以逐个转换 */
+typedef struct { uint32_t events; uint64_t data; } SysEpollEvent;
+
+int32_t vlang_sys_epoll_wait(int32_t epfd, int64_t out, int64_t max, int32_t timeout_ms)
+{
+#ifdef __linux__
+    struct epoll_event local[64];
+    if (max > 64) max = 64;
+    if (max <= 0) {
+        g_errno = EINVAL;
+        return -1;
+    }
+    VLANG_BLOCK_BEGIN();
+    int n = epoll_wait(epfd, local, (int)max, timeout_ms);
+    VLANG_BLOCK_END();
+    if (n < 0) return (int32_t)sys_ret(n);
+    SysEpollEvent* dst = (SysEpollEvent*)(intptr_t)out;
+    for (int i = 0; i < n; ++i) {
+        dst[i].events = local[i].events;
+        dst[i].data = local[i].data.u64;
+    }
+    return n;
+#else
+    (void)epfd; (void)out; (void)max; (void)timeout_ms;
+    return sys_nosys();
+#endif
+}
+
+int32_t vlang_sys_memfd_create(const void* name_ref, int32_t flags)
+{
+#ifdef __linux__
+    return (int32_t)sys_ret(memfd_create(vlang_string_cstr(name_ref), (unsigned)flags | MFD_CLOEXEC));
+#else
+    (void)name_ref; (void)flags;
+    return sys_nosys();
+#endif
+}
+
+int32_t vlang_sys_fcntl(int32_t fd, int32_t cmd, int64_t arg)
+{
+    return (int32_t)sys_ret(fcntl(fd, cmd, (long)arg));
+}
+
+static int32_t sys_set_flag(int32_t fd, int get, int set, int flag, int32_t on)
+{
+    int flags = fcntl(fd, get);
+    if (flags < 0) return (int32_t)sys_ret(flags);
+    flags = on ? (flags | flag) : (flags & ~flag);
+    return (int32_t)sys_ret(fcntl(fd, set, flags));
+}
+
+int32_t vlang_sys_set_nonblocking(int32_t fd, int32_t on) { return sys_set_flag(fd, F_GETFL, F_SETFL, O_NONBLOCK, on); }
+int32_t vlang_sys_set_cloexec(int32_t fd, int32_t on) { return sys_set_flag(fd, F_GETFD, F_SETFD, FD_CLOEXEC, on); }
+
+int32_t vlang_sys_add_seals(int32_t fd, int32_t seals)
+{
+#ifdef F_ADD_SEALS
+    return (int32_t)sys_ret(fcntl(fd, F_ADD_SEALS, seals));
+#else
+    (void)fd; (void)seals;
+    return sys_nosys();
+#endif
+}
+
+int32_t vlang_sys_get_seals(int32_t fd)
+{
+#ifdef F_GET_SEALS
+    return (int32_t)sys_ret(fcntl(fd, F_GET_SEALS));
+#else
+    (void)fd;
+    return sys_nosys();
+#endif
+}
+
+int32_t vlang_sys_ftruncate(int32_t fd, int64_t len) { return (int32_t)sys_ret(ftruncate(fd, (off_t)len)); }
+int32_t vlang_sys_close(int32_t fd) { return (int32_t)sys_ret(close(fd)); }
+
+int64_t vlang_sys_read(int32_t fd, const VlangSpan* buf)
+{
+    VLANG_BLOCK_BEGIN();
+    ssize_t n = read(fd, buf->ptr, (size_t)buf->len);
+    VLANG_BLOCK_END();
+    return sys_ret(n);
+}
+
+int64_t vlang_sys_write(int32_t fd, const VlangSpan* data)
+{
+    VLANG_BLOCK_BEGIN();
+    ssize_t n = write(fd, data->ptr, (size_t)data->len);
+    VLANG_BLOCK_END();
+    return sys_ret(n);
+}
+
+int32_t vlang_sys_eventfd(int32_t initial, int32_t flags)
+{
+#ifdef __linux__
+    return (int32_t)sys_ret(eventfd((unsigned)initial, flags | EFD_CLOEXEC));
+#else
+    (void)initial; (void)flags;
+    return sys_nosys();
+#endif
+}
+
+int32_t vlang_sys_timerfd_create(int32_t flags)
+{
+#ifdef __linux__
+    return (int32_t)sys_ret(timerfd_create(CLOCK_MONOTONIC, flags | TFD_CLOEXEC));
+#else
+    (void)flags;
+    return sys_nosys();
+#endif
+}
+
+int32_t vlang_sys_timerfd_set(int32_t fd, int64_t initial_ns, int64_t interval_ns)
+{
+#ifdef __linux__
+    struct itimerspec spec = {
+        .it_interval = { (time_t)(interval_ns / 1000000000), (long)(interval_ns % 1000000000) },
+        .it_value = { (time_t)(initial_ns / 1000000000), (long)(initial_ns % 1000000000) },
+    };
+    return (int32_t)sys_ret(timerfd_settime(fd, 0, &spec, 0));
+#else
+    (void)fd; (void)initial_ns; (void)interval_ns;
+    return sys_nosys();
+#endif
+}
+
+int64_t vlang_sys_monotonic_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static int sys_socket_type(int32_t type)
+{
+    /* Linux 编号：1 SOCK_STREAM、2 SOCK_DGRAM、5 SOCK_SEQPACKET */
+    switch (type) {
+    case 1: return SOCK_STREAM;
+    case 2: return SOCK_DGRAM;
+    case 5: return SOCK_SEQPACKET;
+    default: return -1;
+    }
+}
+
+static int sys_cloexec_socket(int type)
+{
+#ifdef SOCK_CLOEXEC
+    return socket(AF_UNIX, type | SOCK_CLOEXEC, 0);
+#else
+    int fd = socket(AF_UNIX, type, 0);
+    if (fd >= 0) fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return fd;
+#endif
+}
+
+static int sys_unix_address(const char* path, struct sockaddr_un* addr)
+{
+    memset(addr, 0, sizeof(*addr));
+    addr->sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr->sun_path)) {
+        g_errno = ENAMETOOLONG;
+        return -1;
+    }
+    strcpy(addr->sun_path, path);
+    return 0;
+}
+
+int32_t vlang_sys_unix_listen(const void* path_ref, int32_t type, int32_t backlog)
+{
+    const int native = sys_socket_type(type);
+    struct sockaddr_un addr;
+    if (native < 0) {
+        g_errno = EINVAL;
+        return -1;
+    }
+    if (sys_unix_address(vlang_string_cstr(path_ref), &addr) < 0) return -1;
+    int fd = sys_cloexec_socket(native);
+    if (fd < 0) return (int32_t)sys_ret(fd);
+    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 || listen(fd, backlog) < 0) {
+        g_errno = errno;
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int32_t vlang_sys_unix_connect(const void* path_ref, int32_t type)
+{
+    const int native = sys_socket_type(type);
+    struct sockaddr_un addr;
+    if (native < 0) {
+        g_errno = EINVAL;
+        return -1;
+    }
+    if (sys_unix_address(vlang_string_cstr(path_ref), &addr) < 0) return -1;
+    int fd = sys_cloexec_socket(native);
+    if (fd < 0) return (int32_t)sys_ret(fd);
+    VLANG_BLOCK_BEGIN();
+    int r = connect(fd, (struct sockaddr*)&addr, sizeof(addr));
+    VLANG_BLOCK_END();
+    if (r < 0) {
+        g_errno = errno;
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int32_t vlang_sys_accept(int32_t fd)
+{
+    VLANG_BLOCK_BEGIN();
+    int client = accept(fd, 0, 0);
+    VLANG_BLOCK_END();
+    if (client >= 0) fcntl(client, F_SETFD, FD_CLOEXEC);
+    return (int32_t)sys_ret(client);
+}
+
+/* 成功时返回 fds[0] | fds[1] << 32 */
+int64_t vlang_sys_socketpair(int32_t type)
+{
+    const int native = sys_socket_type(type);
+    int fds[2];
+    if (native < 0) {
+        g_errno = EINVAL;
+        return -1;
+    }
+    if (socketpair(AF_UNIX, native, 0, fds) < 0) return sys_ret(-1);
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    return (int64_t)(uint32_t)fds[0] | ((int64_t)(uint32_t)fds[1] << 32);
+}
+
+#define SYS_MAX_FDS 32
+
+/* 发送 data 的字节，并用 SCM_RIGHTS 附带 count 个 fd（fds 指向 int32） */
+int64_t vlang_sys_send_fds(int32_t fd, const VlangSpan* data, int64_t fds, int64_t count)
+{
+    if (count < 0 || count > SYS_MAX_FDS) {
+        g_errno = EINVAL;
+        return -1;
+    }
+    char dummy = 0;
+    struct iovec iov = { data->len ? data->ptr : &dummy, data->len ? (size_t)data->len : 1 };
+    union { struct cmsghdr align; char buf[CMSG_SPACE(sizeof(int) * SYS_MAX_FDS)]; } control;
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    memset(&control, 0, sizeof(control));
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    if (count > 0) {
+        msg.msg_control = control.buf;
+        msg.msg_controllen = CMSG_SPACE(sizeof(int) * (size_t)count);
+        struct cmsghdr* c = CMSG_FIRSTHDR(&msg);
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN(sizeof(int) * (size_t)count);
+        memcpy(CMSG_DATA(c), (const void*)(intptr_t)fds, sizeof(int) * (size_t)count);
+    }
+    VLANG_BLOCK_BEGIN();
+    ssize_t n = sendmsg(fd, &msg, 0);
+    VLANG_BLOCK_END();
+    return sys_ret(n);
+}
+
+static _Thread_local int32_t g_received_fds = 0;
+
+int32_t vlang_sys_received_fds(void) { return g_received_fds; }
+
+/* 接收至多 buf.len 字节；收到的 fd 写入 fds（至多 max 个，多出的关闭），个数由 vlang_sys_received_fds 取得 */
+int64_t vlang_sys_recv_fds(int32_t fd, const VlangSpan* buf, int64_t fds, int64_t max)
+{
+    g_received_fds = 0;
+    struct iovec iov = { buf->ptr, (size_t)buf->len };
+    union { struct cmsghdr align; char buf[CMSG_SPACE(sizeof(int) * SYS_MAX_FDS)]; } control;
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.buf;
+    msg.msg_controllen = sizeof(control.buf);
+    int flags = 0;
+#ifdef MSG_CMSG_CLOEXEC
+    flags |= MSG_CMSG_CLOEXEC;
+#endif
+    VLANG_BLOCK_BEGIN();
+    ssize_t n = recvmsg(fd, &msg, flags);
+    VLANG_BLOCK_END();
+    if (n < 0) return sys_ret(n);
+    int32_t* out = (int32_t*)(intptr_t)fds;
+    for (struct cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+        const size_t k = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        const int* got = (const int*)CMSG_DATA(c);
+        for (size_t i = 0; i < k; ++i) {
+            int received;
+            memcpy(&received, got + i, sizeof(int));
+#ifndef MSG_CMSG_CLOEXEC
+            fcntl(received, F_SETFD, FD_CLOEXEC);
+#endif
+            if (g_received_fds < max) {
+                out[g_received_fds++] = received;
+            } else {
+                close(received);
+            }
+        }
+    }
+    return n;
+}
