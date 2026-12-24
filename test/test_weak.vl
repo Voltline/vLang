@@ -1,0 +1,38 @@
+// weak 引用：不使目标存活，目标释放后 get() 得到 nil
+class Target {
+    let name: string;
+    Target(n: string) { this.name = n; }
+    ~Target() { println(f"~Target {this.name}"); }
+}
+
+class Observer {
+    let target: weak Target;
+    func describe() -> string {
+        let t = this.target.get();
+        if (t == nil) { return "gone"; }
+        return t.name;
+    }
+}
+
+func main() {
+    let t = new Target("a");
+    let o = new Observer();
+    o.target = t;
+    println(o.describe());
+    let w: weak Target = t;
+    let w2 = w;                  // 复制 weak 引用
+    t = nil;                     // 最后一个强引用
+    println(o.describe());
+    println(w.get() == nil, w2.get() == nil);
+
+    let empty: weak Target;
+    println(empty.get() == nil);
+
+    let b = new Target("b");
+    let wb: weak Target = b;
+    let again = wb.get();        // 强引用：b 仍存活
+    b = nil;
+    println(again.name);
+    again = nil;
+    println(wb.get() == nil);
+}

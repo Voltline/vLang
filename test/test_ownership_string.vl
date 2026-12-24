@@ -1,7 +1,7 @@
 // 字符串所有权：返回值、参数、自赋值、拼接、容器元素与类字段
 class Person {
     let name: string;
-    let friend: *Person;
+    let friend: Person;
     Person(n: string) { this.name = n; }
     func rename(n: string) -> string {
         let old = this.name;
@@ -32,7 +32,7 @@ func main() -> int {
     empty += "x";
     println(empty, empty.len());
 
-    let p: *Person = new Person(f"bob{1}");
+    let p: Person = new Person(f"bob{1}");
     p.friend = new Person("eve");
     let old = p.rename(p.name + "by");
     p.friend.name = p.name;

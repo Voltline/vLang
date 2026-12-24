@@ -41,7 +41,7 @@ BASE_CXXFLAGS = -std=c++20 -Wall $(LLVM_CXXFLAGS) -I$(FLEX_INCLUDE) -I$(INCDIR) 
 CXXFLAGS ?= $(BASE_CXXFLAGS)
 
 # 默认目标
-all: vlangc libvlangrt.a
+all: vlangc libvlangrt.a libvlangrt-core.a
 
 # debug 目标，附加调试和地址消毒器选项
 debug: CXXFLAGS += -g -fsanitize=address -fno-omit-frame-pointer
@@ -74,7 +74,11 @@ parser.o: parser.tab.cpp $(AST_HEADERS)
 	$(CXX) $(CXXFLAGS) -c parser.tab.cpp -o parser.o
 
 # AST 各模块编译
-codegen_utils.o: $(SRCDIR)/codegen_utils.cpp $(AST_HEADERS)
+# 运行时函数的声明表由头文件生成，改动头文件后自动更新
+$(SRCDIR)/runtime_decls.inc: runtime/vlang_abi.h runtime/vlang_runtime.h tools/gen_runtime_decls.py
+	python3 tools/gen_runtime_decls.py runtime/vlang_abi.h runtime/vlang_runtime.h > $@
+
+codegen_utils.o: $(SRCDIR)/codegen_utils.cpp $(SRCDIR)/runtime_decls.inc $(AST_HEADERS)
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/codegen_utils.cpp
 
 ast_node.o: $(SRCDIR)/ast_node.cpp $(AST_HEADERS)
@@ -115,62 +119,45 @@ main.o: $(SRCDIR)/main.cpp $(AST_HEADERS) $(INCDIR)/os_module.h
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/main.cpp
 
 # ===== 运行时库 =====
+# core：引用计数、字符串与容器，只依赖分配器接口与 mem* 函数；hosted：回收器、线程、channel、os、net
 RUNTIME_DIR = runtime
-RUNTIME_HEADERS = $(RUNTIME_DIR)/vlang_runtime.h $(RUNTIME_DIR)/vlang_container.h $(RUNTIME_DIR)/vlang_gc.h
+RUNTIME_HEADERS = $(RUNTIME_DIR)/vlang_abi.h $(RUNTIME_DIR)/vlang_runtime.h $(RUNTIME_DIR)/vlang_rt.h
 CC := $(shell \
   if [ -x /opt/homebrew/opt/llvm/bin/clang ]; then echo /opt/homebrew/opt/llvm/bin/clang; \
   elif command -v clang-18 >/dev/null 2>&1; then echo clang-18; \
   else echo clang; fi)
+RT_CFLAGS = -O2 -std=c11 -Wall -Wextra -I$(RUNTIME_DIR)
+CORE_OBJS = vlang_rc.o vlang_string.o vlang_vector.o vlang_deque.o vlang_map.o
+HOSTED_OBJS = vlang_cycles.o vlang_fmt.o vlang_thread.o vlang_channel.o vlang_clock.o vlang_stdlib.o vlang_net.o vlang_os.o
 
-vlang_vector.o: $(RUNTIME_DIR)/vlang_vector.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_vector.c -I$(RUNTIME_DIR) -o vlang_vector.o
+$(CORE_OBJS): vlang_%.o: $(RUNTIME_DIR)/vlang_%.c $(RUNTIME_HEADERS)
+	$(CC) $(RT_CFLAGS) -ffreestanding -c $< -o $@
 
-vlang_map.o: $(RUNTIME_DIR)/vlang_map.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_map.c -I$(RUNTIME_DIR) -o vlang_map.o
+$(HOSTED_OBJS): vlang_%.o: $(RUNTIME_DIR)/vlang_%.c $(RUNTIME_HEADERS)
+	$(CC) $(RT_CFLAGS) -D_GNU_SOURCE -pthread -c $< -o $@
 
-vlang_gc.o: $(RUNTIME_DIR)/vlang_gc.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_gc.c -I$(RUNTIME_DIR) -o vlang_gc.o
+libvlangrt-core.a: $(CORE_OBJS)
+	ar rcs $@ $(CORE_OBJS)
 
-vlang_deque.o: $(RUNTIME_DIR)/vlang_deque.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_deque.c -I$(RUNTIME_DIR) -o vlang_deque.o
+libvlangrt.a: $(CORE_OBJS) $(HOSTED_OBJS)
+	ar rcs $@ $(CORE_OBJS) $(HOSTED_OBJS)
 
-vlang_queue.o: $(RUNTIME_DIR)/vlang_queue.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_queue.c -I$(RUNTIME_DIR) -o vlang_queue.o
+rc_test: $(RUNTIME_DIR)/tests/rc_test.c libvlangrt.a
+	$(CC) $(RT_CFLAGS) -o $@ $< libvlangrt.a -pthread
 
-vlang_thread.o: $(RUNTIME_DIR)/vlang_thread.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_thread.c -I$(RUNTIME_DIR) -o vlang_thread.o -pthread
+abi_layout_test: $(RUNTIME_DIR)/tests/abi_layout_test.c libvlangrt.a
+	$(CC) $(RT_CFLAGS) -o $@ $< libvlangrt.a -pthread
 
-vlang_channel.o: $(RUNTIME_DIR)/vlang_channel.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_channel.c -I$(RUNTIME_DIR) -o vlang_channel.o -pthread
-
-vlang_clock.o: $(RUNTIME_DIR)/vlang_clock.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_clock.c -I$(RUNTIME_DIR) -o vlang_clock.o
-
-vlang_stdlib.o: $(RUNTIME_DIR)/vlang_stdlib.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_stdlib.c -I$(RUNTIME_DIR) -o vlang_stdlib.o
-
-vlang_string.o: $(RUNTIME_DIR)/vlang_string.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_string.c -I$(RUNTIME_DIR) -o vlang_string.o
-
-vlang_net.o: $(RUNTIME_DIR)/vlang_net.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_net.c -I$(RUNTIME_DIR) -o vlang_net.o
-
-vlang_os.o: $(RUNTIME_DIR)/vlang_os.c $(RUNTIME_HEADERS)
-	$(CC) -O2 -c $(RUNTIME_DIR)/vlang_os.c -I$(RUNTIME_DIR) -o vlang_os.o
-
-libvlangrt.a: vlang_vector.o vlang_map.o vlang_gc.o vlang_deque.o vlang_queue.o vlang_thread.o vlang_channel.o vlang_clock.o vlang_stdlib.o vlang_string.o vlang_net.o vlang_os.o
-	ar rcs libvlangrt.a vlang_vector.o vlang_map.o vlang_gc.o vlang_deque.o vlang_queue.o vlang_thread.o vlang_channel.o vlang_clock.o vlang_stdlib.o vlang_string.o vlang_net.o vlang_os.o
+# 运行时的 C 测试：引用计数、weak、环回收，以及 ABI v1 的布局
+runtime-test: rc_test abi_layout_test
+	./rc_test
+	./abi_layout_test
 
 clean:
-	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc vlangc parser.output libvlangrt.a bench_gc
+	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc vlangc parser.output libvlangrt.a libvlangrt-core.a rc_test abi_layout_test
 
-# ===== GC 基准测试 =====
-BENCHDIR = bench
+# ===== 内存模型基准（bench/*.vl） =====
+bench: vlangc libvlangrt.a
+	./bench/run.sh
 
-bench_gc: $(BENCHDIR)/bench_gc.c $(RUNTIME_DIR)/vlang_gc.c $(RUNTIME_DIR)/vlang_gc.h
-	$(CC) -O2 -o bench_gc $(BENCHDIR)/bench_gc.c $(RUNTIME_DIR)/vlang_gc.c -I$(RUNTIME_DIR) -lm
-
-bench: bench_gc
-	./bench_gc
-
-.PHONY: all clean debug test bench
+.PHONY: all clean debug test bench runtime-test

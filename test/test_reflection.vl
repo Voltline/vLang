@@ -24,7 +24,7 @@ class Point {
 }
 
 func main() {
-    let p: *Point;
+    let p: Point;
     p = new Point(3, 4);
 
     println(typename(p));

@@ -51,3 +51,5 @@ test_spawn_bin
 test_spawn_multi_bin
 test_complex
 bench_gc
+rc_test
+abi_layout_test

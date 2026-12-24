@@ -107,18 +107,18 @@ func open(n: int) -> (int, error) {
     return n, nil;
 }
 
-func use(a: *Animal) -> string {
+func use(a: Animal) -> string {
     return a.greet();
 }
 
 func main() {
-    let a: *Animal = new Dog("rex");
+    let a: Animal = new Dog("rex");
     println(a.hello());
     println(a.greet());
     println(use(new Puppy("tiny")));
     println(typename(a), fieldcount(a), methodcount(a), a.tags.len());
     println(fieldname(a, 2), methodname(a, 0), methodname(a, 3));
-    let zoo: vector<*Animal>;
+    let zoo: vector<Animal>;
     zoo.push(new Bird());
     zoo.push(a);
     zoo.push(new Animal("plain"));
@@ -134,20 +134,20 @@ func main() {
     println(err.message(), typename(err));
     let y, err = open(4);
     println(y, err == nil);
-    let d: Dog;
+    let d = new Dog("");
     println(d.legs(), typename(d));
     d.name = "val";
     println(d.hello());
-    let p: *Animal = &d;
+    let p: Animal = d;
     println(p.hello(), typename(p));
     println(invoke(a, "legs"));
     let f = a.legs() > 3;
     println(f);
-    delete a;
+    a = nil;
     while (zoo.len() > 0) {
         zoo.pop();
     }
 
-    gc_collect();
+    collect_cycles();
     println("end");
 }

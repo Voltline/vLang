@@ -1,7 +1,7 @@
-// GC 根：构造期间分配、递归传参、临时对象、析构中分配/释放、环、delete 后的别名
+// 引用计数：构造期间分配、递归传参、临时对象、析构中分配/释放、环、置空后的别名
 class Pair {
-    let a: *Pair;
-    let b: *Pair;
+    let a: Pair;
+    let b: Pair;
     let v: int;
     Pair(v: int, depth: int) {
         this.v = v;
@@ -18,25 +18,25 @@ class Pair {
 }
 
 class Noisy {
-    let child: *Pair;
-    let other: *Noisy;
+    let child: Pair;
+    let other: Noisy;
     let label: string;
     Noisy() { this.child = new Pair(1, 0); this.label = "noisy"; }
-    ~Noisy() { delete this.child; let p: *Pair = new Pair(2, 1); }
+    ~Noisy() { this.child = nil; let p: Pair = new Pair(2, 1); }
 }
 
-class Slot { let p: *Pair; let v: vector<*Pair>; }
+class Slot { let p: Pair; let v: vector<Pair>; }
 
 func fill(v: int) -> Slot {
-    let s: Slot;
+    let s = new Slot();
     s.p = new Pair(v, 1);
     s.v.push(new Pair(v, 0));
     return s;
 }
 
-func descend(p: *Pair, n: int) -> int {
+func descend(p: Pair, n: int) -> int {
     if (n == 0) { return p.sum(); }
-    let junk: *Pair = new Pair(n, 3);
+    let junk: Pair = new Pair(n, 3);
     return descend(new Pair(p.v, 2), n - 1);
 }
 
@@ -44,19 +44,19 @@ func main() -> int {
     println(new Pair(1, 10).sum());
     println(descend(new Pair(3, 1), 500));
     for (let i = 0; i < 3000; i += 1) {
-        let x: *Noisy = new Noisy();
-        let y: *Noisy = new Noisy();
+        let x: Noisy = new Noisy();
+        let y: Noisy = new Noisy();
         x.other = y;
         y.other = x;
     }
-    gc_collect();
-    gc_collect();
-    if (gc_count() < 100) { println("collected"); }
+    collect_cycles();
+    collect_cycles();
+    if (live_objects() < 100) { println("collected"); }
 
-    let n: *Noisy = new Noisy();
+    let n: Noisy = new Noisy();
     let alias = n;
-    delete n;
-    if (n == nil && alias != nil && alias.label == "") { println("deleted"); }
+    n = nil;
+    if (n == nil && alias != nil && alias.label == "noisy") { println("released"); }
 
     let ok = 1;
     for (let i = 0; i < 300; i += 1) {

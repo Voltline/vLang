@@ -231,7 +231,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 
 %token FUNC EXTERN LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE
-%token VECTOR MAP DEQUE QUEUE CHANNEL SPAWN IN
+%token VECTOR MAP DEQUE QUEUE CHANNEL SPAWN IN WEAK
 %token FSTR_BEGIN FSTR_OPEN FSTR_CLOSE FSTR_END
 %token ARROW
 %token ASSIGN PLUS_ASSIGN MINUS_ASSIGN STAR_ASSIGN DIV_ASSIGN MOD_ASSIGN AND_ASSIGN OR_ASSIGN XOR_ASSIGN SHL_ASSIGN SHR_ASSIGN
@@ -723,6 +723,8 @@ simple_stmt:
     }
     | DELETE expr
     {
+        reportErrorSpan("语法分析", @1.first_line, @1.first_column, @2.last_line, @2.last_column,
+                        "delete 已移除：对象在最后一个引用消失时自动释放；要提前释放，把引用置空", "x = nil;");
         $$ = at(@1, new DeleteStmt(std::unique_ptr<Expr>($2)));
     }
     | DEFER simple_stmt
@@ -1100,8 +1102,18 @@ expr:
     | NOT expr                  { $$ = at(@1, new BoolExpr("!", toBool($2))); }
 
     /* 指针 */
-    | ANDSIGN expr %prec DEREF  { $$ = at(@1, new AddressOfExpr(std::unique_ptr<Expr>($2))); }
-    | STAR expr %prec DEREF     { $$ = at(@1, new DereferenceExpr(std::unique_ptr<Expr>($2))); }
+    | ANDSIGN expr %prec DEREF
+    {
+        reportErrorSpan("语法分析", @1.first_line, @1.first_column, @2.last_line, @2.last_column,
+                        "取地址运算 & 已移除：对象本身就是引用，直接传递对象；需要修改外层变量时请返回新值", "");
+        $$ = at(@1, new AddressOfExpr(std::unique_ptr<Expr>($2)));
+    }
+    | STAR expr %prec DEREF
+    {
+        reportErrorSpan("语法分析", @1.first_line, @1.first_column, @2.last_line, @2.last_column,
+                        "解引用运算 * 已移除：对象引用直接用 . 访问字段", "");
+        $$ = at(@1, new DereferenceExpr(std::unique_ptr<Expr>($2)));
+    }
 
     /* 成员、下标与调用 */
     | expr DOT IDENT %prec DOT
@@ -1152,10 +1164,14 @@ expr:
     }
     | NEW INTSIGN LBRACKET expr RBRACKET
     {
+        reportErrorSpan("语法分析", @1.first_line, @1.first_column, @5.last_line, @5.last_column,
+                        "new int[n] 已移除：请使用 vector", "vector<int>(n)");
         $$ = at(@1, new NewArrayExpr("int", false, std::unique_ptr<Expr>($4)));
     }
     | NEW FLOATSIGN LBRACKET expr RBRACKET
     {
+        reportErrorSpan("语法分析", @1.first_line, @1.first_column, @5.last_line, @5.last_column,
+                        "new float[n] 已移除：请使用 vector", "vector<float>(n)");
         $$ = at(@1, new NewArrayExpr("float", true, std::unique_ptr<Expr>($4)));
     }
     | scalar_type LPAREN expr RPAREN
@@ -1276,12 +1292,23 @@ type_info:
     }
     | STAR type_info %prec DEREF
     {
-        $$ = new TypeInfo(*$2);
-        $$->pointerLevel += 1;
-        if ($$->kind == SymbolKind::Int || $$->kind == SymbolKind::Pointer || $$->kind == SymbolKind::Float) {
-            $$->kind = SymbolKind::Pointer;
+        /* 类类型本身就是引用；保留原类型以便继续分析 */
+        $$ = $2;
+        if ($$->kind == SymbolKind::Class) {
+            reportErrorSpan("语法分析", @1.first_line, @1.first_column, @2.last_line, @2.last_column,
+                            "指针类型 *" + $$->className + " 已移除：类类型本身就是引用", $$->className);
+        } else {
+            reportErrorSpan("语法分析", @1.first_line, @1.first_column, @2.last_line, @2.last_column,
+                            "指针类型已移除：数值请直接传值或使用 vector，对象使用类类型", "");
         }
-        delete $2;
+    }
+    | WEAK type_info %prec DEREF
+    {
+        if ($2->kind != SymbolKind::Class || $2->className.starts_with("(")) {
+            reportErrorSpan("语法分析", @1.first_line, @1.first_column, @2.last_line, @2.last_column,
+                            "weak 只能用于类与函数类型", "");
+        }
+        $$ = genericType(SymbolKind::Weak, $2);
     }
     ;
 
@@ -1362,8 +1389,8 @@ base_type:
     | STRINGSIGN  { $$ = new TypeInfo(makeType(SymbolKind::String)); }
     | dotted_name
     {
-        /* error 是内建类的对象引用，可以为 nil */
-        $$ = new TypeInfo{ SymbolKind::Class, {}, *$1 == "error" ? 1 : 0, false, *$1 };
+        /* 类类型的值是对象引用，可以为 nil */
+        $$ = new TypeInfo{ SymbolKind::Class, {}, 1, false, *$1 };
         delete $1;
     }
     | FUNC LPAREN opt_type_list RPAREN opt_return_type

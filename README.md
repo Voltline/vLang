@@ -17,7 +17,7 @@
 - **Inheritance**: single inheritance with `extends`, mandatory `override`, and `super`.
 - **Multiple Files**: `import net.http;` loads `net/http.vl`.
 - **Static Typing & Inference**:
-  - Built-in scalar types: `int` (`i32`), `i64`, `bool` (`i1`), `byte` (`i8`), `float` (`f32`), `void`, `string`, pointers (`*T`), arrays, classes, enums, and generic containers (`vector<T>`, `map<K, V>`, `deque<T>`, `queue<T>`, `channel<T>`).
+  - Built-in scalar types: `int` (`i32`), `i64`, `bool` (`i1`), `byte` (`i8`), `float` (`f32`), `void`, `string`, arrays, classes (always references), `weak T`, enums, and generic containers (`vector<T>`, `map<K, V>`, `deque<T>`, `queue<T>`, `channel<T>`).
   - Automatic right-hand-side type inference for `let x = expr;`.
 - **Operating System Access (`import os;`)**: files, directories, processes, pipes, signals, and terminal control, with failures reported as `error` values.
 - **C FFI**: call C libraries with `extern "C" func` declarations.
@@ -70,7 +70,7 @@ func main() {
 }
 ```
 
-- `print` and `println` separate their arguments with a space; `eprint` and `eprintln` write to stderr. Numbers, `bool`, `string`, pointers, and `error` (its message) can be printed.
+- `print` and `println` separate their arguments with a space; `eprint` and `eprintln` write to stderr. Numbers, `bool`, `string`, object references, and `error` (its message) can be printed.
 - Only strings prefixed with `f` interpolate `{expr}`; write `{{` and `}}` for literal braces. A format is `{expr:[<|>][0][width][.precision][type]}`, where the type is one of `d x X o b c` (integers), `f e` (numbers), or `s` (strings). Numbers are right-aligned by default, everything else left-aligned.
 - `main` may omit its return type; falling off the end returns 0.
 
@@ -167,7 +167,7 @@ class Dog extends Animal {
 }
 
 func main() {
-    let a: *Animal = new Dog("rex");
+    let a: Animal = new Dog("rex");
     println(a.hello());              // woof, I am rex
 }
 ```
@@ -175,7 +175,7 @@ func main() {
 - Every method can be overridden; `override` is required and the signature must match.
 - `super(...)` must be the first statement of a constructor. If omitted, the parameterless base constructor is called. A class without constructors inherits those of its base.
 - Destructors run from the derived class to the base class.
-- Polymorphism works through pointers only; assigning a derived instance to a base class by value is an error. There is no downcast.
+- A derived object can be assigned to a variable of a base class; method calls are dispatched on the dynamic type. There is no downcast.
 - `typename`, `fieldcount`, `methodcount`, `fieldname`, `methodname`, and `invoke` use the dynamic type of the object.
 
 ### Multiple files
@@ -232,9 +232,29 @@ func main() { println(labs(-5)); }
 
 ## Memory and Concurrency Model
 
-- **Strings** are values: each variable, field, and container element owns its own copy, released when its scope ends.
-- **Containers and channels** are shared by reference: assigning, passing, or returning one refers to the same instance, which is freed with its last reference. Elements may be scalars, strings, containers, object pointers, or plain classes; classes holding strings, containers, or pointers must be stored as `*T`.
-- **Objects** created with `new` are managed by an incremental tracing garbage collector (cycles are collected). `delete p` runs the destructor immediately and sets `p` to `nil`; the memory is reclaimed once no other alias can reach it.
+Everything on the heap is reference counted and released as soon as its last reference goes away; destructors run at that moment, in a predictable order. The layout is frozen as [ABI v1](docs/abi.md); the design is in [docs/memory-model.md](docs/memory-model.md).
+
+- **Classes are reference types.** `let b = a;` makes `b` refer to the same object. A class variable without an initializer is `nil`, and accessing a member through `nil` aborts with the source location. To release an object early, drop the reference: `p = nil;`.
+- **Strings** are immutable and shared; concatenating or changing one produces a new string (appending in place when nothing else refers to it).
+- **Containers and channels** are shared by reference too. Elements may be scalars, strings, objects, containers, tuples, and function values.
+- **Cycles**: a field declared `weak T` does not keep its target alive; read it with `.get()`, which returns `nil` once the target is gone. Use it for back references such as a child pointing to its parent. Cycles of strong references are reclaimed by a cycle collector, which runs on demand (`collect_cycles()`), when enough candidates accumulate, and at exit; it waits while `spawn` tasks are running. `live_objects()` and `memory_stats()` help find leaks, and `VLANG_LEAK_CHECK=1` reports objects still alive at exit.
+
+```vlang
+class Node {
+    let parent: weak Node;
+    let children: vector<Node>;
+    ~Node() { println("freed"); }
+}
+
+func main() {
+    let root = new Node();
+    let child = new Node();
+    child.parent = root;           // no cycle: the back reference is weak
+    root.children.push(child);
+    root = nil;                    // root is freed here; child lives on through `child`
+    println(child.parent.get() == nil);   // true
+}
+```
 - **`spawn { ... }`** captures outer variables by value: strings and arrays are copied, containers and channels are shared. `return;` ends the block. The program waits for all spawned tasks before exiting.
 - **`channel<T>`** is an unbuffered rendezvous and `channel<T, N>` holds up to `N` elements. Receiving from a closed, drained channel yields the zero value (`let v, ok = ch.recv();` sets `ok` to `false`). Sending on, or closing, a closed channel aborts the program.
 - Containers are not synchronized; coordinate concurrent access through channels.

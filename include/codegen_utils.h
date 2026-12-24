@@ -22,7 +22,7 @@ bool parseFormatSpec(const std::string& text, FormatSpec& spec);
 std::string describeType(const TypeInfo& type);
 // 多返回值：以匿名类表示，只有一个元素时就是该元素的类型
 TypeInfo makeTupleType(std::vector<TypeInfo> elements);
-// 函数值：指向 GC 对象的指针，typeParams 依次为返回类型与各形参类型
+// 函数值：对闭包对象的引用，typeParams 依次为返回类型与各形参类型
 TypeInfo makeFuncType(const TypeInfo& returnType, const std::vector<TypeInfo>& params);
 bool isTupleType(const TypeInfo& type);
 bool isFuncValueType(const TypeInfo& type);
@@ -30,16 +30,27 @@ bool isErrorType(const TypeInfo& type); // error 或其子类的引用
 
 // ===== 继承 =====
 bool isSubclassOf(const std::string& derived, const std::string& base); // 含相同的类
-// 处于继承关系中的类，其实例带有虚表指针
+// 处于继承关系中的类：方法调用按对象的实际类型分派
 bool isPolymorphic(const std::string& className);
-extern const char* const vtableFieldName;
 // 该构造函数由哪个类提供：类自身没有定义任何构造函数时沿用父类的；没有匹配项时返回空串
 std::string ctorOwner(const std::string& className, size_t paramCount);
-// 对象的虚表。checkNil：obj 可能为空，此时得到静态类型的虚表
+// 对象的方法表（类型描述符的 methods）。checkNil：obj 可能为空，此时得到静态类型的方法表
 llvm::Value* emitVTable(llvm::Value* obj, const std::string& staticClass, bool checkNil, CodeGenContext& ctx);
-llvm::Constant* getVTable(const std::string& className, CodeGenContext& ctx);
-// 反射信息 { 类名, 字段数, 字段名表, 方法数, 方法名表 }，由虚表的首个槽位引用
+// 类的类型描述符 VlangType（见 runtime/vlang_abi.h）
+llvm::Constant* getClassType(const std::string& className, CodeGenContext& ctx);
+llvm::StructType* vlangTypeStruct(CodeGenContext& ctx);
+// 对象引用之前 8 字节处的类型描述符
+llvm::Value* emitObjectType(llvm::Value* obj, CodeGenContext& ctx);
+// 反射信息 { 类名, 字段数, 字段名表, 方法数, 方法名表 }，由类型描述符的 reflect 引用
 llvm::StructType* classInfoType(CodeGenContext& ctx);
+// 分配对象（字段为零，引用计数为 1）
+llvm::Value* emitNewObject(const std::string& className, CodeGenContext& ctx);
+// 访问对象成员之前检查 nil
+void emitNilCheck(llvm::Value* obj, const ASTNode& node, CodeGenContext& ctx);
+// 容器元素（及 map 键）的类型描述符
+llvm::Constant* elemDescriptor(const TypeInfo& type, CodeGenContext& ctx);
+// 类型可能经由强引用回到自身（需要环回收追踪）
+bool mayCycle(const TypeInfo& type);
 
 // 函数生成期间接管 CodeGenContext 中的函数级状态与插入点，析构时恢复外层
 struct FunctionScope {
@@ -70,8 +81,11 @@ llvm::FunctionCallee runtimeFn(CodeGenContext& ctx, const std::string& name,
 // ===== 类型分类 =====
 bool isStringType(const TypeInfo& type);
 bool isContainerType(const TypeInfo& type);
-bool isClassValueType(const TypeInfo& type);
-bool isGCPointerType(const TypeInfo& type);
+bool isClassValueType(const TypeInfo& type);   // 按值存放的元组
+bool isObjectRefType(const TypeInfo& type);    // 对象、error 与函数值的引用
+bool isWeakType(const TypeInfo& type);
+// 值为引用计数的引用：字符串、容器、对象、函数值、weak
+bool isRefType(const TypeInfo& type);
 // 该类型的值是否持有需要释放的资源
 bool ownsResource(const TypeInfo& type);
 
@@ -86,26 +100,24 @@ void emitCleanupDownTo(CodeGenContext& ctx, size_t depth);
 // ===== 所有权 =====
 // 表达式产生了拥有型的新值（拼接、函数返回、pop 等）：登记后由语句结束时释放，除非被 takeOwned 接管
 llvm::Value* trackOwned(llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx);
-// 取得值的所有权：临时值直接接管，借用值则复制一份（容器为增加引用）
+// 取得值的所有权：临时值直接接管，借用的引用增加计数
 llvm::Value* takeOwned(llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx);
-// 语句结束：释放未被接管的临时值，并恢复 GC 临时根水位
+// 语句结束：释放未被接管的临时值
 void flushTemps(CodeGenContext& ctx);
-// 当前语句登记过 GC 临时根，flushTemps 时需要恢复水位
-void markGCTemps(CodeGenContext& ctx);
+// val 是否为本语句尚未被接管的临时值
+bool isOwnedTemp(llvm::Value* val, CodeGenContext& ctx);
 // 求值 val 之后还要求值 later：若 later 可能执行用户代码，保证 val 仍然有效
 llvm::Value* stabilize(llvm::Value* val, const Expr* expr, bool laterMayRun, CodeGenContext& ctx);
 bool mayRunCode(const Expr* expr);
 
 // 变量写入默认值（字符串 / 指针 / 数值清零，容器新建）
 void emitDefaultInit(llvm::Value* addr, const TypeInfo& type, CodeGenContext& ctx, bool createContainers = true);
-// 为已初始化的变量登记 GC 根与 RAII 清理
+// 为已初始化的变量登记 RAII 清理
 void bindVariable(llvm::Value* addr, const TypeInfo& type, CodeGenContext& ctx);
 // 函数形参：分配栈空间、按需取得私有副本并登记
 void bindParameter(llvm::Argument& arg, SymbolInfo* symbol, const TypeInfo& type, CodeGenContext& ctx);
 // 覆盖已有的值：释放旧值、写入拥有型新值；owner 为字段所属对象的指针，目标不是对象字段时为 nullptr
 void emitReplace(llvm::Value* addr, llvm::Value* ownedVal, const TypeInfo& type, llvm::Value* owner, CodeGenContext& ctx);
-// 对 addr 处的 GC 指针（或类实例中的所有 GC 指针字段）逐个调用运行时函数 fnName(ptr)
-void emitForEachPointer(llvm::Value* addr, const TypeInfo& type, const char* fnName, CodeGenContext& ctx);
 // 把 val 转换为目标类型；不兼容时报告错误并返回 nullptr。expr 为 val 的来源，可为 nullptr
 llvm::Value* convertValue(const ASTNode& node, const Expr* expr, llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx);
 llvm::Value* convertValue(const ASTNode& node, const TypeInfo& source, llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx);
@@ -160,18 +172,14 @@ bool moveLocal(const Expr* expr, llvm::Value* val, const TypeInfo& type, CodeGen
 llvm::Value* stringLen(llvm::Value* str, CodeGenContext& ctx);
 // data 指针；空串（NULL）替换为 ""，可安全传给 C 函数
 llvm::Value* stringData(llvm::Value* str, CodeGenContext& ctx);
-llvm::Value* buildString(llvm::Value* len, llvm::Value* data, CodeGenContext& ctx);
-// 调用返回 malloc 缓冲区、末参为 int32_t* out_len 的运行时函数，结果登记为拥有型临时值
+// 字符串字面量（不朽的静态对象；空串为 NULL）
+llvm::Constant* stringLiteral(const std::string& text, CodeGenContext& ctx);
+// 调用返回新字符串引用的运行时函数，结果登记为拥有型临时值
 llvm::Value* callStringFn(const std::string& name, std::vector<llvm::Value*> args, CodeGenContext& ctx);
 llvm::Value* emitStringConcat(llvm::Value* lhs, llvm::Value* rhs, CodeGenContext& ctx);
-// 深拷贝：返回独立缓冲区，不登记
-llvm::Value* emitStringDeepCopy(llvm::Value* str, CodeGenContext& ctx);
 
-// 创建容器 / channel，元素所有权类别由类型参数决定
+// 创建容器 / channel（一个引用），元素的处理方式由元素类型描述符决定
 llvm::Value* createContainer(const TypeInfo& type, CodeGenContext& ctx);
-// new 使用的扫描函数与终结函数（用户析构 + 释放字段资源），没有必要时返回空指针常量
-llvm::Constant* getClassScanFn(const std::string& className, CodeGenContext& ctx);
-llvm::Constant* getClassFinalizer(const std::string& className, CodeGenContext& ctx);
 // 为新分配的堆对象创建容器字段
 void emitInitHeapFields(llvm::Value* obj, const std::string& className, CodeGenContext& ctx);
 
@@ -180,24 +188,11 @@ void emitInitHeapFields(llvm::Value* obj, const std::string& className, CodeGenC
 void ensureContainerRuntimeDeclared(CodeGenContext& ctx);
 // 计算 TypeInfo 对应的 LLVM 类型的字节大小
 uint64_t getTypeAllocSize(const TypeInfo& typeInfo, CodeGenContext& ctx);
-// 获取 map key type tag (VLANG_KEY_INT=0, VLANG_KEY_FLOAT=1, VLANG_KEY_STRING=2)
-int32_t getMapKeyTypeTag(const TypeInfo& keyType);
 // 容器的元素类型（map 为值类型）与 map 的键类型
 TypeInfo containerElemType(const TypeInfo& container);
 TypeInfo containerKeyType(const TypeInfo& container);
 // 下标表达式 a[...] 的元素类型
 TypeInfo subscriptElemType(const TypeInfo& base);
-
-// ===== GC 运行时函数 =====
-// 声明所有 GC 运行时函数 (vlang_gc_*)
-void ensureGCRuntimeDeclared(CodeGenContext& ctx);
-
-// ===== GC 根栈内联操作 =====
-// 将 alloca 地址入栈（替代 vlang_gc_add_root 函数调用）
-void emitInlineRootPush(llvm::Value* allocaAddr, CodeGenContext& ctx);
-// 根栈弹出一个条目（替代 vlang_gc_remove_root 函数调用）
-void emitInlineRootPop(CodeGenContext& ctx);
-
 
 static inline bool hasBlockTerminator(const llvm::BasicBlock* bb) {
 #if LLVM_VERSION_MAJOR >= 23

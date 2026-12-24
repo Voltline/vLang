@@ -6,6 +6,6 @@ func twice(n: int) -> int {
     return d.id(n) * 2;
 }
 
-func mk() -> *a.Base {
+func mk() -> a.Base {
     return new a.Base(50);
 }

@@ -43,7 +43,7 @@ func main() -> int {
     println(total(back, 200));
 
     // 对象与字符串经 channel 传递，期间持续触发 GC
-    let msgs: channel<*Msg, 4>;
+    let msgs: channel<Msg, 4>;
     let texts: channel<string>;
     spawn { for (let i = 0; i < 2000; i += 1) { msgs.send(new Msg(i)); } msgs.close(); }
     spawn {
@@ -60,7 +60,7 @@ func main() -> int {
     let z, ok = texts.recv();
     println(z.len(), ok);
 
-    let c: *Counter = new Counter(100);
+    let c: Counter = new Counter(100);
     c.start(10);
     println(total(c.out, 10));
     let arr: [3];

@@ -2,8 +2,8 @@
 import a;
 
 class Peer {
-    let o: *a.Base;
-    Peer(o: *a.Base) {
+    let o: a.Base;
+    Peer(o: a.Base) {
         this.o = o;
     }
 }

@@ -49,7 +49,7 @@ func main() {
     println(floats[0], err);
 
     let nodes = [new Node(1), new Node(2)];
-    gc_collect();
+    collect_cycles();
     for node in nodes { print(node.names[0] + node.names[1], ""); }
     println();
 

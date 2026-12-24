@@ -19,30 +19,30 @@ class Box {
 }
 
 func main() {
-    let b1: *Box = new Box();
+    let b1: Box = new Box();
     let tmp = b1.set_value(42);
     println(b1.get_value());
 
-    let b2: *Box = new Box();
+    let b2: Box = new Box();
     tmp = b2.set_value(10);
     b2 = new Box();
     tmp = b2.set_value(20);
     println(b2.get_value());
 
     if (1 > 0) {
-        let inner_box: *Box = new Box();
+        let inner_box: Box = new Box();
         tmp = inner_box.set_value(99);
         println(inner_box.get_value());
     };
 
     let i = 0;
     while (i < 5) {
-        let loop_box: *Box = new Box();
+        let loop_box: Box = new Box();
         tmp = loop_box.set_value(i);
         i = i + 1;
     };
 
-    let b3: *Box = new Box();
+    let b3: Box = new Box();
     b3 = new Box();
     b3 = new Box();
     b3 = new Box();

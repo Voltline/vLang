@@ -41,6 +41,7 @@ void printDiagnosticSummary();
 
 // 当前源文件名，若尚未设置则为空
 const std::string& currentSourceFile();
+std::string sourceFileName(int fileId);
 
 // Levenshtein 编辑距离（供语义分析拼写纠错使用）
 int editDistance(const std::string& a, const std::string& b);

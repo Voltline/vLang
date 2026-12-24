@@ -7,8 +7,7 @@
  * 能够唤醒它们的任务将永远得不到执行。
  * 主线程在程序退出前等待所有未完成的任务。
  */
-#include "vlang_runtime.h"
-#include "vlang_gc.h"
+#include "vlang_rt.h"
 #include <pthread.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -38,6 +37,9 @@ typedef struct {
     int             shutdown;
     int             active_tasks;  /* 正在执行 + 队列中的任务数 */
 } ThreadPool;
+
+void (*vlang_block_begin_hook)(void) = NULL;
+void (*vlang_block_end_hook)(void)   = NULL;
 
 static ThreadPool* pool = NULL;
 static __thread int is_worker = 0;
@@ -85,8 +87,6 @@ static void on_block_end(void) {
 static void* worker_main(void* arg) {
     (void)arg;
     is_worker = 1;
-    /* 注册当前工作线程到 GC（根栈生命周期 = 线程生命周期） */
-    vlang_gc_thread_init();
 
     pthread_mutex_lock(&pool->mutex);
     for (;;) {
@@ -108,19 +108,16 @@ static void* worker_main(void* arg) {
         /* 执行任务 */
         task->fn(task->arg);
         free(task);
-        vlang_gc_temps_restore(0);
 
         /* 完成计数 */
         pthread_mutex_lock(&pool->mutex);
         pool->active_tasks--;
+        __atomic_sub_fetch(&vlang__active_tasks, 1, __ATOMIC_RELEASE); /* 回收器据此判断能否运行 */
         if (pool->active_tasks == 0) {
             pthread_cond_broadcast(&pool->all_done);
         }
     }
     pthread_mutex_unlock(&pool->mutex);
-
-    /* 注销当前工作线程的 GC 根栈 */
-    vlang_gc_thread_fini();
     return NULL;
 }
 
@@ -152,6 +149,7 @@ void vlang_thread_spawn(void (*fn)(void*), void* arg) {
 
     pthread_mutex_lock(&pool->mutex);
     pool->active_tasks++;
+    __atomic_add_fetch(&vlang__active_tasks, 1, __ATOMIC_ACQ_REL);
     pool->queued++;
     if (pool->task_tail) {
         pool->task_tail->next = task;

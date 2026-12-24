@@ -23,12 +23,12 @@ func main() {
     println(utils.trim("x"), http.get("/"), bias(), utils.bias(), utils.d());
     let p = new utils.Point(3, 4);
     println(p.sum(), typename(p));
-    let q: *utils.Point = p.twin();
+    let q: utils.Point = p.twin();
     println(q.x);
     let c = new http.Client();
     c.hit();
     println(c.hit());
-    let l: Point;
+    let l = new Point();
     l.z = 5;
     println(l.z, typename(l));
     let r, e = utils.parse("");
@@ -36,9 +36,9 @@ func main() {
     let f = utils.trim;
     println(f("v"), utils.GREEN);
     let vs: vector<utils.Point>;
-    let pp: *utils.Point = new P3();
+    let pp: utils.Point = new P3();
     println(pp.sum());
-    let ps: map<string, *utils.Point>;
+    let ps: map<string, utils.Point>;
     ps["a"] = pp;
     println(ps["a"].y);
 }

@@ -22,13 +22,14 @@ enum class SymbolKind {
     Deque,
     Queue,
     Channel,
+    Weak,       // weak T：typeParams[0] 为 T
     Function,
     Program,
     Invalid
 };
 
 const char* const SymbolName[] {
-    "Int", "Float", "String", "Array", "Pointer", "Class", "Vector", "Map", "Deque", "Queue", "Channel", "Function", "Program", "Invalid"
+    "Int", "Float", "String", "Array", "Pointer", "Class", "Vector", "Map", "Deque", "Queue", "Channel", "Weak", "Function", "Program", "Invalid"
 };
 
 struct TypeInfo

@@ -1,0 +1,62 @@
+// 环回收：强引用成环的对象由环回收器释放；weak 引用不构成环
+class Node {
+    let value: int;
+    let next: Node;
+    Node(v: int) { this.value = v; }
+}
+
+class Parent {
+    let name: string;
+    let children: vector<Child>;
+    ~Parent() { println(f"~Parent {this.name}"); }
+}
+
+class Child {
+    let parent: weak Parent;
+    let id: int;
+    ~Child() { println(f"~Child {this.id}"); }
+}
+
+// 不含任何引用字段的类不可能成环，环回收器从不追踪它
+class Leaf { let v: int; }
+
+func ring(n: int) {
+    let first = new Node(0);
+    let last = first;
+    for (let i = 1; i < n; i += 1) {
+        let node = new Node(i);
+        last.next = node;
+        last = node;
+    }
+    last.next = first;
+}
+
+func main() {
+    let base = live_objects();
+    ring(3);
+    println(live_objects() - base);   // 环仍然存活
+    collect_cycles();
+    println(live_objects() - base);   // 已回收
+
+    for (let i = 0; i < 1000; i += 1) { ring(10); }
+    collect_cycles();
+    println(live_objects() - base);
+
+    let p = new Parent();
+    p.name = "p";
+    for (let i = 0; i < 2; i += 1) {
+        let c = new Child();
+        c.id = i;
+        c.parent = p;
+        p.children.push(c);
+    }
+    let owner = p.children[0].parent.get();
+    println(owner.name);
+    owner = nil;
+    p = nil;                          // 没有环：立即释放
+    println("done");
+
+    let leaf = new Leaf();
+    leaf.v = 1;
+    println(leaf.v);
+}

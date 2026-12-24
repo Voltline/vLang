@@ -115,6 +115,11 @@ bool checkErrorLimit()
 
 } // namespace
 
+std::string sourceFileName(int fileId)
+{
+    return sourceFile(fileId).name;
+}
+
 int currentFileId = -1;
 int errorCount = 0;
 int warningCount = 0;

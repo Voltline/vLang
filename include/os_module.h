@@ -82,12 +82,12 @@ class File {
     }
 }
 
-func stdin() -> *File { return new File("stdin", __os_stdio(0)); }
-func stdout() -> *File { return new File("stdout", __os_stdio(1)); }
-func stderr() -> *File { return new File("stderr", __os_stdio(2)); }
+func stdin() -> File { return new File("stdin", __os_stdio(0)); }
+func stdout() -> File { return new File("stdout", __os_stdio(1)); }
+func stderr() -> File { return new File("stderr", __os_stdio(2)); }
 
 // mode："r" 读取，"w" 清空后写入，"a" 追加，"r+" 读写
-func open(path: string, mode: string) -> (*File, error) {
+func open(path: string, mode: string) -> (File, error) {
     let handle = __os_open(path, mode);
     if (handle == 0) { return nil, __fail(path); }
     return new File(path, handle), nil;
@@ -131,7 +131,7 @@ class Stat {
     func is_symlink() -> bool { return this.type == 'l'; }
 }
 
-func __stat(path: string, follow: bool) -> (*Stat, error) {
+func __stat(path: string, follow: bool) -> (Stat, error) {
     if (__os_stat(path, follow) < 0) { return nil, __fail(path); }
     let st = new Stat();
     st.size = __os_stat_field(0);
@@ -150,8 +150,8 @@ func __stat(path: string, follow: bool) -> (*Stat, error) {
     return st, nil;
 }
 
-func stat(path: string) -> (*Stat, error) { return __stat(path, true); }
-func lstat(path: string) -> (*Stat, error) { return __stat(path, false); } // 不跟随符号链接
+func stat(path: string) -> (Stat, error) { return __stat(path, true); }
+func lstat(path: string) -> (Stat, error) { return __stat(path, false); } // 不跟随符号链接
 func exists(path: string) -> bool { return __os_stat(path, true) == 0; }
 func is_dir(path: string) -> bool { return __os_stat(path, true) == 0 && __os_stat_field(2) == 'd'; }
 
@@ -201,7 +201,7 @@ class Process {
 }
 
 // 启动程序而不等待；input / output 为 nil 时沿用当前进程的标准输入输出
-func start(command: vector<string>, input: *File, output: *File) -> (*Process, error) {
+func start(command: vector<string>, input: File, output: File) -> (Process, error) {
     if (command.len() == 0) { return nil, error("empty command"); }
     let from: i64 = 0;
     let to: i64 = 0;
@@ -232,7 +232,7 @@ func output(command: vector<string>) -> (string, error) {
 }
 
 // 管道的读端与写端
-func pipe() -> (*File, *File, error) {
+func pipe() -> (File, File, error) {
     let reader = __os_pipe();
     if (reader == 0) { return nil, nil, __fail("pipe"); }
     return new File("pipe", reader), new File("pipe", __os_pipe_writer()), nil;

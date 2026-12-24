@@ -222,17 +222,17 @@ llvm::Value* TryExpr::codeGen(CodeGenContext& ctx) const
     // 出错：其余返回值取默认值，连同 error 一起返回；临时值在两条路径上各自释放
     b.SetInsertPoint(failBB);
     const auto temps = ctx.ownedTemps;
-    const bool gcTempsUsed = ctx.gcTempsUsed;
     llvm::Value* slot = ctx.retAlloca;
     if (isTupleType(ctx.returnType)) {
         emitDefaultInit(slot, ctx.returnType, ctx);
         slot = b.CreateStructGEP(ctx.retAlloca->getAllocatedType(), slot,
                                  static_cast<unsigned>(ctx.returnType.typeParams.size() - 1));
     }
+    // err 借用自调用结果，离开函数时结果会被释放：返回槽持有自己的引用
+    b.CreateCall(runtimeFn(ctx, "vlang_retain", b.getVoidTy(), { b.getPtrTy() }), { err });
     b.CreateStore(err, slot);
     emitLeaveFunction(ctx, true);
     ctx.ownedTemps = temps;
-    ctx.gcTempsUsed = gcTempsUsed;
 
     b.SetInsertPoint(okBB);
     if (errorOnly) return b.getInt32(0);

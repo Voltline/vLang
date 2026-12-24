@@ -27,7 +27,7 @@ class PCB {
 }
 
 func main() {
-    let pcb1: PCB;
+    let pcb1 = new PCB();
     let res = pcb1.init(1001, 0, 5);
     res = pcb1.display();
     res = pcb1.setState(1);

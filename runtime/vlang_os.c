@@ -11,7 +11,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 
-#include "vlang_container.h"
+#include "vlang_rt.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -21,6 +21,7 @@
 #include <pwd.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -47,26 +48,32 @@ static char* make_string(const char* s, int32_t* out_len)
 {
     size_t len = strlen(s);
     *out_len = (int32_t)len;
-    return vlang_string_dup(s, (int32_t)len);
+    return strdup(s);
 }
 
 static void* new_list(void)
 {
-    void* list = vlang_vector_create(sizeof(VlangStr));
-    vlang_vector_set_kind(list, VLANG_ELEM_STRING);
-    return list;
+    return vlang_vector_create(&vlang_type_string_ref);
 }
 
 static void push_string(void* list, const char* s)
 {
-    VlangStr item;
-    item.data = make_string(s, &item.len);
+    void* item = vlang_string_from_cstr(*s ? s : NULL);
     vlang_vector_push(list, &item);
 }
 
 int32_t vlang_os_errno(void) { return g_errno; }
 
-char* vlang_os_strerror(int32_t number, int32_t* out_len) { return make_string(strerror(number), out_len); }
+static char* vlang_os_strerror__c(int32_t number, int32_t* out_len) { return make_string(strerror(number), out_len); }
+
+void* vlang_os_strerror(int32_t number)
+{
+    int32_t len = 0;
+    char* data = vlang_os_strerror__c(number, &len);
+    void* result = len ? vlang_string_new(data, (uint64_t)len) : NULL;
+    free(data);
+    return result;
+}
 
 /* 与 os_module.h 中的 enum Kind 一致 */
 int32_t vlang_os_error_kind(int32_t number)
@@ -101,10 +108,19 @@ void* vlang_os_args(void)
     return list;
 }
 
-char* vlang_os_getenv(const char* name, int32_t* out_len)
+static char* vlang_os_getenv__c(const char* name, int32_t* out_len)
 {
     const char* value = getenv(name);
     return make_string(value ? value : "", out_len);
+}
+
+void* vlang_os_getenv(const void* name_ref)
+{
+    int32_t len = 0;
+    char* data = vlang_os_getenv__c(vlang_string_cstr(name_ref), &len);
+    void* result = len ? vlang_string_new(data, (uint64_t)len) : NULL;
+    free(data);
+    return result;
 }
 
 void* vlang_os_environ(void)
@@ -114,14 +130,24 @@ void* vlang_os_environ(void)
     return list;
 }
 
-int32_t vlang_os_setenv(const char* name, const char* value) { return check(setenv(name, value, 1)); }
+static int32_t vlang_os_setenv__c(const char* name, const char* value) { return check(setenv(name, value, 1)); }
+
+int32_t vlang_os_setenv(const void* name_ref, const void* value_ref)
+{
+    return vlang_os_setenv__c(vlang_string_cstr(name_ref), vlang_string_cstr(value_ref));
+}
 int32_t vlang_os_getpid(void) { return (int32_t)getpid(); }
 int32_t vlang_os_getuid(void) { return (int32_t)getuid(); }
-int32_t vlang_os_chdir(const char* path) { return check(chdir(path)); }
+static int32_t vlang_os_chdir__c(const char* path) { return check(chdir(path)); }
+
+int32_t vlang_os_chdir(const void* path_ref)
+{
+    return vlang_os_chdir__c(vlang_string_cstr(path_ref));
+}
 void    vlang_os_exit(int32_t code) { exit(code); }
 
 /* 没有对应的名称时得到数字 */
-char* vlang_os_user_name(int32_t uid, int32_t* out_len)
+static char* vlang_os_user_name__c(int32_t uid, int32_t* out_len)
 {
     char number[16];
     struct passwd* user = getpwuid((uid_t)uid);
@@ -129,7 +155,16 @@ char* vlang_os_user_name(int32_t uid, int32_t* out_len)
     return make_string(user ? user->pw_name : number, out_len);
 }
 
-char* vlang_os_group_name(int32_t gid, int32_t* out_len)
+void* vlang_os_user_name(int32_t uid)
+{
+    int32_t len = 0;
+    char* data = vlang_os_user_name__c(uid, &len);
+    void* result = len ? vlang_string_new(data, (uint64_t)len) : NULL;
+    free(data);
+    return result;
+}
+
+static char* vlang_os_group_name__c(int32_t gid, int32_t* out_len)
 {
     char number[16];
     struct group* group = getgrgid((gid_t)gid);
@@ -137,12 +172,30 @@ char* vlang_os_group_name(int32_t gid, int32_t* out_len)
     return make_string(group ? group->gr_name : number, out_len);
 }
 
-char* vlang_os_getcwd(int32_t* out_len)
+void* vlang_os_group_name(int32_t gid)
+{
+    int32_t len = 0;
+    char* data = vlang_os_group_name__c(gid, &len);
+    void* result = len ? vlang_string_new(data, (uint64_t)len) : NULL;
+    free(data);
+    return result;
+}
+
+static char* vlang_os_getcwd__c(int32_t* out_len)
 {
     char* path = getcwd(NULL, 0);
     if (!path) g_errno = errno;
     char* result = make_string(path ? path : "", out_len);
     free(path);
+    return result;
+}
+
+void* vlang_os_getcwd(void)
+{
+    int32_t len = 0;
+    char* data = vlang_os_getcwd__c(&len);
+    void* result = len ? vlang_string_new(data, (uint64_t)len) : NULL;
+    free(data);
     return result;
 }
 
@@ -174,7 +227,7 @@ static int64_t new_file(int fd)
     return (int64_t)(intptr_t)file;
 }
 
-int64_t vlang_os_open(const char* path, const char* mode)
+static int64_t vlang_os_open__c(const char* path, const char* mode)
 {
     int flags = -1;
     if (!strcmp(mode, "r"))       flags = O_RDONLY;
@@ -189,6 +242,11 @@ int64_t vlang_os_open(const char* path, const char* mode)
     int fd = open(path, flags | O_CLOEXEC, 0666);
     VLANG_BLOCK_END();
     return check(fd) < 0 ? 0 : new_file(fd);
+}
+
+int64_t vlang_os_open(const void* path_ref, const void* mode_ref)
+{
+    return vlang_os_open__c(vlang_string_cstr(path_ref), vlang_string_cstr(mode_ref));
 }
 
 void vlang_os_file_close(int64_t handle)
@@ -230,7 +288,7 @@ static char* empty_result(int ok, int32_t* out_len)
     return (char*)calloc(1, 1);
 }
 
-char* vlang_os_file_read(int64_t handle, int32_t max, int32_t* out_len)
+static char* vlang_os_file_read__c(int64_t handle, int32_t max, int32_t* out_len)
 {
     VlangFile* file = to_file(handle);
     if (!file) return empty_result(0, out_len);
@@ -256,7 +314,16 @@ char* vlang_os_file_read(int64_t handle, int32_t max, int32_t* out_len)
     return data;
 }
 
-char* vlang_os_file_read_all(int64_t handle, int32_t* out_len)
+void* vlang_os_file_read(int64_t handle, int32_t max)
+{
+    int32_t len = 0;
+    char* data = vlang_os_file_read__c(handle, max, &len);
+    void* result = len ? vlang_string_new(data, (uint64_t)len) : NULL;
+    free(data);
+    return result;
+}
+
+static char* vlang_os_file_read_all__c(int64_t handle, int32_t* out_len)
 {
     VlangFile* file = to_file(handle);
     if (!file) return empty_result(0, out_len);
@@ -282,8 +349,17 @@ char* vlang_os_file_read_all(int64_t handle, int32_t* out_len)
     return data;
 }
 
+void* vlang_os_file_read_all(int64_t handle)
+{
+    int32_t len = 0;
+    char* data = vlang_os_file_read_all__c(handle, &len);
+    void* result = len ? vlang_string_new(data, (uint64_t)len) : NULL;
+    free(data);
+    return result;
+}
+
 /* 一行，不含行尾换行符；输入结束或出错时 last_ok 为 0 */
-char* vlang_os_file_readln(int64_t handle, int32_t* out_len)
+static char* vlang_os_file_readln__c(int64_t handle, int32_t* out_len)
 {
     VlangFile* file = to_file(handle);
     if (!file) return empty_result(0, out_len);
@@ -309,9 +385,18 @@ char* vlang_os_file_readln(int64_t handle, int32_t* out_len)
     return line;
 }
 
-char* vlang_readln(int32_t* out_len) { return vlang_os_file_readln(vlang_os_stdio(0), out_len); }
+void* vlang_os_file_readln(int64_t handle)
+{
+    int32_t len = 0;
+    char* data = vlang_os_file_readln__c(handle, &len);
+    void* result = len ? vlang_string_new(data, (uint64_t)len) : NULL;
+    free(data);
+    return result;
+}
 
-int32_t vlang_os_file_write(int64_t handle, const char* data, int32_t len)
+void* vlang_readln(void) { return vlang_os_file_readln(vlang_os_stdio(0)); }
+
+static int32_t vlang_os_file_write__c(int64_t handle, const char* data, int32_t len)
 {
     VlangFile* file = to_file(handle);
     if (!file) return -1;
@@ -326,6 +411,11 @@ int32_t vlang_os_file_write(int64_t handle, const char* data, int32_t len)
     }
     VLANG_BLOCK_END();
     return result;
+}
+
+int32_t vlang_os_file_write(int64_t handle, const void* data_ref)
+{
+    return vlang_os_file_write__c(handle, vlang_string_cstr(data_ref), (int32_t)vlang_string_len(data_ref));
 }
 
 int32_t vlang_os_file_flush(int64_t handle)
@@ -351,9 +441,14 @@ int32_t vlang_os_file_is_terminal(int64_t handle)
 
 static _Thread_local struct stat g_stat;
 
-int32_t vlang_os_stat(const char* path, int32_t follow)
+static int32_t vlang_os_stat__c(const char* path, int32_t follow)
 {
     return check(follow ? stat(path, &g_stat) : lstat(path, &g_stat));
+}
+
+int32_t vlang_os_stat(const void* path_ref, int32_t follow)
+{
+    return vlang_os_stat__c(vlang_string_cstr(path_ref), follow);
 }
 
 /* 最近一次 stat 的字段，顺序见 os_module.h 的 __stat */
@@ -381,10 +476,10 @@ int64_t vlang_os_stat_field(int32_t index)
 
 static int compare_names(const void* a, const void* b)
 {
-    return strcmp(((const VlangStr*)a)->data, ((const VlangStr*)b)->data);
+    return strcmp(vlang_string_cstr(*(void* const*)a), vlang_string_cstr(*(void* const*)b));
 }
 
-void* vlang_os_list_dir(const char* path)
+static void* vlang_os_list_dir__c(const char* path)
 {
     void* list = new_list();
     DIR* dir = opendir(path);
@@ -398,39 +493,93 @@ void* vlang_os_list_dir(const char* path)
     vlang_set_last_ok(dir && !errno);
     if (dir) closedir(dir);
     int64_t count = vlang_vector_len(list);
-    if (count > 1) qsort(vlang_vector_get(list, 0), (size_t)count, sizeof(VlangStr), compare_names);
+    if (count > 1) qsort(vlang_vector_get(list, 0), (size_t)count, sizeof(void*), compare_names);
     return list;
 }
 
-int32_t vlang_os_mkdir(const char* path) { return check(mkdir(path, 0777)); }
+void* vlang_os_list_dir(const void* path_ref)
+{
+    return vlang_os_list_dir__c(vlang_string_cstr(path_ref));
+}
 
-int32_t vlang_os_remove(const char* path)
+static int32_t vlang_os_mkdir__c(const char* path) { return check(mkdir(path, 0777)); }
+
+int32_t vlang_os_mkdir(const void* path_ref)
+{
+    return vlang_os_mkdir__c(vlang_string_cstr(path_ref));
+}
+
+static int32_t vlang_os_remove__c(const char* path)
 {
     struct stat st;
     if (lstat(path, &st) < 0) return check(-1);
     return check(S_ISDIR(st.st_mode) ? rmdir(path) : unlink(path));
 }
 
-int32_t vlang_os_rename(const char* from, const char* to) { return check(rename(from, to)); }
-int32_t vlang_os_chmod(const char* path, int32_t mode) { return check(chmod(path, (mode_t)mode)); }
-int32_t vlang_os_chown(const char* path, int32_t uid, int32_t gid) { return check(chown(path, (uid_t)uid, (gid_t)gid)); }
-int32_t vlang_os_symlink(const char* target, const char* path) { return check(symlink(target, path)); }
-int32_t vlang_os_link(const char* target, const char* path) { return check(link(target, path)); }
+int32_t vlang_os_remove(const void* path_ref)
+{
+    return vlang_os_remove__c(vlang_string_cstr(path_ref));
+}
 
-int32_t vlang_os_set_times(const char* path, int64_t atime, int64_t mtime)
+static int32_t vlang_os_rename__c(const char* from, const char* to) { return check(rename(from, to)); }
+
+int32_t vlang_os_rename(const void* from_ref, const void* to_ref)
+{
+    return vlang_os_rename__c(vlang_string_cstr(from_ref), vlang_string_cstr(to_ref));
+}
+static int32_t vlang_os_chmod__c(const char* path, int32_t mode) { return check(chmod(path, (mode_t)mode)); }
+
+int32_t vlang_os_chmod(const void* path_ref, int32_t mode)
+{
+    return vlang_os_chmod__c(vlang_string_cstr(path_ref), mode);
+}
+static int32_t vlang_os_chown__c(const char* path, int32_t uid, int32_t gid) { return check(chown(path, (uid_t)uid, (gid_t)gid)); }
+
+int32_t vlang_os_chown(const void* path_ref, int32_t uid, int32_t gid)
+{
+    return vlang_os_chown__c(vlang_string_cstr(path_ref), uid, gid);
+}
+static int32_t vlang_os_symlink__c(const char* target, const char* path) { return check(symlink(target, path)); }
+
+int32_t vlang_os_symlink(const void* target_ref, const void* path_ref)
+{
+    return vlang_os_symlink__c(vlang_string_cstr(target_ref), vlang_string_cstr(path_ref));
+}
+static int32_t vlang_os_link__c(const char* target, const char* path) { return check(link(target, path)); }
+
+int32_t vlang_os_link(const void* target_ref, const void* path_ref)
+{
+    return vlang_os_link__c(vlang_string_cstr(target_ref), vlang_string_cstr(path_ref));
+}
+
+static int32_t vlang_os_set_times__c(const char* path, int64_t atime, int64_t mtime)
 {
     struct timespec times[2] = { { (time_t)atime, 0 }, { (time_t)mtime, 0 } };
     return check(utimensat(AT_FDCWD, path, times, 0));
 }
 
-char* vlang_os_readlink(const char* path, int32_t* out_len)
+int32_t vlang_os_set_times(const void* path_ref, int64_t atime, int64_t mtime)
+{
+    return vlang_os_set_times__c(vlang_string_cstr(path_ref), atime, mtime);
+}
+
+static char* vlang_os_readlink__c(const char* path, int32_t* out_len)
 {
     char target[4096];
     ssize_t n = readlink(path, target, sizeof(target));
     if (check(n < 0 ? -1 : 0) < 0) return empty_result(0, out_len);
     vlang_set_last_ok(1);
     *out_len = (int32_t)n;
-    return vlang_string_dup(target, (int32_t)n);
+    return strndup(target, (size_t)n);
+}
+
+void* vlang_os_readlink(const void* path_ref)
+{
+    int32_t len = 0;
+    char* data = vlang_os_readlink__c(vlang_string_cstr(path_ref), &len);
+    void* result = len ? vlang_string_new(data, (uint64_t)len) : NULL;
+    free(data);
+    return result;
 }
 
 /* ===== 进程 ===== */
@@ -459,8 +608,7 @@ int32_t vlang_os_start(void* command, int64_t input, int64_t output)
     const int64_t count = vlang_vector_len(command);
     char** argv = (char**)calloc((size_t)count + 1, sizeof(char*));
     for (int64_t i = 0; i < count; ++i) {
-        const VlangStr* arg = (const VlangStr*)vlang_vector_get(command, i);
-        argv[i] = arg->data ? arg->data : (char*)"";
+        argv[i] = (char*)vlang_string_cstr(*(void**)vlang_vector_get(command, i));
     }
     fflush(stdout);
     fflush(stderr);
@@ -584,7 +732,7 @@ int32_t vlang_os_notify(void* channel, int32_t signal)
         pthread_sigmask(SIG_SETMASK, &old, NULL);
     }
     Listener* item = (Listener*)malloc(sizeof(Listener));
-    vlang_container_retain(channel);
+    vlang_retain(channel);
     item->channel = channel;
     item->signal = signal;
     item->next = g_listeners;

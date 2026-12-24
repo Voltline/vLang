@@ -6,7 +6,7 @@
  * srand(int seed)      – 设置随机种子
  */
 
-#include "vlang_runtime.h"
+#include "vlang_rt.h"
 #include <stdlib.h>
 #include <time.h>
 

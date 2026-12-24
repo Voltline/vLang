@@ -8,6 +8,7 @@
 #include <llvm/IR/Type.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/DataLayout.h>
+#include <llvm/IR/MDBuilder.h>
 #include <unordered_map>
 #include <algorithm>
 
@@ -21,7 +22,6 @@ std::unordered_map<std::string, std::string> classBases;
 std::unordered_map<std::string, std::vector<std::string>> classChildren;
 std::unordered_map<std::string, std::unordered_map<std::string, std::string>> classMethodImpls;
 std::unordered_map<std::string, std::vector<size_t>> classCtorArities;
-const char* const vtableFieldName = "$vtable";
 
 // 类的结构体类型；多返回值的匿名类在首次使用时创建
 static llvm::StructType* classStruct(const TypeInfo& type, llvm::LLVMContext& ctx)
@@ -37,100 +37,58 @@ static llvm::StructType* classStruct(const TypeInfo& type, llvm::LLVMContext& ct
     return classStructTypes[type.className] = llvm::StructType::create(ctx, fields, type.className);
 }
 
-// ===== vLang String 结构体类型 { i32 len, i8* data } =====
-llvm::StructType* getVlangStringType(llvm::LLVMContext& ctx) {
-    llvm::StructType* ty = llvm::StructType::getTypeByName(ctx, "__vlang_string");
-    if (!ty) {
-        ty = llvm::StructType::create(ctx, "__vlang_string");
-        ty->setBody({
-            llvm::Type::getInt32Ty(ctx),
-            llvm::PointerType::get(llvm::Type::getInt8Ty(ctx), 0)
-        }, false);
-    }
-    return ty;
+// ===== 运行时函数声明 =====
+// 由 tools/gen_runtime_decls.py 从运行时头文件生成，保证与运行时的签名一致
+
+namespace {
+struct RuntimeDecl { const char* name; char ret; const char* args; };
+const RuntimeDecl runtimeDecls[] = {
+#include "runtime_decls.inc"
+};
 }
 
-// 确保 libc 辅助函数已声明
-void ensureStringRuntimeDeclared(CodeGenContext& ctx) {
-    auto* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
-    auto* i32Ty = llvm::Type::getInt32Ty(ctx.context);
-    auto* i64Ty = llvm::Type::getInt64Ty(ctx.context);
+static llvm::Type* declType(char code, llvm::LLVMContext& ctx)
+{
+    switch (code) {
+    case 'v': return llvm::Type::getVoidTy(ctx);
+    case 'b': return llvm::Type::getInt8Ty(ctx);
+    case 'i': return llvm::Type::getInt32Ty(ctx);
+    case 'l': return llvm::Type::getInt64Ty(ctx);
+    case 'f': return llvm::Type::getFloatTy(ctx);
+    case 'd': return llvm::Type::getDoubleTy(ctx);
+    default:  return llvm::PointerType::get(ctx, 0);
+    }
+}
 
-    if (!ctx.module.getFunction("malloc")) {
-        ctx.module.getOrInsertFunction("malloc",
-            llvm::FunctionType::get(i8PtrTy, { i64Ty }, false));
+static void declareRuntime(CodeGenContext& ctx)
+{
+    if (ctx.module.getFunction("vlang_retain")) return;
+    for (const auto& decl : runtimeDecls) {
+        std::vector<llvm::Type*> args;
+        for (const char* c = decl.args; *c; ++c) args.push_back(declType(*c, ctx.context));
+        ctx.module.getOrInsertFunction(decl.name, llvm::FunctionType::get(declType(decl.ret, ctx.context), args, false));
     }
-    if (!ctx.module.getFunction("free")) {
-        ctx.module.getOrInsertFunction("free",
-            llvm::FunctionType::get(llvm::Type::getVoidTy(ctx.context), { i8PtrTy }, false));
-    }
-    if (!ctx.module.getFunction("strlen")) {
-        ctx.module.getOrInsertFunction("strlen",
-            llvm::FunctionType::get(i64Ty, { i8PtrTy }, false));
-    }
-    if (!ctx.module.getFunction("strcmp")) {
-        ctx.module.getOrInsertFunction("strcmp",
-            llvm::FunctionType::get(i32Ty, { i8PtrTy, i8PtrTy }, false));
-    }
-    if (!ctx.module.getFunction("memcpy")) {
-        ctx.module.getOrInsertFunction("memcpy",
-            llvm::FunctionType::get(i8PtrTy, { i8PtrTy, i8PtrTy, i64Ty }, false));
-    }
-    if (!ctx.module.getFunction("snprintf")) {
-        ctx.module.getOrInsertFunction("snprintf",
-            llvm::FunctionType::get(i32Ty, { i8PtrTy, i64Ty, i8PtrTy }, true));
-    }
+    auto* p = llvm::PointerType::get(ctx.context, 0);
+    auto* i32 = llvm::Type::getInt32Ty(ctx.context);
+    auto* i64 = llvm::Type::getInt64Ty(ctx.context);
+    ctx.module.getOrInsertFunction("malloc", llvm::FunctionType::get(p, { i64 }, false));
+    ctx.module.getOrInsertFunction("free", llvm::FunctionType::get(llvm::Type::getVoidTy(ctx.context), { p }, false));
+    ctx.module.getOrInsertFunction("strlen", llvm::FunctionType::get(i64, { p }, false));
+    ctx.module.getOrInsertFunction("strcmp", llvm::FunctionType::get(i32, { p, p }, false));
+    ctx.module.getOrInsertFunction("memcpy", llvm::FunctionType::get(p, { p, p, i64 }, false));
+    ctx.module.getOrInsertFunction("snprintf", llvm::FunctionType::get(i32, { p, i64, p }, true));
+}
 
-    // ===== String method runtime functions =====
-    auto* i32PtrTy = llvm::PointerType::get(i32Ty, 0);
-
-    // vlang_string_substr(data: i8*, data_len: i32, pos: i32, sub_len: i32, out_len: i32*) -> i8*
-    if (!ctx.module.getFunction("vlang_string_substr")) {
-        ctx.module.getOrInsertFunction("vlang_string_substr",
-            llvm::FunctionType::get(i8PtrTy, { i8PtrTy, i32Ty, i32Ty, i32Ty, i32PtrTy }, false));
-    }
-    // vlang_string_find(haystack: i8*, h_len: i32, needle: i8*, n_len: i32) -> i32
-    if (!ctx.module.getFunction("vlang_string_find")) {
-        ctx.module.getOrInsertFunction("vlang_string_find",
-            llvm::FunctionType::get(i32Ty, { i8PtrTy, i32Ty, i8PtrTy, i32Ty }, false));
-    }
-    // vlang_string_char_at(data: i8*, data_len: i32, index: i32) -> i32
-    if (!ctx.module.getFunction("vlang_string_char_at")) {
-        ctx.module.getOrInsertFunction("vlang_string_char_at",
-            llvm::FunctionType::get(i32Ty, { i8PtrTy, i32Ty, i32Ty }, false));
-    }
-    // vlang_string_to_upper(data: i8*, data_len: i32, out_len: i32*) -> i8*
-    if (!ctx.module.getFunction("vlang_string_to_upper")) {
-        ctx.module.getOrInsertFunction("vlang_string_to_upper",
-            llvm::FunctionType::get(i8PtrTy, { i8PtrTy, i32Ty, i32PtrTy }, false));
-    }
-    // vlang_string_to_lower(data: i8*, data_len: i32, out_len: i32*) -> i8*
-    if (!ctx.module.getFunction("vlang_string_to_lower")) {
-        ctx.module.getOrInsertFunction("vlang_string_to_lower",
-            llvm::FunctionType::get(i8PtrTy, { i8PtrTy, i32Ty, i32PtrTy }, false));
-    }
-    // vlang_string_replace(data, data_len, old, old_len, new, new_len, out_len) -> i8*
-    if (!ctx.module.getFunction("vlang_string_replace")) {
-        ctx.module.getOrInsertFunction("vlang_string_replace",
-            llvm::FunctionType::get(i8PtrTy, { i8PtrTy, i32Ty, i8PtrTy, i32Ty, i8PtrTy, i32Ty, i32PtrTy }, false));
-    }
-    // vlang_string_contains(haystack, h_len, needle, n_len) -> i32
-    if (!ctx.module.getFunction("vlang_string_contains")) {
-        ctx.module.getOrInsertFunction("vlang_string_contains",
-            llvm::FunctionType::get(i32Ty, { i8PtrTy, i32Ty, i8PtrTy, i32Ty }, false));
-    }
-    // vlang_readln(out_len: i32*) -> i8*
-    if (!ctx.module.getFunction("vlang_readln")) {
-        ctx.module.getOrInsertFunction("vlang_readln",
-            llvm::FunctionType::get(i8PtrTy, { i32PtrTy }, false));
-    }
+void ensureStringRuntimeDeclared(CodeGenContext& ctx)
+{
+    declareRuntime(ctx);
 }
 
 // ===== 内部工具函数 =====
 static llvm::Type* wrapPointer(llvm::Type* base, int pointerLevel)
 {
     for (int i = 0; i < pointerLevel; ++i) {
-        base = llvm::PointerType::get(base, 0);
+        base = llvm::PointerType::getUnqual(base->getContext());
     }
     return base;
 }
@@ -169,18 +127,17 @@ llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx,
         baseType = scalarType;
     } else if (typeInfo.kind == SymbolKind::Array) {
         auto* arrayType = buildArrayType(scalarType, typeInfo.dims);
-        baseType = decayArrayToPointer ? llvm::PointerType::get(arrayType, 0) : arrayType;
+        baseType = decayArrayToPointer ? llvm::PointerType::getUnqual(arrayType->getContext()) : arrayType;
     } else if (typeInfo.kind == SymbolKind::Pointer) {
         baseType = scalarType;
     } else if (typeInfo.kind == SymbolKind::Class) {
         baseType = classStruct(typeInfo, ctx);
-    } else if (typeInfo.kind == SymbolKind::String) {
-        baseType = getVlangStringType(ctx);
-    } else if (typeInfo.kind == SymbolKind::Vector || typeInfo.kind == SymbolKind::Map
+    } else if (typeInfo.kind == SymbolKind::String || typeInfo.kind == SymbolKind::Weak
+            || typeInfo.kind == SymbolKind::Vector || typeInfo.kind == SymbolKind::Map
             || typeInfo.kind == SymbolKind::Deque  || typeInfo.kind == SymbolKind::Queue
             || typeInfo.kind == SymbolKind::Channel) {
-        // 容器类型在 IR 层是不透明指针 (i8*)
-        baseType = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx), 0);
+        // 字符串、容器与 weak 都是引用
+        baseType = llvm::PointerType::getUnqual(ctx);
     }
 
     if (!baseType) return nullptr;
@@ -210,12 +167,11 @@ llvm::Type* typeInfoToLLVMValueType(const TypeInfo& typeInfo, llvm::LLVMContext&
         baseType = buildArrayType(scalarType, typeInfo.dims);
     } else if (typeInfo.kind == SymbolKind::Class) {
         baseType = classStruct(typeInfo, ctx);
-    } else if (typeInfo.kind == SymbolKind::String) {
-        baseType = getVlangStringType(ctx);
-    } else if (typeInfo.kind == SymbolKind::Vector || typeInfo.kind == SymbolKind::Map
+    } else if (typeInfo.kind == SymbolKind::String || typeInfo.kind == SymbolKind::Weak
+            || typeInfo.kind == SymbolKind::Vector || typeInfo.kind == SymbolKind::Map
             || typeInfo.kind == SymbolKind::Deque  || typeInfo.kind == SymbolKind::Queue
             || typeInfo.kind == SymbolKind::Channel) {
-        baseType = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx), 0);
+        baseType = llvm::PointerType::getUnqual(ctx);
     } else {
         baseType = scalarType;
     }
@@ -568,6 +524,7 @@ TypeInfo evaluateExprType(const Expr* expr)
             if (mname == "contains" || mname == "closed" || mname == "empty") result.intBits = 1;
             return result;
         }
+        if (targetType.kind == SymbolKind::Weak && !targetType.typeParams.empty()) return targetType.typeParams[0];
         if (targetType.kind == SymbolKind::String) {
             const std::string& mname = methodCall->method->ident;
             if (mname == "substr" || mname == "to_upper" || mname == "to_lower" || mname == "replace" || mname == "trim") {
@@ -602,301 +559,7 @@ TypeInfo evaluateExprType(const Expr* expr)
 
 void ensureContainerRuntimeDeclared(CodeGenContext& ctx)
 {
-    auto* voidTy = llvm::Type::getVoidTy(ctx.context);
-    auto* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
-    auto* i32Ty = llvm::Type::getInt32Ty(ctx.context);
-    auto* i64Ty = llvm::Type::getInt64Ty(ctx.context);
-
-    // Vector API
-    if (!ctx.module.getFunction("vlang_vector_create")) {
-        ctx.module.getOrInsertFunction("vlang_vector_create",
-            llvm::FunctionType::get(i8PtrTy, {i64Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_destroy")) {
-        ctx.module.getOrInsertFunction("vlang_vector_destroy",
-            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_push")) {
-        ctx.module.getOrInsertFunction("vlang_vector_push",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_pop")) {
-        ctx.module.getOrInsertFunction("vlang_vector_pop",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_get")) {
-        ctx.module.getOrInsertFunction("vlang_vector_get",
-            llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i64Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_set")) {
-        ctx.module.getOrInsertFunction("vlang_vector_set",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_len")) {
-        ctx.module.getOrInsertFunction("vlang_vector_len",
-            llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_create_n")) {
-        ctx.module.getOrInsertFunction("vlang_vector_create_n",
-            llvm::FunctionType::get(i8PtrTy, {i64Ty, i64Ty, i32Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_create_fill")) {
-        ctx.module.getOrInsertFunction("vlang_vector_create_fill",
-            llvm::FunctionType::get(i8PtrTy, {i64Ty, i64Ty, i8PtrTy, i32Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_cap")) {
-        ctx.module.getOrInsertFunction("vlang_vector_cap",
-            llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_empty")) {
-        ctx.module.getOrInsertFunction("vlang_vector_empty",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_reserve")) {
-        ctx.module.getOrInsertFunction("vlang_vector_reserve",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_resize")) {
-        ctx.module.getOrInsertFunction("vlang_vector_resize",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_clear")) {
-        ctx.module.getOrInsertFunction("vlang_vector_clear",
-            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_front")) {
-        ctx.module.getOrInsertFunction("vlang_vector_front",
-            llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_back")) {
-        ctx.module.getOrInsertFunction("vlang_vector_back",
-            llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_insert")) {
-        ctx.module.getOrInsertFunction("vlang_vector_insert",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_vector_erase")) {
-        ctx.module.getOrInsertFunction("vlang_vector_erase",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty}, false));
-    }
-
-    // Map API
-    if (!ctx.module.getFunction("vlang_map_create")) {
-        ctx.module.getOrInsertFunction("vlang_map_create",
-            llvm::FunctionType::get(i8PtrTy, {i64Ty, i64Ty, i32Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_map_destroy")) {
-        ctx.module.getOrInsertFunction("vlang_map_destroy",
-            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_map_set")) {
-        ctx.module.getOrInsertFunction("vlang_map_set",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_map_get")) {
-        ctx.module.getOrInsertFunction("vlang_map_get",
-            llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_map_contains")) {
-        ctx.module.getOrInsertFunction("vlang_map_contains",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_map_erase")) {
-        ctx.module.getOrInsertFunction("vlang_map_erase",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_map_len")) {
-        ctx.module.getOrInsertFunction("vlang_map_len",
-            llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_map_empty")) {
-        ctx.module.getOrInsertFunction("vlang_map_empty",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_map_reserve")) {
-        ctx.module.getOrInsertFunction("vlang_map_reserve",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_map_clear")) {
-        ctx.module.getOrInsertFunction("vlang_map_clear",
-            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_map_keys")) {
-        ctx.module.getOrInsertFunction("vlang_map_keys",
-            llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
-    }
-
-    // Deque API
-    if (!ctx.module.getFunction("vlang_deque_create")) {
-        ctx.module.getOrInsertFunction("vlang_deque_create",
-            llvm::FunctionType::get(i8PtrTy, {i64Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_destroy")) {
-        ctx.module.getOrInsertFunction("vlang_deque_destroy",
-            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_push_front")) {
-        ctx.module.getOrInsertFunction("vlang_deque_push_front",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_push_back")) {
-        ctx.module.getOrInsertFunction("vlang_deque_push_back",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_pop_front")) {
-        ctx.module.getOrInsertFunction("vlang_deque_pop_front",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_pop_back")) {
-        ctx.module.getOrInsertFunction("vlang_deque_pop_back",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_get")) {
-        ctx.module.getOrInsertFunction("vlang_deque_get",
-            llvm::FunctionType::get(i8PtrTy, {i8PtrTy, i64Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_set")) {
-        ctx.module.getOrInsertFunction("vlang_deque_set",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_front")) {
-        ctx.module.getOrInsertFunction("vlang_deque_front",
-            llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_back")) {
-        ctx.module.getOrInsertFunction("vlang_deque_back",
-            llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_len")) {
-        ctx.module.getOrInsertFunction("vlang_deque_len",
-            llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_create_n")) {
-        ctx.module.getOrInsertFunction("vlang_deque_create_n",
-            llvm::FunctionType::get(i8PtrTy, {i64Ty, i64Ty, i32Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_create_fill")) {
-        ctx.module.getOrInsertFunction("vlang_deque_create_fill",
-            llvm::FunctionType::get(i8PtrTy, {i64Ty, i64Ty, i8PtrTy, i32Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_cap")) {
-        ctx.module.getOrInsertFunction("vlang_deque_cap",
-            llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_empty")) {
-        ctx.module.getOrInsertFunction("vlang_deque_empty",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_reserve")) {
-        ctx.module.getOrInsertFunction("vlang_deque_reserve",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_resize")) {
-        ctx.module.getOrInsertFunction("vlang_deque_resize",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_deque_clear")) {
-        ctx.module.getOrInsertFunction("vlang_deque_clear",
-            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
-    }
-
-    // Queue API
-    if (!ctx.module.getFunction("vlang_queue_create")) {
-        ctx.module.getOrInsertFunction("vlang_queue_create",
-            llvm::FunctionType::get(i8PtrTy, {i64Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_queue_destroy")) {
-        ctx.module.getOrInsertFunction("vlang_queue_destroy",
-            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_queue_push")) {
-        ctx.module.getOrInsertFunction("vlang_queue_push",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_queue_pop")) {
-        ctx.module.getOrInsertFunction("vlang_queue_pop",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_queue_front")) {
-        ctx.module.getOrInsertFunction("vlang_queue_front",
-            llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_queue_back")) {
-        ctx.module.getOrInsertFunction("vlang_queue_back",
-            llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_queue_len")) {
-        ctx.module.getOrInsertFunction("vlang_queue_len",
-            llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_queue_cap")) {
-        ctx.module.getOrInsertFunction("vlang_queue_cap",
-            llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_queue_empty")) {
-        ctx.module.getOrInsertFunction("vlang_queue_empty",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_queue_reserve")) {
-        ctx.module.getOrInsertFunction("vlang_queue_reserve",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_queue_clear")) {
-        ctx.module.getOrInsertFunction("vlang_queue_clear",
-            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
-    }
-
-    // Channel API
-    if (!ctx.module.getFunction("vlang_channel_create")) {
-        ctx.module.getOrInsertFunction("vlang_channel_create",
-            llvm::FunctionType::get(i8PtrTy, {i64Ty, i64Ty}, false));
-    }
-    if (!ctx.module.getFunction("vlang_channel_destroy")) {
-        ctx.module.getOrInsertFunction("vlang_channel_destroy",
-            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_channel_send")) {
-        ctx.module.getOrInsertFunction("vlang_channel_send",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_channel_recv")) {
-        ctx.module.getOrInsertFunction("vlang_channel_recv",
-            llvm::FunctionType::get(voidTy, {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_channel_len")) {
-        ctx.module.getOrInsertFunction("vlang_channel_len",
-            llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_channel_cap")) {
-        ctx.module.getOrInsertFunction("vlang_channel_cap",
-            llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_channel_empty")) {
-        ctx.module.getOrInsertFunction("vlang_channel_empty",
-            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_channel_close")) {
-        ctx.module.getOrInsertFunction("vlang_channel_close",
-            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_channel_recv_ok")) {
-        ctx.module.getOrInsertFunction("vlang_channel_recv_ok",
-            llvm::FunctionType::get(llvm::Type::getInt32Ty(ctx.context), {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_channel_closed")) {
-        ctx.module.getOrInsertFunction("vlang_channel_closed",
-            llvm::FunctionType::get(llvm::Type::getInt32Ty(ctx.context), {i8PtrTy}, false));
-    }
-    // non-blocking try_send / try_recv for select
-    if (!ctx.module.getFunction("vlang_channel_try_send")) {
-        ctx.module.getOrInsertFunction("vlang_channel_try_send",
-            llvm::FunctionType::get(llvm::Type::getInt32Ty(ctx.context), {i8PtrTy, i8PtrTy}, false));
-    }
-    if (!ctx.module.getFunction("vlang_channel_try_recv")) {
-        ctx.module.getOrInsertFunction("vlang_channel_try_recv",
-            llvm::FunctionType::get(llvm::Type::getInt32Ty(ctx.context), {i8PtrTy, i8PtrTy}, false));
-    }
+    declareRuntime(ctx);
 }
 
 uint64_t getTypeAllocSize(const TypeInfo& typeInfo, CodeGenContext& ctx)
@@ -906,14 +569,6 @@ uint64_t getTypeAllocSize(const TypeInfo& typeInfo, CodeGenContext& ctx)
     return ctx.module.getDataLayout().getTypeAllocSize(ty);
 }
 
-int32_t getMapKeyTypeTag(const TypeInfo& keyType)
-{
-    if (keyType.pointerLevel > 0) return 3;            // VLANG_KEY_PTR
-    if (keyType.kind == SymbolKind::Int) return 0;   // VLANG_KEY_INT
-    if (keyType.kind == SymbolKind::Float) return 1;  // VLANG_KEY_FLOAT
-    if (keyType.kind == SymbolKind::String) return 2;  // VLANG_KEY_STRING
-    return 4;                                          // VLANG_KEY_OTHER
-}
 
 TypeInfo containerElemType(const TypeInfo& container)
 {
@@ -945,194 +600,6 @@ TypeInfo subscriptElemType(const TypeInfo& base)
     }
     return elem;
 }
-
-// ===== GC 运行时支持 =====
-
-void ensureGCRuntimeDeclared(CodeGenContext& ctx)
-{
-    auto* voidTy  = llvm::Type::getVoidTy(ctx.context);
-    auto* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
-    auto* i64Ty   = llvm::Type::getInt64Ty(ctx.context);
-    // void** 即 i8** → 用 i8PtrTy 的指针
-    auto* i8PtrPtrTy = llvm::PointerType::get(i8PtrTy, 0);
-
-    // vlang_gc_init(void)
-    if (!ctx.module.getFunction("vlang_gc_init")) {
-        ctx.module.getOrInsertFunction("vlang_gc_init",
-            llvm::FunctionType::get(voidTy, {}, false));
-    }
-    // vlang_gc_shutdown(void)
-    if (!ctx.module.getFunction("vlang_gc_shutdown")) {
-        ctx.module.getOrInsertFunction("vlang_gc_shutdown",
-            llvm::FunctionType::get(voidTy, {}, false));
-    }
-    // vlang_gc_alloc(size, scan_fn, dtor_fn) → i8*
-    if (!ctx.module.getFunction("vlang_gc_alloc")) {
-        ctx.module.getOrInsertFunction("vlang_gc_alloc",
-            llvm::FunctionType::get(i8PtrTy, {i64Ty, i8PtrTy, i8PtrTy}, false));
-    }
-    // vlang_gc_add_root(void** root)
-    if (!ctx.module.getFunction("vlang_gc_add_root")) {
-        ctx.module.getOrInsertFunction("vlang_gc_add_root",
-            llvm::FunctionType::get(voidTy, {i8PtrPtrTy}, false));
-    }
-    // vlang_gc_remove_root(void** root)
-    if (!ctx.module.getFunction("vlang_gc_remove_root")) {
-        ctx.module.getOrInsertFunction("vlang_gc_remove_root",
-            llvm::FunctionType::get(voidTy, {i8PtrPtrTy}, false));
-    }
-    // vlang_gc_collect(void)
-    if (!ctx.module.getFunction("vlang_gc_collect")) {
-        ctx.module.getOrInsertFunction("vlang_gc_collect",
-            llvm::FunctionType::get(voidTy, {}, false));
-    }
-    // vlang_gc_free(i8*)
-    if (!ctx.module.getFunction("vlang_gc_free")) {
-        ctx.module.getOrInsertFunction("vlang_gc_free",
-            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
-    }
-    // vlang_gc_write_barrier(i8*) — 写屏障
-    if (!ctx.module.getFunction("vlang_gc_write_barrier")) {
-        ctx.module.getOrInsertFunction("vlang_gc_write_barrier",
-            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
-    }
-
-    // ===== 线程安全根栈函数 =====
-    // vlang_gc_root_push(i8**)
-    if (!ctx.module.getFunction("vlang_gc_root_push")) {
-        ctx.module.getOrInsertFunction("vlang_gc_root_push",
-            llvm::FunctionType::get(voidTy, {i8PtrPtrTy}, false));
-    }
-    // vlang_gc_root_pop(void)
-    if (!ctx.module.getFunction("vlang_gc_root_pop")) {
-        ctx.module.getOrInsertFunction("vlang_gc_root_pop",
-            llvm::FunctionType::get(voidTy, {}, false));
-    }
-    // vlang_gc_thread_init(void)
-    if (!ctx.module.getFunction("vlang_gc_thread_init")) {
-        ctx.module.getOrInsertFunction("vlang_gc_thread_init",
-            llvm::FunctionType::get(voidTy, {}, false));
-    }
-    // vlang_gc_thread_fini(void)
-    if (!ctx.module.getFunction("vlang_gc_thread_fini")) {
-        ctx.module.getOrInsertFunction("vlang_gc_thread_fini",
-            llvm::FunctionType::get(voidTy, {}, false));
-    }
-
-    // ===== GC 监测函数 =====
-    auto* i32Ty = llvm::Type::getInt32Ty(ctx.context);
-    // vlang_gc_count() → i32
-    if (!ctx.module.getFunction("vlang_gc_count")) {
-        ctx.module.getOrInsertFunction("vlang_gc_count",
-            llvm::FunctionType::get(i32Ty, {}, false));
-    }
-    // vlang_gc_bytes() → i64
-    if (!ctx.module.getFunction("vlang_gc_bytes")) {
-        ctx.module.getOrInsertFunction("vlang_gc_bytes",
-            llvm::FunctionType::get(i64Ty, {}, false));
-    }
-    // vlang_gc_threshold() → i64
-    if (!ctx.module.getFunction("vlang_gc_threshold")) {
-        ctx.module.getOrInsertFunction("vlang_gc_threshold",
-            llvm::FunctionType::get(i64Ty, {}, false));
-    }
-    // vlang_gc_set_threshold(i64)
-    if (!ctx.module.getFunction("vlang_gc_set_threshold")) {
-        ctx.module.getOrInsertFunction("vlang_gc_set_threshold",
-            llvm::FunctionType::get(voidTy, {i64Ty}, false));
-    }
-    // vlang_gc_total_allocs() → i64
-    if (!ctx.module.getFunction("vlang_gc_total_allocs")) {
-        ctx.module.getOrInsertFunction("vlang_gc_total_allocs",
-            llvm::FunctionType::get(i64Ty, {}, false));
-    }
-    // vlang_gc_total_collections() → i64
-    if (!ctx.module.getFunction("vlang_gc_total_collections")) {
-        ctx.module.getOrInsertFunction("vlang_gc_total_collections",
-            llvm::FunctionType::get(i64Ty, {}, false));
-    }
-    // vlang_gc_total_freed() → i64
-    if (!ctx.module.getFunction("vlang_gc_total_freed")) {
-        ctx.module.getOrInsertFunction("vlang_gc_total_freed",
-            llvm::FunctionType::get(i64Ty, {}, false));
-    }
-    // vlang_gc_stats(void)
-    if (!ctx.module.getFunction("vlang_gc_stats")) {
-        ctx.module.getOrInsertFunction("vlang_gc_stats",
-            llvm::FunctionType::get(voidTy, {}, false));
-    }
-    // vlang_gc_pause(void)
-    if (!ctx.module.getFunction("vlang_gc_pause")) {
-        ctx.module.getOrInsertFunction("vlang_gc_pause",
-            llvm::FunctionType::get(voidTy, {}, false));
-    }
-    // vlang_gc_resume(void)
-    if (!ctx.module.getFunction("vlang_gc_resume")) {
-        ctx.module.getOrInsertFunction("vlang_gc_resume",
-            llvm::FunctionType::get(voidTy, {}, false));
-    }
-
-    // ===== Clock API =====
-    auto* floatTy = llvm::Type::getFloatTy(ctx.context);
-    // vlang_clock_ms() → float
-    if (!ctx.module.getFunction("vlang_clock_ms")) {
-        ctx.module.getOrInsertFunction("vlang_clock_ms",
-            llvm::FunctionType::get(floatTy, {}, false));
-    }
-
-    // vlang_sleep_ms(i32) → void
-    if (!ctx.module.getFunction("vlang_sleep_ms")) {
-        ctx.module.getOrInsertFunction("vlang_sleep_ms",
-            llvm::FunctionType::get(voidTy, {i32Ty}, false));
-    }
-
-    // vlang_rand() → i32
-    if (!ctx.module.getFunction("vlang_rand")) {
-        ctx.module.getOrInsertFunction("vlang_rand",
-            llvm::FunctionType::get(i32Ty, {}, false));
-    }
-
-    // vlang_srand(i32) → void
-    if (!ctx.module.getFunction("vlang_srand")) {
-        ctx.module.getOrInsertFunction("vlang_srand",
-            llvm::FunctionType::get(voidTy, {i32Ty}, false));
-    }
-
-    // ===== Networking API =====
-
-    // ===== OS & Filesystem 运行时函数 (import os;) =====
-    if (!ctx.module.getFunction("vlang_os_init_args")) {
-        ctx.module.getOrInsertFunction("vlang_os_init_args",
-            llvm::FunctionType::get(voidTy, {i32Ty, i8PtrPtrTy}, false));
-    }
-}
-
-// ===== 根栈 push（通过函数调用，线程安全） =====
-void emitInlineRootPush(llvm::Value* allocaAddr, CodeGenContext& ctx)
-{
-    ensureGCRuntimeDeclared(ctx);
-    auto* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
-
-    // cast alloca 地址为 i8**
-    auto* i8PtrPtrTy = llvm::PointerType::get(i8PtrTy, 0);
-    llvm::Value* castedAddr = ctx.builder.CreateBitCast(allocaAddr, i8PtrPtrTy, "gc.root.cast");
-
-    // call vlang_gc_root_push(castedAddr)
-    auto* pushFn = ctx.module.getFunction("vlang_gc_root_push");
-    ctx.builder.CreateCall(pushFn, {castedAddr});
-}
-
-// ===== 根栈 pop（通过函数调用，线程安全） =====
-void emitInlineRootPop(CodeGenContext& ctx)
-{
-    ensureGCRuntimeDeclared(ctx);
-
-    // call vlang_gc_root_pop()
-    auto* popFn = ctx.module.getFunction("vlang_gc_root_pop");
-    ctx.builder.CreateCall(popFn, {});
-}
-
-// ===== 函数级状态 =====
 
 FunctionScope::FunctionScope(CodeGenContext& ctx)
     : ctx(ctx)
@@ -1225,9 +692,19 @@ bool isClassValueType(const TypeInfo& type)
     return type.kind == SymbolKind::Class && type.pointerLevel == 0;
 }
 
-bool isGCPointerType(const TypeInfo& type)
+bool isObjectRefType(const TypeInfo& type)
 {
-    return type.pointerLevel > 0 && (type.kind == SymbolKind::Class || type.kind == SymbolKind::Pointer);
+    return type.kind == SymbolKind::Class && type.pointerLevel == 1;
+}
+
+bool isWeakType(const TypeInfo& type)
+{
+    return type.kind == SymbolKind::Weak;
+}
+
+bool isRefType(const TypeInfo& type)
+{
+    return isStringType(type) || isContainerType(type) || isObjectRefType(type) || isWeakType(type);
 }
 
 static bool anyField(const std::string& className, const std::function<bool(const TypeInfo&)>& pred)
@@ -1239,130 +716,216 @@ static bool anyField(const std::string& className, const std::function<bool(cons
     });
 }
 
+// 多返回值（按值存放的元组）的元素表；classFieldLayouts 中没有时按 typeParams 建立
+static const std::vector<std::pair<std::string, TypeInfo>>& valueFields(const TypeInfo& type)
+{
+    auto it = classFieldLayouts.find(type.className);
+    if (it != classFieldLayouts.end()) return it->second;
+    auto& layout = classFieldLayouts[type.className];
+    for (size_t i = 0; i < type.typeParams.size(); ++i) layout.emplace_back("$" + std::to_string(i), type.typeParams[i]);
+    return layout;
+}
+
 bool ownsResource(const TypeInfo& type)
 {
-    if (isStringType(type) || isContainerType(type)) return true;
-    return isClassValueType(type) && anyField(type.className, ownsResource);
+    if (isRefType(type)) return true;
+    if (!isClassValueType(type)) return false;
+    const auto& fields = valueFields(type);
+    return std::any_of(fields.begin(), fields.end(), [](const auto& f) { return ownsResource(f.second); });
 }
 
 static CleanupKind ownedKind(const TypeInfo& type)
 {
-    if (isStringType(type)) return CleanupKind::String;
-    return isContainerType(type) ? CleanupKind::Container : CleanupKind::ClassValue;
+    return isRefType(type) ? CleanupKind::Ref : CleanupKind::Value;
+}
+
+// ===== 环分析 =====
+// 只有可能经由强引用回到自身的类型才需要追踪函数；函数值可以捕获任何东西，视为可达一切
+
+static std::vector<TypeInfo> strongEdges(const TypeInfo& type)
+{
+    std::vector<TypeInfo> out;
+    if (isFuncValueType(type) || isWeakType(type) || isStringType(type)) return out;
+    if (isContainerType(type)) return type.typeParams;
+    if (type.kind != SymbolKind::Class) return out;
+    for (const auto& [name, field] : valueFields(type)) out.push_back(field);
+    if (type.pointerLevel == 1) {
+        auto children = classChildren.find(type.className);
+        if (children != classChildren.end()) {
+            for (const auto& child : children->second) out.push_back(TypeInfo{ SymbolKind::Class, {}, 1, false, child });
+        }
+    }
+    return out;
+}
+
+bool mayCycle(const TypeInfo& type)
+{
+    if (isFuncValueType(type)) return true;
+    if (!isContainerType(type) && type.kind != SymbolKind::Class) return false;
+    static std::unordered_map<std::string, bool> memo;
+    const std::string key = describeType(type);
+    if (auto it = memo.find(key); it != memo.end()) return it->second;
+    std::set<std::string> seen;
+    std::vector<TypeInfo> work = strongEdges(type);
+    bool result = false;
+    while (!work.empty() && !result) {
+        TypeInfo next = work.back();
+        work.pop_back();
+        if (isFuncValueType(next)) { result = true; break; }
+        const std::string nextKey = describeType(next);
+        if (nextKey == key) { result = true; break; }
+        if (!seen.insert(nextKey).second) continue;
+        for (auto& edge : strongEdges(next)) work.push_back(std::move(edge));
+    }
+    return memo[key] = result;
+}
+
+// ===== 类型描述符 =====
+
+llvm::StructType* vlangTypeStruct(CodeGenContext& ctx)
+{
+    if (auto* ty = llvm::StructType::getTypeByName(ctx.context, "__VlangType")) return ty;
+    auto* p = ptrTy(ctx);
+    return llvm::StructType::create(ctx.context, {
+        i32Ty(ctx), i32Ty(ctx), i64Ty(ctx), i64Ty(ctx), p, p, p, p, p, p, p, llvm::ArrayType::get(p, 4) }, "__VlangType");
+}
+
+static llvm::GlobalVariable* externType(CodeGenContext& ctx, const std::string& name)
+{
+    if (auto* g = ctx.module.getNamedGlobal(name)) return g;
+    return new llvm::GlobalVariable(ctx.module, vlangTypeStruct(ctx), true, llvm::GlobalValue::ExternalLinkage, nullptr, name);
+}
+
+static llvm::Constant* cString(CodeGenContext& ctx, const std::string& text)
+{
+    return ctx.builder.CreateGlobalString(text, ".str", 0, &ctx.module);
+}
+
+static llvm::Constant* makeTypeDescriptor(CodeGenContext& ctx, const std::string& globalName, uint32_t kind, uint64_t size,
+                                          llvm::Constant* drop, llvm::Constant* copy, llvm::Constant* trace,
+                                          const std::string& typeName, llvm::Constant* reflect = nullptr,
+                                          llvm::Constant* methods = nullptr, llvm::Constant* base = nullptr)
+{
+    auto* p = ptrTy(ctx);
+    auto* null = llvm::ConstantPointerNull::get(p);
+    auto orNull = [&](llvm::Constant* c) { return c ? c : static_cast<llvm::Constant*>(null); };
+    auto* ty = vlangTypeStruct(ctx);
+    auto* init = llvm::ConstantStruct::get(ty, {
+        ctx.builder.getInt32(1), ctx.builder.getInt32(kind), ctx.builder.getInt64(size), ctx.builder.getInt64(8),
+        orNull(drop), orNull(copy), orNull(trace), cString(ctx, typeName), orNull(reflect), orNull(methods), orNull(base),
+        llvm::ConstantAggregateZero::get(llvm::ArrayType::get(p, 4)) });
+    auto* global = ctx.module.getNamedGlobal(globalName);
+    if (!global) {
+        global = new llvm::GlobalVariable(ctx.module, ty, true, llvm::GlobalValue::InternalLinkage, nullptr, globalName);
+    }
+    global->setInitializer(init);
+    return global;
 }
 
 // ===== 类字段操作 =====
-// 每个类按需生成若干内部函数，逐字段处理其持有的资源
+// 每个类（及元组）按需生成内部函数，逐字段处理其持有的引用
 
 enum class FieldOp {
-    InitHeap,   // 堆对象：创建容器字段
-    InitLocal,  // 局部变量：创建容器字段
-    DropHeap,   // 释放字段资源并清零
-    DropLocal,
-    Copy,       // 按位复制之后：把借用的字段变为独立副本
-    Adopt,      // 值存入堆对象之后：移交容器引用并执行写屏障
-    Scan,       // GC 扫描
+    Init,   // 创建容器字段
+    Drop,   // 释放引用字段并清零
+    Copy,   // 按位复制之后：为引用字段增加计数
+    Trace,  // 环回收：访问可能成环的引用字段
 };
 
-// className 按值传递：实参可能来自 ctx.returnType，进入 FunctionScope 后会被移走
-static llvm::Function* getFieldFn(CodeGenContext& ctx, const std::string className, FieldOp op)
+static bool fieldNeeded(FieldOp op, const TypeInfo& type)
 {
-    static const char* const prefixes[] = {
-        "__vlang_init_heap.", "__vlang_init_local.", "__vlang_drop_heap.", "__vlang_drop_local.",
-        "__vlang_copy.", "__vlang_adopt.", "__gc_scan_" };
+    switch (op) {
+    case FieldOp::Init: return isContainerType(type);
+    case FieldOp::Drop: case FieldOp::Copy: return isRefType(type);
+    case FieldOp::Trace: return isRefType(type) && !isWeakType(type) && mayCycle(type);
+    }
+    return false;
+}
 
-    auto needed = [op](const TypeInfo& type) {
-        switch (op) {
-        case FieldOp::InitHeap: case FieldOp::InitLocal: return isContainerType(type) || type.className == vtableFieldName;
-        case FieldOp::DropHeap: case FieldOp::DropLocal: case FieldOp::Copy: return ownsResource(type);
-        case FieldOp::Adopt: case FieldOp::Scan: return isContainerType(type) || type.pointerLevel > 0;
-        }
-        return false;
-    };
-    if (!anyField(className, needed)) return nullptr;
+static bool anyValueField(const TypeInfo& type, FieldOp op)
+{
+    for (const auto& [name, field] : valueFields(type)) {
+        if (isClassValueType(field) ? anyValueField(field, op) : fieldNeeded(op, field)) return true;
+    }
+    return false;
+}
 
-    std::string name = prefixes[static_cast<int>(op)] + className;
+// 字段函数：Init / Drop / Copy 为 void(ptr)，Trace 为 void(ptr, visit, ctx)
+// type 按值传递：实参可能来自 ctx.returnType，进入 FunctionScope 后会被移走
+static llvm::Function* getFieldFn(CodeGenContext& ctx, const TypeInfo type, FieldOp op)
+{
+    static const char* const prefixes[] = { "__vlang_init.", "__vlang_fields_drop.", "__vlang_copy.", "__vlang_trace." };
+    if (!anyValueField(type, op)) return nullptr;
+    std::string name = prefixes[static_cast<int>(op)] + type.className;
     if (auto* existing = ctx.module.getFunction(name)) return existing;
 
-    auto* fn = llvm::Function::Create(
-        llvm::FunctionType::get(voidTy(ctx), { ptrTy(ctx), ptrTy(ctx) }, false),
-        llvm::Function::InternalLinkage, name, ctx.module);
+    std::vector<llvm::Type*> params{ ptrTy(ctx) };
+    if (op == FieldOp::Trace) params = { ptrTy(ctx), ptrTy(ctx), ptrTy(ctx) };
+    auto* fn = llvm::Function::Create(llvm::FunctionType::get(voidTy(ctx), params, false),
+                                      llvm::Function::InternalLinkage, name, ctx.module);
     llvm::Value* obj = fn->getArg(0);
-    llvm::Value* markFn = fn->getArg(1); // 仅 Scan 使用
+    llvm::StructType* layoutTy = classStruct(type, ctx.context);
 
     FunctionScope scope(ctx);
+    ctx.currentFunction = fn;
     auto& b = ctx.builder;
     b.SetInsertPoint(llvm::BasicBlock::Create(ctx.context, "entry", fn));
-
-    auto call = [&](const char* fnName, llvm::Value* arg) {
-        b.CreateCall(runtimeFn(ctx, fnName, voidTy(ctx), { ptrTy(ctx) }), { arg });
-    };
-    bool heap = op == FieldOp::InitHeap || op == FieldOp::DropHeap;
-    const auto& layout = classFieldLayouts[className];
-    for (size_t i = 0; i < layout.size(); ++i) {
-        const TypeInfo& type = layout[i].second;
-        llvm::Value* addr = b.CreateStructGEP(classStructTypes[className], obj, static_cast<unsigned>(i), layout[i].first);
-        if (isClassValueType(type)) {
-            if (auto* nested = getFieldFn(ctx, type.className, op)) b.CreateCall(nested, { addr, markFn });
-        } else if (needed(type)) {
-            if (type.className == vtableFieldName) {
-                b.CreateStore(getVTable(className, ctx), addr);
-            } else if (op == FieldOp::InitHeap || op == FieldOp::InitLocal) {
-                llvm::Value* container = createContainer(type, ctx);
-                if (heap) call("vlang_container_enter_heap", container);
-                b.CreateStore(container, addr);
-            } else if (isStringType(type)) {
-                llvm::Value* str = b.CreateLoad(getVlangStringType(ctx.context), addr);
-                if (op == FieldOp::Copy) {
-                    b.CreateStore(emitStringDeepCopy(str, ctx), addr);
-                } else {
-                    b.CreateStore(llvm::Constant::getNullValue(str->getType()), addr);
-                    call("free", b.CreateExtractValue(str, 1));
-                }
-            } else {
-                llvm::Value* ptr = b.CreateLoad(ptrTy(ctx), addr);
-                if (op == FieldOp::Scan) {
-                    if (isContainerType(type)) {
-                        b.CreateCall(runtimeFn(ctx, "vlang_container_trace", voidTy(ctx), { ptrTy(ctx), ptrTy(ctx) }), { ptr, markFn });
-                    } else {
-                        b.CreateCall(llvm::FunctionType::get(voidTy(ctx), { ptrTy(ctx) }, false), markFn, { ptr });
-                    }
-                } else if (op == FieldOp::Adopt) {
-                    call(isContainerType(type) ? "vlang_container_enter_heap" : "vlang_gc_write_barrier", ptr);
-                } else if (op == FieldOp::Copy) {
-                    call("vlang_container_retain", ptr);
-                } else {
-                    b.CreateStore(llvm::ConstantPointerNull::get(ptrTy(ctx)), addr);
-                    call(heap ? "vlang_container_leave_heap" : "vlang_container_release", ptr);
-                }
+    const auto fields = valueFields(type);
+    for (size_t i = 0; i < fields.size(); ++i) {
+        const TypeInfo& field = fields[i].second;
+        llvm::Value* addr = b.CreateStructGEP(layoutTy, obj, static_cast<unsigned>(i), fields[i].first);
+        if (isClassValueType(field)) {
+            if (auto* nested = getFieldFn(ctx, field, op)) {
+                std::vector<llvm::Value*> args{ addr };
+                if (op == FieldOp::Trace) { args.push_back(fn->getArg(1)); args.push_back(fn->getArg(2)); }
+                b.CreateCall(nested, args);
             }
+            continue;
+        }
+        if (!fieldNeeded(op, field)) continue;
+        if (op == FieldOp::Init) {
+            b.CreateStore(createContainer(field, ctx), addr);
+            continue;
+        }
+        llvm::Value* ref = b.CreateLoad(ptrTy(ctx), addr);
+        if (op == FieldOp::Drop) {
+            b.CreateStore(llvm::ConstantPointerNull::get(ptrTy(ctx)), addr);
+            b.CreateCall(runtimeFn(ctx, "vlang_release", voidTy(ctx), { ptrTy(ctx) }), { ref });
+        } else if (op == FieldOp::Copy) {
+            b.CreateCall(runtimeFn(ctx, "vlang_retain", voidTy(ctx), { ptrTy(ctx) }), { ref });
+        } else {
+            auto* visitBB = llvm::BasicBlock::Create(ctx.context, "visit", fn);
+            auto* nextBB = llvm::BasicBlock::Create(ctx.context, "next", fn);
+            b.CreateCondBr(b.CreateIsNull(ref), nextBB, visitBB);
+            b.SetInsertPoint(visitBB);
+            b.CreateCall(llvm::FunctionType::get(voidTy(ctx), { ptrTy(ctx), ptrTy(ctx) }, false), fn->getArg(1),
+                         { ref, fn->getArg(2) });
+            b.CreateBr(nextBB);
+            b.SetInsertPoint(nextBB);
         }
     }
     b.CreateRetVoid();
     return fn;
 }
 
-static void callFieldFn(CodeGenContext& ctx, const std::string& className, FieldOp op, llvm::Value* addr)
+static void callFieldFn(CodeGenContext& ctx, const TypeInfo& type, FieldOp op, llvm::Value* addr)
 {
-    if (auto* fn = getFieldFn(ctx, className, op)) {
-        ctx.builder.CreateCall(fn, { addr, llvm::ConstantPointerNull::get(ptrTy(ctx)) });
-    }
+    if (auto* fn = getFieldFn(ctx, type, op)) ctx.builder.CreateCall(fn, { addr });
+}
+
+static TypeInfo objectType(const std::string& className)
+{
+    return TypeInfo{ SymbolKind::Class, {}, 1, false, className };
 }
 
 void emitInitHeapFields(llvm::Value* obj, const std::string& className, CodeGenContext& ctx)
 {
-    callFieldFn(ctx, className, FieldOp::InitHeap, obj);
+    callFieldFn(ctx, objectType(className), FieldOp::Init, obj);
 }
 
-llvm::Constant* getClassScanFn(const std::string& className, CodeGenContext& ctx)
+// 对象的 drop：析构函数由子类到父类依次执行，之后释放字段
+static llvm::Constant* classDropFn(const std::string& className, CodeGenContext& ctx)
 {
-    if (auto* fn = getFieldFn(ctx, className, FieldOp::Scan)) return fn;
-    return llvm::ConstantPointerNull::get(ptrTy(ctx));
-}
-
-llvm::Constant* getClassFinalizer(const std::string& className, CodeGenContext& ctx)
-{
-    // 析构函数由子类到父类依次执行，之后再释放字段资源
     std::vector<llvm::Function*> dtors;
     for (std::string name = className;;) {
         if (auto* dtor = ctx.module.getFunction(buildDtorName(name))) dtors.push_back(dtor);
@@ -1370,24 +933,25 @@ llvm::Constant* getClassFinalizer(const std::string& className, CodeGenContext& 
         if (base == classBases.end()) break;
         name = base->second;
     }
-    llvm::Function* drop = getFieldFn(ctx, className, FieldOp::DropHeap);
-    if (dtors.empty() && !drop) return llvm::ConstantPointerNull::get(ptrTy(ctx));
+    llvm::Function* drop = getFieldFn(ctx, objectType(className), FieldOp::Drop);
+    if (dtors.empty()) return drop;
     if (dtors.size() == 1 && !drop) return dtors[0];
 
-    std::string name = "__vlang_finalize." + className;
+    std::string name = "__vlang_drop." + className;
     if (auto* existing = ctx.module.getFunction(name)) return existing;
     auto* fn = llvm::Function::Create(llvm::FunctionType::get(voidTy(ctx), { ptrTy(ctx) }, false),
                                       llvm::Function::InternalLinkage, name, ctx.module);
     FunctionScope scope(ctx);
+    ctx.currentFunction = fn;
     ctx.builder.SetInsertPoint(llvm::BasicBlock::Create(ctx.context, "entry", fn));
     for (auto* dtor : dtors) ctx.builder.CreateCall(dtor, { fn->getArg(0) });
-    if (drop) ctx.builder.CreateCall(drop, { fn->getArg(0), llvm::ConstantPointerNull::get(ptrTy(ctx)) });
+    if (drop) ctx.builder.CreateCall(drop, { fn->getArg(0) });
     ctx.builder.CreateRetVoid();
     return fn;
 }
 
-// ===== 虚表 =====
-// 布局为 { 反射信息, 方法... }。方法顺序与 classMethodNames 一致，子类以父类的方法开头
+// ===== 类型描述符与虚表 =====
+// 每个类一个 VlangType：drop、trace、反射信息、方法表（槽位 i = classMethodNames 的第 i 个方法）与父类
 
 bool isPolymorphic(const std::string& className)
 {
@@ -1405,103 +969,148 @@ std::string ctorOwner(const std::string& className, size_t paramCount)
 llvm::StructType* classInfoType(CodeGenContext& ctx)
 {
     auto* i32 = i32Ty(ctx);
-    return llvm::StructType::get(ctx.context, { getVlangStringType(ctx.context), i32, ptrTy(ctx), i32, ptrTy(ctx) });
+    return llvm::StructType::get(ctx.context, { ptrTy(ctx), i32, ptrTy(ctx), i32, ptrTy(ctx) });
 }
 
-llvm::Constant* getVTable(const std::string& className, CodeGenContext& ctx)
+llvm::Constant* getClassType(const std::string& className, CodeGenContext& ctx)
 {
-    const std::string name = "__vlang_vtable." + className;
+    const std::string name = "__vlang_type." + className;
     if (auto* existing = ctx.module.getNamedGlobal(name)) return existing;
-
+    // 先建立空的全局变量：drop / trace 与父类描述符可能引用它
+    auto* global = new llvm::GlobalVariable(ctx.module, vlangTypeStruct(ctx), true,
+                                            llvm::GlobalValue::InternalLinkage, nullptr, name);
     auto* null = llvm::ConstantPointerNull::get(ptrTy(ctx));
     auto table = [&](const std::string& tableName) -> llvm::Constant* {
-        auto* global = ctx.module.getNamedGlobal(tableName);
-        return global ? static_cast<llvm::Constant*>(global) : null;
+        auto* g = ctx.module.getNamedGlobal(tableName);
+        return g ? static_cast<llvm::Constant*>(g) : null;
     };
-    auto* text = llvm::ConstantDataArray::getString(ctx.context, className, true);
-    auto* textGlobal = new llvm::GlobalVariable(ctx.module, text->getType(), true,
-                                                llvm::GlobalValue::PrivateLinkage, text, ".class_name");
     const auto& methods = classMethodNames[className];
     auto* info = llvm::ConstantStruct::get(classInfoType(ctx), {
-        llvm::ConstantStruct::get(getVlangStringType(ctx.context),
-                                  { ctx.builder.getInt32(static_cast<uint32_t>(className.size())), textGlobal }),
-        ctx.builder.getInt32(static_cast<uint32_t>(classFieldLayouts[className].size() - 1)), // 不含虚表指针
+        stringLiteral(className, ctx),
+        ctx.builder.getInt32(static_cast<uint32_t>(classFieldLayouts[className].size())),
         table("__vlang_reflect_fields_" + className),
         ctx.builder.getInt32(static_cast<uint32_t>(methods.size())),
         table("__vlang_reflect_methods_" + className) });
-    std::vector<llvm::Constant*> slots{ new llvm::GlobalVariable(
-        ctx.module, info->getType(), true, llvm::GlobalValue::PrivateLinkage, info, "__vlang_class_info." + className) };
-    for (const auto& method : methods) {
-        auto* fn = ctx.module.getFunction(classMethodImpls[className][method]);
-        slots.push_back(fn ? static_cast<llvm::Constant*>(fn) : null);
+    auto* infoGlobal = new llvm::GlobalVariable(ctx.module, info->getType(), true, llvm::GlobalValue::PrivateLinkage,
+                                                info, "__vlang_class_info." + className);
+    llvm::Constant* methodTable = null;
+    if (!methods.empty()) {
+        std::vector<llvm::Constant*> slots;
+        for (const auto& method : methods) {
+            auto* fn = ctx.module.getFunction(classMethodImpls[className][method]);
+            slots.push_back(fn ? static_cast<llvm::Constant*>(fn) : null);
+        }
+        auto* type = llvm::ArrayType::get(ptrTy(ctx), slots.size());
+        methodTable = new llvm::GlobalVariable(ctx.module, type, true, llvm::GlobalValue::PrivateLinkage,
+                                               llvm::ConstantArray::get(type, slots), "__vlang_methods." + className);
     }
-    auto* type = llvm::ArrayType::get(ptrTy(ctx), slots.size());
-    return new llvm::GlobalVariable(ctx.module, type, true, llvm::GlobalValue::InternalLinkage,
-                                    llvm::ConstantArray::get(type, slots), name);
+    auto base = classBases.find(className);
+    llvm::Constant* baseType = base == classBases.end() ? nullptr : getClassType(base->second, ctx);
+    const TypeInfo self = objectType(className);
+    llvm::Constant* trace = mayCycle(self) ? getFieldFn(ctx, self, FieldOp::Trace) : nullptr;
+    llvm::StructType* layout = classStructTypes[className];
+    uint64_t size = layout && !layout->isOpaque() ? ctx.module.getDataLayout().getTypeAllocSize(layout) : 0;
+    const bool isClosure = className.starts_with("__closure.");
+    makeTypeDescriptor(ctx, name, isClosure ? 4 : 3, size, classDropFn(className, ctx), nullptr, trace, className,
+                       infoGlobal, methodTable, baseType);
+    return global;
+}
+
+// 对象的类型描述符（位于引用之前 8 字节）
+llvm::Value* emitObjectType(llvm::Value* obj, CodeGenContext& ctx)
+{
+    auto& b = ctx.builder;
+    return b.CreateLoad(ptrTy(ctx), b.CreateConstGEP1_64(b.getInt8Ty(), obj, -8), "obj.type");
 }
 
 llvm::Value* emitVTable(llvm::Value* obj, const std::string& staticClass, bool checkNil, CodeGenContext& ctx)
 {
     auto& b = ctx.builder;
-    llvm::Constant* fallback = getVTable(staticClass, ctx);
-    // 虚表指针位于对象起始处；容器补入的全零实例没有虚表指针，按静态类型处理
     auto load = [&] {
-        llvm::Value* vtable = b.CreateLoad(ptrTy(ctx), obj, "vtable");
-        return b.CreateSelect(b.CreateIsNull(vtable), fallback, vtable);
+        llvm::Value* type = emitObjectType(obj, ctx);
+        return b.CreateLoad(ptrTy(ctx), b.CreateConstGEP1_64(b.getInt8Ty(), type, 64), "methods");
     };
     if (!checkNil) return load();
     llvm::BasicBlock* entry = b.GetInsertBlock();
+    llvm::Value* staticMethods = b.CreateLoad(ptrTy(ctx), b.CreateConstGEP1_64(b.getInt8Ty(), getClassType(staticClass, ctx), 64));
     auto* loadBB = llvm::BasicBlock::Create(ctx.context, "vtable.load", entry->getParent());
     auto* doneBB = llvm::BasicBlock::Create(ctx.context, "vtable.done", entry->getParent());
     b.CreateCondBr(b.CreateIsNull(obj), doneBB, loadBB);
     b.SetInsertPoint(loadBB);
     llvm::Value* loaded = load();
+    loadBB = b.GetInsertBlock();
     b.CreateBr(doneBB);
     b.SetInsertPoint(doneBB);
     auto* result = b.CreatePHI(ptrTy(ctx), 2, "vtable");
-    result->addIncoming(fallback, entry);
+    result->addIncoming(staticMethods, entry);
     result->addIncoming(loaded, loadBB);
     return result;
 }
 
-// 类实例中（含内嵌实例）所有 GC 指针字段的地址
-static void collectPointerFields(CodeGenContext& ctx, const std::string& className, llvm::Value* addr,
-                                 std::vector<llvm::Value*>& out)
+// 访问对象成员之前：引用为 nil 时以源码位置报错
+void emitNilCheck(llvm::Value* obj, const ASTNode& node, CodeGenContext& ctx)
 {
-    const auto& layout = classFieldLayouts[className];
-    for (size_t i = 0; i < layout.size(); ++i) {
-        const TypeInfo& type = layout[i].second;
-        if (!isGCPointerType(type) && !isClassValueType(type)) continue;
-        llvm::Value* field = ctx.builder.CreateStructGEP(classStructTypes[className], addr, static_cast<unsigned>(i));
-        if (isGCPointerType(type)) out.push_back(field);
-        else collectPointerFields(ctx, type.className, field, out);
-    }
+    if (llvm::isa<llvm::AllocaInst>(obj)) return;
+    auto& b = ctx.builder;
+    llvm::Function* fn = b.GetInsertBlock()->getParent();
+    auto* nilBB = llvm::BasicBlock::Create(ctx.context, "nil", fn);
+    auto* okBB = llvm::BasicBlock::Create(ctx.context, "nonnil", fn);
+    b.CreateCondBr(b.CreateIsNull(obj), nilBB, okBB,
+                   llvm::MDBuilder(ctx.context).createBranchWeights(1, 1 << 20));
+    b.SetInsertPoint(nilBB);
+    std::string where = sourceFileName(node.fileId) + ":" + std::to_string(node.lineno) + ":" + std::to_string(node.column);
+    b.CreateCall(runtimeFn(ctx, "vlang_panic", voidTy(ctx), { ptrTy(ctx) }),
+                 { cString(ctx, where + ": 访问了 nil 对象的成员") });
+    b.CreateUnreachable();
+    b.SetInsertPoint(okBB);
 }
 
-static size_t countPointerFields(const std::string& className)
+// ===== 容器元素描述符 =====
+
+llvm::Constant* elemDescriptor(const TypeInfo& type, CodeGenContext& ctx)
 {
-    size_t count = 0;
-    for (const auto& [name, type] : classFieldLayouts[className]) {
-        if (isGCPointerType(type)) count++;
-        else if (isClassValueType(type)) count += countPointerFields(type.className);
+    if (isStringType(type)) return externType(ctx, "vlang_type_string_ref");
+    if (isRefType(type)) {
+        return externType(ctx, !isWeakType(type) && mayCycle(type) ? "vlang_type_ref" : "vlang_type_ref_acyclic");
     }
-    return count;
+    const uint64_t size = getTypeAllocSize(type, ctx);
+    if (isClassValueType(type) && ownsResource(type)) {
+        const std::string name = "__vlang_valtype." + type.className;
+        if (auto* existing = ctx.module.getNamedGlobal(name)) return existing;
+        auto* global = new llvm::GlobalVariable(ctx.module, vlangTypeStruct(ctx), true,
+                                                llvm::GlobalValue::InternalLinkage, nullptr, name);
+        auto* drop = getFieldFn(ctx, type, FieldOp::Drop);
+        // copy(dst, src)：按位复制后增加引用计数
+        auto* copy = llvm::Function::Create(llvm::FunctionType::get(voidTy(ctx), { ptrTy(ctx), ptrTy(ctx) }, false),
+                                            llvm::Function::InternalLinkage, "__vlang_valcopy." + type.className, ctx.module);
+        {
+            FunctionScope scope(ctx);
+            ctx.currentFunction = copy;
+            ctx.builder.SetInsertPoint(llvm::BasicBlock::Create(ctx.context, "entry", copy));
+            ctx.builder.CreateMemCpy(copy->getArg(0), llvm::MaybeAlign(), copy->getArg(1), llvm::MaybeAlign(), size);
+            callFieldFn(ctx, type, FieldOp::Copy, copy->getArg(0));
+            ctx.builder.CreateRetVoid();
+        }
+        llvm::Constant* trace = mayCycle(type) ? getFieldFn(ctx, type, FieldOp::Trace) : nullptr;
+        makeTypeDescriptor(ctx, name, 12, size, drop, copy, trace, describeType(type));
+        return global;
+    }
+    if (size == 1 || size == 2 || size == 4 || size == 8) return externType(ctx, "vlang_type_plain" + std::to_string(size));
+    const std::string name = "__vlang_plain." + std::to_string(size);
+    if (auto* existing = ctx.module.getNamedGlobal(name)) return existing;
+    return makeTypeDescriptor(ctx, name, 0, size, nullptr, nullptr, nullptr, "plain");
 }
 
 // ===== RAII 清理实现 =====
 
 // 释放 addr 处的拥有型值（不修改该地址）
-static void emitDrop(llvm::Value* addr, CleanupKind kind, const std::string& className, CodeGenContext& ctx)
+static void emitDrop(llvm::Value* addr, CleanupKind kind, const TypeInfo* valueType, CodeGenContext& ctx)
 {
     auto& b = ctx.builder;
-    if (kind == CleanupKind::String) {
-        llvm::Value* str = b.CreateLoad(getVlangStringType(ctx.context), addr, "drop.str");
-        b.CreateCall(runtimeFn(ctx, "free", voidTy(ctx), { ptrTy(ctx) }), { b.CreateExtractValue(str, 1) });
-    } else if (kind == CleanupKind::Container) {
-        llvm::Value* ptr = b.CreateLoad(ptrTy(ctx), addr, "drop.container");
-        b.CreateCall(runtimeFn(ctx, "vlang_container_release", voidTy(ctx), { ptrTy(ctx) }), { ptr });
-    } else if (kind == CleanupKind::ClassValue) {
-        callFieldFn(ctx, className, FieldOp::DropLocal, addr);
+    if (kind == CleanupKind::Ref) {
+        b.CreateCall(runtimeFn(ctx, "vlang_release", voidTy(ctx), { ptrTy(ctx) }), { b.CreateLoad(ptrTy(ctx), addr, "drop") });
+    } else if (kind == CleanupKind::Value && valueType) {
+        callFieldFn(ctx, *valueType, FieldOp::Drop, addr);
     }
 }
 
@@ -1511,14 +1120,7 @@ void emitCleanupForEntry(CodeGenContext& ctx, const CleanupEntry& entry)
         entry.deferred->run(ctx);
         return;
     }
-    if (entry.kind == CleanupKind::GCRoot) {
-        emitInlineRootPop(ctx);
-        return;
-    }
-    if (entry.kind == CleanupKind::ClassValue) {
-        for (size_t i = countPointerFields(entry.className); i > 0; --i) emitInlineRootPop(ctx);
-    }
-    emitDrop(entry.addr, entry.kind, entry.className, ctx);
+    emitDrop(entry.addr, entry.kind, &entry.type, ctx);
 }
 
 void emitScopeCleanup(CodeGenContext& ctx)
@@ -1558,14 +1160,19 @@ static bool hasPendingDefer(const CodeGenContext& ctx)
 
 llvm::Value* trackOwned(llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx)
 {
-    if (!val || !ownsResource(type)) return val;
+    if (!val || !ownsResource(type) || llvm::isa<llvm::ConstantPointerNull>(val)) return val;
     auto entry = entryBuilder(ctx);
     llvm::AllocaInst* slot = entry.CreateAlloca(val->getType(), nullptr, "tmp.owned");
     // 临时值可能产生于条件分支（&& / ||），入口处清零使无条件释放是安全的
     entry.CreateStore(llvm::Constant::getNullValue(val->getType()), slot);
     ctx.builder.CreateStore(val, slot);
-    ctx.ownedTemps.push_back({ val, { slot, ownedKind(type), type.className } });
+    ctx.ownedTemps.push_back({ val, { slot, ownedKind(type), type } });
     return val;
+}
+
+bool isOwnedTemp(llvm::Value* val, CodeGenContext& ctx)
+{
+    return std::any_of(ctx.ownedTemps.begin(), ctx.ownedTemps.end(), [&](const auto& t) { return t.first == val; });
 }
 
 llvm::Value* takeOwned(llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx)
@@ -1577,49 +1184,24 @@ llvm::Value* takeOwned(llvm::Value* val, const TypeInfo& type, CodeGenContext& c
         ctx.ownedTemps.erase(it);
         return val;
     }
-    if (isStringType(type)) return emitStringDeepCopy(val, ctx);
-    if (isContainerType(type)) {
-        ctx.builder.CreateCall(runtimeFn(ctx, "vlang_container_retain", voidTy(ctx), { ptrTy(ctx) }), { val });
+    if (llvm::isa<llvm::Constant>(val) && isRefType(type)) return val; // nil 与不朽的字面量
+    if (isRefType(type)) {
+        ctx.builder.CreateCall(runtimeFn(ctx, "vlang_retain", voidTy(ctx), { ptrTy(ctx) }), { val });
         return val;
     }
     llvm::AllocaInst* tmp = createEntryAlloca(ctx, val->getType(), "tmp.copy");
     ctx.builder.CreateStore(val, tmp);
-    callFieldFn(ctx, type.className, FieldOp::Copy, tmp);
+    callFieldFn(ctx, type, FieldOp::Copy, tmp);
     return ctx.builder.CreateLoad(val->getType(), tmp);
-}
-
-// 函数入口处记录 GC 临时根水位
-static llvm::Value* gcTempMark(CodeGenContext& ctx)
-{
-    if (!ctx.gcTempMark) {
-        ctx.gcTempMark = entryBuilder(ctx).CreateCall(
-            runtimeFn(ctx, "vlang_gc_temps_save", i32Ty(ctx), {}), {}, "gc.mark");
-    }
-    return ctx.gcTempMark;
-}
-
-void markGCTemps(CodeGenContext& ctx)
-{
-    gcTempMark(ctx);
-    ctx.gcTempsUsed = true;
-}
-
-static void flushOwnedTemps(CodeGenContext& ctx)
-{
-    for (auto& [val, temp] : ctx.ownedTemps) {
-        emitDrop(temp.slot, temp.kind, temp.className, ctx);
-        ctx.builder.CreateStore(llvm::Constant::getNullValue(temp.slot->getAllocatedType()), temp.slot);
-    }
-    ctx.ownedTemps.clear();
 }
 
 void flushTemps(CodeGenContext& ctx)
 {
-    flushOwnedTemps(ctx);
-    if (ctx.gcTempsUsed) {
-        ctx.builder.CreateCall(runtimeFn(ctx, "vlang_gc_temps_restore", voidTy(ctx), { i32Ty(ctx) }), { gcTempMark(ctx) });
-        ctx.gcTempsUsed = false;
+    for (auto& [val, temp] : ctx.ownedTemps) {
+        emitDrop(temp.slot, temp.kind, &temp.type, ctx);
+        ctx.builder.CreateStore(llvm::Constant::getNullValue(temp.slot->getAllocatedType()), temp.slot);
     }
+    ctx.ownedTemps.clear();
 }
 
 bool mayRunCode(const Expr* expr)
@@ -1627,11 +1209,11 @@ bool mayRunCode(const Expr* expr)
     if (!expr || dynamic_cast<const NumberExpr*>(expr) || dynamic_cast<const FloatNumberExpr*>(expr)
         || dynamic_cast<const NilExpr*>(expr) || dynamic_cast<const StringLiteralExpr*>(expr)) return false;
     if (auto* e = dynamic_cast<const IdentExpr*>(expr)) {
-        SymbolInfo* symbol = identSymbol(e);
-        return symbol && symbol->kind == SymbolKind::Function; // 函数作为值使用时会分配对象
+        (void)e;
+        return false;
     }
     if (auto* e = dynamic_cast<const MemberAccessExpr*>(expr)) {
-        return e->symbol ? e->symbol->kind == SymbolKind::Function : mayRunCode(e->target.get());
+        return e->symbol && e->symbol->kind == SymbolKind::Function ? false : mayRunCode(e->target.get());
     }
     if (auto* e = dynamic_cast<const BoolExpr*>(expr)) {
         return mayRunCode(e->lhs.get()) || mayRunCode(e->rhs.get())
@@ -1639,8 +1221,6 @@ bool mayRunCode(const Expr* expr)
     }
     if (auto* e = dynamic_cast<const BinaryExpr*>(expr)) return mayRunCode(e->lhs.get()) || mayRunCode(e->rhs.get());
     if (auto* e = dynamic_cast<const UnaryExpr*>(expr)) return mayRunCode(e->rhs.get());
-    if (auto* e = dynamic_cast<const DereferenceExpr*>(expr)) return mayRunCode(e->pointerExpr.get());
-    if (auto* e = dynamic_cast<const AddressOfExpr*>(expr)) return mayRunCode(e->target.get());
     if (auto* e = dynamic_cast<const FormatExpr*>(expr)) {
         return std::any_of(e->parts.begin(), e->parts.end(), [](const auto& p) { return mayRunCode(p.value.get()); });
     }
@@ -1650,42 +1230,25 @@ bool mayRunCode(const Expr* expr)
     return true;
 }
 
-// 借用的值是否不会被其他代码释放：字面量，或未逃逸的局部变量
+// 借用的值是否不会被其他代码释放：字面量，或未逃逸的局部变量 / 形参
 static bool isStableOwner(const Expr* expr)
 {
-    if (dynamic_cast<const StringLiteralExpr*>(expr)) return true;
+    if (dynamic_cast<const StringLiteralExpr*>(expr) || dynamic_cast<const NilExpr*>(expr)) return true;
     if (auto* ident = dynamic_cast<const IdentExpr*>(expr)) {
         SymbolInfo* symbol = identSymbol(ident);
-        return symbol && !symbol->escapes;
+        return symbol && !symbol->escapes && !symbol->owner;
     }
     return false;
 }
 
 llvm::Value* stabilize(llvm::Value* val, const Expr* expr, bool laterMayRun, CodeGenContext& ctx)
 {
-    if (!val || !laterMayRun) return val;
+    if (!val || !laterMayRun || llvm::isa<llvm::Constant>(val)) return val;
     TypeInfo type = evaluateExprType(expr);
-    if (isGCPointerType(type) && val->getType()->isPointerTy()) {
-        if (llvm::isa<llvm::Constant>(val)) return val;
-        markGCTemps(ctx);
-        ctx.builder.CreateCall(runtimeFn(ctx, "vlang_gc_temp_push", voidTy(ctx), { ptrTy(ctx) }), { val });
-    } else if (ownsResource(type) && !isStableOwner(expr)) {
-        bool isTemp = std::any_of(ctx.ownedTemps.begin(), ctx.ownedTemps.end(),
-                                  [&](const auto& t) { return t.first == val; });
-        if (!isTemp) return trackOwned(takeOwned(val, type, ctx), type, ctx);
+    if (ownsResource(type) && !isStableOwner(expr) && !isOwnedTemp(val, ctx)) {
+        return trackOwned(takeOwned(val, type, ctx), type, ctx);
     }
     return val;
-}
-
-void emitForEachPointer(llvm::Value* addr, const TypeInfo& type, const char* fnName, CodeGenContext& ctx)
-{
-    std::vector<llvm::Value*> slots;
-    if (isGCPointerType(type)) slots.push_back(addr);
-    else if (isClassValueType(type)) collectPointerFields(ctx, type.className, addr, slots);
-    for (auto* slot : slots) {
-        ctx.builder.CreateCall(runtimeFn(ctx, fnName, voidTy(ctx), { ptrTy(ctx) }),
-                               { ctx.builder.CreateLoad(ptrTy(ctx), slot) });
-    }
 }
 
 void emitDefaultInit(llvm::Value* addr, const TypeInfo& type, CodeGenContext& ctx, bool createContainers)
@@ -1694,10 +1257,10 @@ void emitDefaultInit(llvm::Value* addr, const TypeInfo& type, CodeGenContext& ct
     if (!valueType) return;
     if (isContainerType(type) && createContainers) {
         ctx.builder.CreateStore(createContainer(type, ctx), addr);
-    } else if (valueType->isAggregateType() && !isStringType(type)) {
+    } else if (valueType->isAggregateType()) {
         ctx.builder.CreateMemSet(addr, ctx.builder.getInt8(0),
                                  ctx.module.getDataLayout().getTypeAllocSize(valueType), llvm::MaybeAlign());
-        if (isClassValueType(type) && createContainers) callFieldFn(ctx, type.className, FieldOp::InitLocal, addr);
+        if (isClassValueType(type) && createContainers) callFieldFn(ctx, type, FieldOp::Init, addr);
     } else {
         ctx.builder.CreateStore(llvm::Constant::getNullValue(valueType), addr);
     }
@@ -1705,19 +1268,7 @@ void emitDefaultInit(llvm::Value* addr, const TypeInfo& type, CodeGenContext& ct
 
 void bindVariable(llvm::Value* addr, const TypeInfo& type, CodeGenContext& ctx)
 {
-    if (isGCPointerType(type)) {
-        emitInlineRootPush(addr, ctx);
-        ctx.registerCleanup(addr, CleanupKind::GCRoot);
-    } else if (isClassValueType(type)) {
-        std::vector<llvm::Value*> fields;
-        collectPointerFields(ctx, type.className, addr, fields);
-        for (auto* field : fields) emitInlineRootPush(field, ctx);
-        if (!fields.empty() || ownsResource(type)) {
-            ctx.registerCleanup(addr, CleanupKind::ClassValue, type.className);
-        }
-    } else if (ownsResource(type)) {
-        ctx.registerCleanup(addr, ownedKind(type));
-    }
+    if (ownsResource(type)) ctx.registerCleanup(addr, ownedKind(type), type);
 }
 
 void bindParameter(llvm::Argument& arg, SymbolInfo* symbol, const TypeInfo& type, CodeGenContext& ctx)
@@ -1732,50 +1283,28 @@ void bindParameter(llvm::Argument& arg, SymbolInfo* symbol, const TypeInfo& type
         ctx.builder.CreateStore(&arg, alloca);
         return;
     }
-    // 调用方保证字符串实参在调用期间有效，只有形参会被改写时才需要副本
-    bool borrowed = isStringType(type) && !symbol->isAssigned && !symbol->escapes;
+    // 实参由调用方保证在调用期间有效；只有形参会被改写或被捕获时才需要自己的引用
+    bool borrowed = !symbol->isAssigned && !symbol->escapes;
     ctx.builder.CreateStore(borrowed ? &arg : takeOwned(&arg, type, ctx), alloca);
     if (!borrowed) bindVariable(alloca, type, ctx);
 }
 
 void emitReplace(llvm::Value* addr, llvm::Value* ownedVal, const TypeInfo& type, llvm::Value* owner, CodeGenContext& ctx)
 {
+    (void)owner;
     auto& b = ctx.builder;
-    if (isStringType(type)) {
-        llvm::Value* old = b.CreateLoad(ownedVal->getType(), addr, "old.str");
+    if (isRefType(type)) {
+        // 先写入再释放旧值：旧值的析构可能再次访问该位置
+        llvm::Value* old = b.CreateLoad(ptrTy(ctx), addr, "old");
         b.CreateStore(ownedVal, addr);
-        b.CreateCall(runtimeFn(ctx, "free", voidTy(ctx), { ptrTy(ctx) }), { b.CreateExtractValue(old, 1) });
-    } else if (isContainerType(type)) {
-        b.CreateCall(runtimeFn(ctx, "vlang_container_store", voidTy(ctx), { ptrTy(ctx), ptrTy(ctx), ptrTy(ctx) }),
-                     { addr, ownedVal, owner ? owner : llvm::ConstantPointerNull::get(ptrTy(ctx)) });
-    } else if (isClassValueType(type) && owner && anyField(type.className, isContainerType)) {
-        // 内嵌实例：容器字段的引用归属取决于外层对象是否在堆上
-        llvm::Function* fn = b.GetInsertBlock()->getParent();
-        auto* heapBB = llvm::BasicBlock::Create(ctx.context, "replace.heap", fn);
-        auto* localBB = llvm::BasicBlock::Create(ctx.context, "replace.local", fn);
-        auto* doneBB = llvm::BasicBlock::Create(ctx.context, "replace.done", fn);
-        llvm::Value* inHeap = b.CreateCall(runtimeFn(ctx, "vlang_gc_is_object", i32Ty(ctx), { ptrTy(ctx) }), { owner });
-        b.CreateCondBr(b.CreateIsNotNull(inHeap), heapBB, localBB);
-        b.SetInsertPoint(heapBB);
-        callFieldFn(ctx, type.className, FieldOp::DropHeap, addr);
+        b.CreateCall(runtimeFn(ctx, "vlang_release", voidTy(ctx), { ptrTy(ctx) }), { old });
+    } else if (isClassValueType(type) && ownsResource(type)) {
+        llvm::AllocaInst* old = createEntryAlloca(ctx, ownedVal->getType(), "old.value");
+        b.CreateStore(b.CreateLoad(ownedVal->getType(), addr), old);
         b.CreateStore(ownedVal, addr);
-        callFieldFn(ctx, type.className, FieldOp::Adopt, addr);
-        b.CreateBr(doneBB);
-        b.SetInsertPoint(localBB);
-        callFieldFn(ctx, type.className, FieldOp::DropLocal, addr);
-        b.CreateStore(ownedVal, addr);
-        b.CreateBr(doneBB);
-        b.SetInsertPoint(doneBB);
-    } else if (isClassValueType(type)) {
-        callFieldFn(ctx, type.className, FieldOp::DropLocal, addr);
-        b.CreateStore(ownedVal, addr);
-        if (owner) callFieldFn(ctx, type.className, FieldOp::Adopt, addr);
+        callFieldFn(ctx, type, FieldOp::Drop, old);
     } else {
         b.CreateStore(ownedVal, addr);
-        // 写屏障须在写入之后；局部变量本身是根，owner 为空时不需要
-        if (owner && isGCPointerType(type)) {
-            b.CreateCall(runtimeFn(ctx, "vlang_gc_write_barrier", voidTy(ctx), { ptrTy(ctx) }), { ownedVal });
-        }
     }
 }
 
@@ -1791,10 +1320,9 @@ std::string describeType(const TypeInfo& type)
         elem.floatBits = type.floatBits;
         return name + "]" + describeType(elem);
     }
-    if (type.kind == SymbolKind::Class) {
-        // error 与函数值本身就是引用，不带 *
-        const bool isReference = type.pointerLevel > 0 && (type.className == "error" || type.className.starts_with("func("));
-        return (isReference ? name.substr(1) : name) + type.className;
+    if (type.kind == SymbolKind::Class) return type.className; // 类类型的值就是引用
+    if (type.kind == SymbolKind::Weak) {
+        return "weak " + (type.typeParams.empty() ? std::string("?") : describeType(type.typeParams[0]));
     }
     if (type.isFloat || type.kind == SymbolKind::Float) return name + (type.floatBits == 64 ? "f64" : "float");
     if (type.kind == SymbolKind::Int || type.kind == SymbolKind::Pointer) {
@@ -1892,6 +1420,21 @@ static llvm::Value* convertChecked(const ASTNode& node, const TypeInfo& source, 
     if (source.kind != SymbolKind::Invalid) {
         if (isContainerType(type) || isContainerType(source)) {
             compatible = sameType(type, source);
+        } else if (isStringType(type) || isStringType(source)) {
+            compatible = isStringType(type) && isStringType(source);
+        } else if (isWeakType(type)) {
+            compatible = isNil || sameType(type, source)
+                || (isObjectRefType(source) && !type.typeParams.empty() && !isFuncValueType(source)
+                    && isSubclassOf(source.className, type.typeParams[0].className))
+                || (isFuncValueType(source) && !type.typeParams.empty() && sameType(source, type.typeParams[0]));
+            if (compatible && !isNil && !isWeakType(source)) {
+                // 由强引用得到 weak：取得（或共享）目标的 weak 单元
+                llvm::Value* cell = ctx.builder.CreateCall(
+                    runtimeFn(ctx, "vlang_weak_new", ptrTy(ctx), { ptrTy(ctx) }), { val }, "weak");
+                return trackOwned(cell, type, ctx);
+            }
+        } else if (isWeakType(source)) {
+            compatible = false;
         } else if (!type.className.empty() && !source.className.empty()) {
             // 子类对象的指针可以当作父类指针使用
             compatible = type.pointerLevel == source.pointerLevel
@@ -1911,9 +1454,7 @@ static llvm::Value* convertChecked(const ASTNode& node, const TypeInfo& source, 
     if (!compatible) {
         std::string message = "类型不匹配：需要 " + describeType(type);
         if (known) message += "，实际为 " + (isNil ? "nil" : describeType(source));
-        if (isClassValueType(type) && isClassValueType(source) && isSubclassOf(source.className, type.className)) {
-            message += "（子类实例不能按值当作父类使用，请改用指针 *" + type.className + "）";
-        }
+        if (isWeakType(source) && !isWeakType(type)) message += "（weak 引用请用 .get() 取得对象）";
         node.reportError(message);
         return nullptr;
     }
@@ -1956,7 +1497,7 @@ bool isLValue(const Expr* expr)
     if (auto* subscript = dynamic_cast<const ArraySubscriptExpr*>(expr)) {
         return !isStringType(evaluateExprType(subscript->array.get())); // 字符串不可修改
     }
-    return dynamic_cast<const DereferenceExpr*>(expr);
+    return false;
 }
 
 llvm::Value* emitAddress(const Expr* expr, CodeGenContext& ctx, llvm::Value** owner)
@@ -1972,11 +1513,6 @@ llvm::Value* emitAddress(const Expr* expr, CodeGenContext& ctx, llvm::Value** ow
     }
     if (auto* subscript = dynamic_cast<const ArraySubscriptExpr*>(expr)) return subscript->getAddress(ctx);
     if (auto* member = dynamic_cast<const MemberAccessExpr*>(expr)) return member->getPointer(ctx, owner);
-    if (auto* deref = dynamic_cast<const DereferenceExpr*>(expr)) {
-        llvm::Value* ptr = deref->getPointerValue(ctx);
-        if (owner) *owner = ptr;
-        return ptr;
-    }
     expr->reportError("该表达式不是可寻址的左值");
     return nullptr;
 }
@@ -2065,18 +1601,6 @@ void emitElementStore(llvm::Value* containerPtr, const TypeInfo& container, llvm
 llvm::Value* emitArithmetic(const ASTNode& node, char op, llvm::Value* lhs, llvm::Value* rhs, CodeGenContext& ctx)
 {
     auto& b = ctx.builder;
-    llvm::Type* strTy = getVlangStringType(ctx.context);
-    if (lhs->getType() == strTy || rhs->getType() == strTy) {
-        if (op != '+') {
-            node.reportError("字符串仅支持 + 运算（拼接）");
-            return nullptr;
-        }
-        if (lhs->getType() != rhs->getType()) {
-            node.reportError("字符串拼接要求两侧均为字符串类型");
-            return nullptr;
-        }
-        return emitStringConcat(lhs, rhs, ctx);
-    }
     if (lhs->getType()->isAggregateType() || rhs->getType()->isAggregateType()) {
         node.reportError("类实例不支持算术运算");
         return nullptr;
@@ -2124,8 +1648,20 @@ llvm::Value* emitArithmetic(const ASTNode& node, char op, llvm::Value* lhs, llvm
 {
     auto& b = ctx.builder;
     if (!lhs || !rhs) return nullptr;
-    if (lhs->getType() == getVlangStringType(ctx.context) || rhs->getType() == getVlangStringType(ctx.context)) {
-        return emitArithmetic(node, op, lhs, rhs, ctx);
+    if (isStringType(lhsType) || isStringType(rhsType)) {
+        if (op != '+') {
+            node.reportError("字符串仅支持 + 运算（拼接）");
+            return nullptr;
+        }
+        if (!isStringType(lhsType) || !isStringType(rhsType)) {
+            node.reportError("字符串拼接要求两侧均为字符串类型");
+            return nullptr;
+        }
+        return emitStringConcat(lhs, rhs, ctx);
+    }
+    if (lhs->getType()->isPointerTy() || rhs->getType()->isPointerTy()) {
+        node.reportError("引用类型不支持算术运算");
+        return nullptr;
     }
     if (lhs->getType()->isAggregateType() || rhs->getType()->isAggregateType()) {
         node.reportError("类实例不支持算术运算");
@@ -2206,7 +1742,8 @@ bool emitArguments(const ASTNode& node, const ArgList* args, const std::vector<T
             node.reportError("类型不匹配：第 " + std::to_string(i + 1) + " 个参数需要数组");
             return false;
         }
-        bool laterMayRun = runsUserCode && isStringType(type); // 其余类型由被调函数在入口处自行持有
+        // 形参是借用的：被调函数执行用户代码时可能释放实参的持有者，因此不稳定的引用要先持有一份
+        bool laterMayRun = runsUserCode && ownsResource(type);
         for (size_t j = i + 1; j < count && !laterMayRun; ++j) laterMayRun = mayRunCode(args->args[j].get());
         out.push_back(stabilize(val, expr, laterMayRun, ctx));
     }
@@ -2216,9 +1753,7 @@ bool emitArguments(const ASTNode& node, const ArgList* args, const std::vector<T
 llvm::Value* finishCall(llvm::Value* call, const TypeInfo& returnType, CodeGenContext& ctx)
 {
     if (call->getType()->isVoidTy()) return ctx.builder.getInt32(0);
-    // 被调函数已把返回的对象指针登记为临时根
-    if (returnType.pointerLevel > 0 || isClassValueType(returnType)) markGCTemps(ctx);
-    return trackOwned(call, returnType, ctx);
+    return trackOwned(call, returnType, ctx); // 返回值带一个引用
 }
 
 llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* args, CodeGenContext& ctx)
@@ -2241,31 +1776,22 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
                     return nullptr;
                 }
                 values.push_back(captured->addr);
-                if (needsOwner(typeInfoFromSymbol(captured))) {
-                    values.push_back(captured->owner ? captured->owner : llvm::ConstantPointerNull::get(ptrTy(ctx)));
-                }
             }
         }
         return finishCall(b.CreateCall(callee, values), function->returnType, ctx);
     }
 
-    // C 函数：字符串以 char* 传递，写出数据的内置函数在末尾附带长度
-    static const std::set<std::string> takesLength{
-        "vlang_os_file_write", "vlang_net_tcp_send", "vlang_net_udp_sendto" };
-    if (function->isBuiltin) ensureGCRuntimeDeclared(ctx);
+    // 内置的运行时函数直接收发字符串引用；extern C 函数以 char* 收发字符串
+    declareRuntime(ctx);
     llvm::Function* callee = ctx.module.getFunction(function->llvmName);
     if (!callee && function->isBuiltin) {
-        // 运行时函数：字符串以 char* 传入（写出数据的附带长度），返回字符串时末参为长度
         auto cType = [&](const TypeInfo& type) -> llvm::Type* {
             if (type.isVoid && type.pointerLevel == 0) return voidTy(ctx);
-            if (isStringType(type)) return ptrTy(ctx);
             llvm::Type* ty = typeInfoToLLVMValueType(type, ctx.context);
             return ty->isIntegerTy() && ty->getIntegerBitWidth() < 32 ? i32Ty(ctx) : ty;
         };
         std::vector<llvm::Type*> types;
         for (const auto& type : function->paramTypes) types.push_back(cType(type));
-        if (takesLength.count(function->llvmName)) types.push_back(i32Ty(ctx));
-        if (isStringType(function->returnType)) types.push_back(ptrTy(ctx));
         callee = llvm::cast<llvm::Function>(runtimeFn(ctx, function->llvmName, cType(function->returnType), types).getCallee());
     }
     if (!callee) {
@@ -2274,36 +1800,26 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
     }
     std::vector<llvm::Value*> cArgs;
     for (size_t i = 0; i < values.size(); ++i) {
-        if (!isStringType(function->paramTypes[i])) {
-            cArgs.push_back(values[i]);
-            continue;
-        }
-        cArgs.push_back(stringData(values[i], ctx));
-        if (function->isBuiltin && i + 1 == values.size() && takesLength.count(function->llvmName)) {
-            cArgs.push_back(stringLen(values[i], ctx));
-        }
+        cArgs.push_back(function->isExtern && isStringType(function->paramTypes[i]) ? stringData(values[i], ctx) : values[i]);
     }
-    bool returnsString = isStringType(function->returnType);
     llvm::FunctionType* fnTy = callee->getFunctionType();
-    if (cArgs.size() + (function->isBuiltin && returnsString) != fnTy->getNumParams()) {
+    if (cArgs.size() != fnTy->getNumParams()) {
         node.reportError("外部函数 " + function->name + " 的参数与已有声明不一致");
         return nullptr;
     }
     for (size_t i = 0; i < cArgs.size(); ++i) {
         cArgs[i] = castValueToType(cArgs[i], fnTy->getParamType(static_cast<unsigned>(i)), ctx);
     }
-    if (function->isBuiltin && returnsString) return callStringFn(function->llvmName, cArgs, ctx);
-
     llvm::Value* result = b.CreateCall(callee, cArgs);
-    if (returnsString) {
-        // C 函数返回的 char* 视为借用，存入变量时复制
-        llvm::Value* str = buildString(b.getInt32(0), result, ctx);
-        llvm::Value* len = b.CreateCall(runtimeFn(ctx, "strlen", i64Ty(ctx), { ptrTy(ctx) }), { stringData(str, ctx) });
-        return b.CreateInsertValue(str, b.CreateTrunc(len, i32Ty(ctx)), 0);
+    const TypeInfo& returnType = function->returnType;
+    if (isStringType(returnType) && function->isExtern) {
+        // C 函数返回的 char* 是借用的：复制为字符串
+        llvm::Value* str = b.CreateCall(runtimeFn(ctx, "vlang_string_from_cstr", ptrTy(ctx), { ptrTy(ctx) }), { result });
+        return trackOwned(str, returnType, ctx);
     }
-    if (result->getType()->isVoidTy() || function->returnType.kind == SymbolKind::Invalid) return b.getInt32(0);
-    if (isContainerType(function->returnType)) return trackOwned(result, function->returnType, ctx); // 新建的列表
-    return castValueToType(result, typeInfoToLLVMValueType(function->returnType, ctx.context), ctx);
+    if (result->getType()->isVoidTy() || returnType.kind == SymbolKind::Invalid) return b.getInt32(0);
+    if (ownsResource(returnType)) return trackOwned(result, returnType, ctx); // 运行时函数返回新的引用
+    return castValueToType(result, typeInfoToLLVMValueType(returnType, ctx.context), ctx);
 }
 
 bool moveLocal(const Expr* expr, llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx)
@@ -2325,44 +1841,11 @@ bool moveLocal(const Expr* expr, llvm::Value* val, const TypeInfo& type, CodeGen
 
 void emitLeaveFunction(CodeGenContext& ctx, bool hasValue)
 {
-    auto& b = ctx.builder;
-    std::vector<llvm::Value*> results;
-    if (hasValue && ctx.retAlloca) {
-        std::vector<llvm::Value*> slots;
-        if (isGCPointerType(ctx.returnType)) slots.push_back(ctx.retAlloca);
-        else if (isClassValueType(ctx.returnType)) collectPointerFields(ctx, ctx.returnType.className, ctx.retAlloca, slots);
-        for (auto* slot : slots) results.push_back(b.CreateLoad(ptrTy(ctx), slot, "ret.ptr"));
-    }
-    auto forEachResult = [&](const char* fn) {
-        for (auto* ptr : results) b.CreateCall(runtimeFn(ctx, fn, voidTy(ctx), { ptrTy(ctx) }), { ptr });
-    };
-    // 恢复水位的同时把返回的对象登记到调用方的临时根，之后才能注销本函数的根
-    auto handOver = [&] {
-        if (results.empty()) return;
-        auto* arrayTy = llvm::ArrayType::get(ptrTy(ctx), results.size());
-        llvm::Value* array = createEntryAlloca(ctx, arrayTy, "ret.ptrs");
-        for (size_t i = 0; i < results.size(); ++i) {
-            b.CreateStore(results[i], b.CreateConstInBoundsGEP2_32(arrayTy, array, 0, static_cast<unsigned>(i)));
-        }
-        b.CreateCall(runtimeFn(ctx, "vlang_gc_temps_return_many", voidTy(ctx), { i32Ty(ctx), ptrTy(ctx), i32Ty(ctx) }),
-                     { gcTempMark(ctx), array, b.getInt32(static_cast<uint32_t>(results.size())) });
-        ctx.gcTempsUsed = false;
-    };
-
-    flushOwnedTemps(ctx);
-    if (hasPendingDefer(ctx)) {
-        // defer 会执行任意代码并使用临时根，期间由 pin 保证返回的对象存活
-        forEachResult("vlang_gc_pin");
-        flushTemps(ctx);
-        emitCleanupDownTo(ctx, 0);
-        handOver();
-        forEachResult("vlang_gc_unpin");
-    } else {
-        handOver();
-        flushTemps(ctx);
-        emitCleanupDownTo(ctx, 0);
-    }
-    b.CreateBr(ctx.returnBlock);
+    (void)hasValue;
+    // 返回值已在返回槽中持有一个引用，局部变量与 defer 可以照常清理
+    flushTemps(ctx);
+    emitCleanupDownTo(ctx, 0);
+    ctx.builder.CreateBr(ctx.returnBlock);
 }
 
 void emitReturn(const ASTNode& node, const Expr* value, CodeGenContext& ctx)
@@ -2405,12 +1888,16 @@ static llvm::FunctionType* closureFunctionType(const TypeInfo& type, CodeGenCont
     return llvm::FunctionType::get(returnLLVMType(type.typeParams[0], ctx), args, false);
 }
 
-static llvm::Value* allocateObject(uint64_t size, llvm::Constant* scan, llvm::Constant* finalizer, CodeGenContext& ctx)
+static llvm::Value* allocateObject(llvm::Constant* type, CodeGenContext& ctx)
 {
-    markGCTemps(ctx);
-    return ctx.builder.CreateCall(
-        runtimeFn(ctx, "vlang_gc_alloc_temp", ptrTy(ctx), { i64Ty(ctx), ptrTy(ctx), ptrTy(ctx) }),
-        { ctx.builder.getInt64(size), scan, finalizer }, "closure");
+    return ctx.builder.CreateCall(runtimeFn(ctx, "vlang_alloc", ptrTy(ctx), { ptrTy(ctx), i64Ty(ctx) }),
+                                  { type, ctx.builder.getInt64(0) }, "obj");
+}
+
+llvm::Value* emitNewObject(const std::string& className, CodeGenContext& ctx)
+{
+    declareRuntime(ctx);
+    return allocateObject(getClassType(className, ctx), ctx);
 }
 
 llvm::Value* emitFunctionValue(const ASTNode& node, SymbolInfo* function, CodeGenContext& ctx)
@@ -2420,13 +1907,16 @@ llvm::Value* emitFunctionValue(const ASTNode& node, SymbolInfo* function, CodeGe
         node.reportError("函数: " + function->name + " 不能作为值使用");
         return nullptr;
     }
-    // 转发函数：丢弃首个参数后调用原函数
+    // 普通函数的函数值是静态的不朽对象：{ 头部, 转发函数 }，转发函数丢弃首个参数后调用原函数
     const std::string name = "__vlang_fnval." + callee->getName().str();
-    llvm::Function* thunk = ctx.module.getFunction(name);
-    if (!thunk) {
-        thunk = llvm::Function::Create(closureFunctionType(typeInfoFromSymbol(function), ctx),
-                                       llvm::Function::InternalLinkage, name, ctx.module);
+    if (auto* existing = ctx.module.getNamedGlobal(name)) {
+        return llvm::ConstantExpr::getInBoundsGetElementPtr(ctx.builder.getInt8Ty(), existing, ctx.builder.getInt64(16));
+    }
+    auto* thunk = llvm::Function::Create(closureFunctionType(typeInfoFromSymbol(function), ctx),
+                                         llvm::Function::InternalLinkage, name + ".thunk", ctx.module);
+    {
         FunctionScope scope(ctx);
+        ctx.currentFunction = thunk;
         ctx.builder.SetInsertPoint(llvm::BasicBlock::Create(ctx.context, "entry", thunk));
         std::vector<llvm::Value*> args;
         for (auto& arg : thunk->args()) {
@@ -2436,10 +1926,14 @@ llvm::Value* emitFunctionValue(const ASTNode& node, SymbolInfo* function, CodeGe
         if (result->getType()->isVoidTy()) ctx.builder.CreateRetVoid();
         else ctx.builder.CreateRet(result);
     }
-    auto* null = llvm::ConstantPointerNull::get(ptrTy(ctx));
-    llvm::Value* obj = allocateObject(ctx.module.getDataLayout().getPointerSize(), null, null, ctx);
-    ctx.builder.CreateStore(thunk, obj);
-    return obj;
+    const std::string typeName = "__vlang_type.$fnval";
+    llvm::Constant* type = ctx.module.getNamedGlobal(typeName);
+    if (!type) type = makeTypeDescriptor(ctx, typeName, 4, 8, nullptr, nullptr, nullptr, "func");
+    auto* objTy = llvm::StructType::get(ctx.context, { i32Ty(ctx), i32Ty(ctx), ptrTy(ctx), ptrTy(ctx) });
+    auto* init = llvm::ConstantStruct::get(objTy, { ctx.builder.getInt32(1), ctx.builder.getInt32(1), type, thunk });
+    auto* global = new llvm::GlobalVariable(ctx.module, objTy, false, llvm::GlobalValue::InternalLinkage, init, name);
+    global->setAlignment(llvm::Align(16));
+    return llvm::ConstantExpr::getInBoundsGetElementPtr(ctx.builder.getInt8Ty(), global, ctx.builder.getInt64(16));
 }
 
 llvm::Value* emitValueCall(const ASTNode& node, const Expr* callee, const ArgList* args, CodeGenContext& ctx)
@@ -2451,9 +1945,8 @@ llvm::Value* emitValueCall(const ASTNode& node, const Expr* callee, const ArgLis
     }
     llvm::Value* closure = callee->codeGen(ctx);
     if (!closure) return nullptr;
-    const bool argsRun = args && std::any_of(args->args.begin(), args->args.end(),
-                                             [](const auto& a) { return mayRunCode(a.get()); });
-    closure = stabilize(closure, callee, argsRun, ctx);
+    // 函数体执行期间捕获对象必须存活：持有者不稳定时先持有一份
+    closure = stabilize(closure, callee, true, ctx);
     std::vector<llvm::Value*> values{ closure };
     if (!emitArguments(node, args, { type.typeParams.begin() + 1, type.typeParams.end() }, values, ctx)) return nullptr;
     llvm::FunctionType* fnType = closureFunctionType(type, ctx);
@@ -2463,7 +1956,8 @@ llvm::Value* emitValueCall(const ASTNode& node, const Expr* callee, const ArgLis
 
 bool needsOwner(const TypeInfo& type)
 {
-    return type.pointerLevel > 0 || isContainerType(type) || isClassValueType(type);
+    (void)type;
+    return false;
 }
 
 llvm::Value* emitClosure(const LambdaExpr& lambda, CodeGenContext& ctx)
@@ -2495,8 +1989,8 @@ llvm::Value* emitClosure(const LambdaExpr& lambda, CodeGenContext& ctx)
     auto* structTy = classStructTypes[className] = llvm::StructType::create(ctx.context, fieldTypes, className);
 
     auto* fn = llvm::Function::Create(fnType, llvm::Function::InternalLinkage, className + ".call", ctx.module);
-    llvm::Value* obj = allocateObject(ctx.module.getDataLayout().getTypeAllocSize(structTy),
-                                      getClassScanFn(className, ctx), getClassFinalizer(className, ctx), ctx);
+    (void)structTy;
+    llvm::Value* obj = emitNewObject(className, ctx);
     b.CreateStore(fn, obj);
     for (size_t i = 0; i < lambda.captures.size(); ++i) {
         auto* symbol = lambda.captures[i];
@@ -2505,17 +1999,13 @@ llvm::Value* emitClosure(const LambdaExpr& lambda, CodeGenContext& ctx)
         llvm::Value* val = takeOwned(b.CreateLoad(fieldTypes[i + 1], source), layout[i + 1].second, ctx);
         b.CreateStore(val, b.CreateStructGEP(structTy, obj, static_cast<unsigned>(i + 1)));
     }
-    callFieldFn(ctx, className, FieldOp::Adopt, obj);
 
     std::vector<std::pair<llvm::Value*, llvm::Value*>> outer;
     for (auto* symbol : lambda.captures) outer.emplace_back(symbol->addr, symbol->owner);
     emitFunctionBody(ctx, fn, lambda.returnType, [&] {
-        // 执行期间保持捕获对象存活
+        // 捕获对象由调用方保证在执行期间存活
         llvm::Argument* self = fn->getArg(0);
         self->setName("closure");
-        llvm::AllocaInst* root = createEntryAlloca(ctx, ptrTy(ctx), "closure.addr");
-        b.CreateStore(self, root);
-        bindVariable(root, type, ctx);
         for (size_t i = 0; i < lambda.captures.size(); ++i) {
             auto* symbol = lambda.captures[i];
             symbol->addr = b.CreateStructGEP(structTy, self, static_cast<unsigned>(i + 1), symbol->name + ".captured");
@@ -2538,96 +2028,95 @@ llvm::Value* emitClosure(const LambdaExpr& lambda, CodeGenContext& ctx)
     for (size_t i = 0; i < lambda.captures.size(); ++i) {
         std::tie(lambda.captures[i]->addr, lambda.captures[i]->owner) = outer[i];
     }
-    return obj;
+    return trackOwned(obj, type, ctx); // 新对象带一个引用
 }
 
 // ===== 字符串 =====
+// 字符串是指向 { u64 len, u64 cap, char data[] } 的引用，空串为 NULL
+
+// 空串的载荷：NULL 引用读取长度与数据时改为读取这里
+static llvm::Value* nonNullString(llvm::Value* str, CodeGenContext& ctx)
+{
+    const char* name = "__vlang_empty_payload";
+    llvm::GlobalVariable* empty = ctx.module.getNamedGlobal(name);
+    if (!empty) {
+        auto* ty = llvm::StructType::get(ctx.context, { i64Ty(ctx), i64Ty(ctx), llvm::ArrayType::get(ctx.builder.getInt8Ty(), 8) });
+        empty = new llvm::GlobalVariable(ctx.module, ty, true, llvm::GlobalValue::PrivateLinkage,
+                                         llvm::ConstantAggregateZero::get(ty), name);
+        empty->setAlignment(llvm::Align(16));
+    }
+    if (llvm::isa<llvm::Constant>(str) && !llvm::isa<llvm::ConstantPointerNull>(str)) return str; // 字面量
+    return ctx.builder.CreateSelect(ctx.builder.CreateIsNull(str), empty, str, "str.nonnull");
+}
 
 llvm::Value* stringLen(llvm::Value* str, CodeGenContext& ctx)
 {
-    return ctx.builder.CreateExtractValue(str, 0, "str.len");
+    llvm::Value* len = ctx.builder.CreateLoad(i64Ty(ctx), nonNullString(str, ctx), "str.len64");
+    return ctx.builder.CreateTrunc(len, i32Ty(ctx), "str.len");
 }
 
 llvm::Value* stringData(llvm::Value* str, CodeGenContext& ctx)
 {
-    llvm::Value* data = ctx.builder.CreateExtractValue(str, 1, "str.data");
-    if (llvm::isa<llvm::GlobalVariable>(data)) return data; // 字面量
-    llvm::Value* empty = ctx.module.getNamedGlobal("__vlang_empty_str");
-    if (!empty) empty = ctx.builder.CreateGlobalString("", "__vlang_empty_str");
-    return ctx.builder.CreateSelect(ctx.builder.CreateIsNull(data), empty, data, "str.cstr");
+    return ctx.builder.CreateConstInBoundsGEP1_64(ctx.builder.getInt8Ty(), nonNullString(str, ctx), 16, "str.data");
 }
 
-llvm::Value* buildString(llvm::Value* len, llvm::Value* data, CodeGenContext& ctx)
+// 字符串字面量：不朽的静态字符串对象，同一模块内相同内容共用一个
+llvm::Constant* stringLiteral(const std::string& text, CodeGenContext& ctx)
 {
-    llvm::Value* result = llvm::UndefValue::get(getVlangStringType(ctx.context));
-    result = ctx.builder.CreateInsertValue(result, len, 0);
-    return ctx.builder.CreateInsertValue(result, data, 1);
+    if (text.empty()) return llvm::ConstantPointerNull::get(ptrTy(ctx));
+    static std::unordered_map<const llvm::Module*, std::unordered_map<std::string, llvm::Constant*>> cache;
+    auto& literals = cache[&ctx.module];
+    if (auto it = literals.find(text); it != literals.end()) return it->second;
+    auto* bytes = llvm::ConstantDataArray::getString(ctx.context, text, true);
+    auto* objTy = llvm::StructType::get(ctx.context, { i32Ty(ctx), i32Ty(ctx), ptrTy(ctx), i64Ty(ctx), i64Ty(ctx), bytes->getType() });
+    auto* init = llvm::ConstantStruct::get(objTy, {
+        ctx.builder.getInt32(1), ctx.builder.getInt32(1), externType(ctx, "vlang_type_string"),
+        ctx.builder.getInt64(text.size()), ctx.builder.getInt64(text.size()), bytes });
+    auto* global = new llvm::GlobalVariable(ctx.module, objTy, true, llvm::GlobalValue::PrivateLinkage, init, ".vstr");
+    global->setAlignment(llvm::Align(16));
+    global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    return literals[text] = llvm::ConstantExpr::getInBoundsGetElementPtr(ctx.builder.getInt8Ty(), global, ctx.builder.getInt64(16));
 }
 
 llvm::Value* callStringFn(const std::string& name, std::vector<llvm::Value*> args, CodeGenContext& ctx)
 {
-    llvm::AllocaInst* outLen = createEntryAlloca(ctx, i32Ty(ctx), "out.len");
-    args.push_back(outLen);
+    declareRuntime(ctx);
     std::vector<llvm::Type*> argTypes;
     for (auto* arg : args) argTypes.push_back(arg->getType());
-    llvm::Value* data = ctx.builder.CreateCall(runtimeFn(ctx, name, ptrTy(ctx), argTypes), args, "str.new");
-    llvm::Value* len = ctx.builder.CreateLoad(i32Ty(ctx), outLen);
-    return trackOwned(buildString(len, data, ctx), TypeInfo{ SymbolKind::String, {}, 0 }, ctx);
+    llvm::FunctionCallee fn = ctx.module.getFunction(name) ? llvm::FunctionCallee(ctx.module.getFunction(name))
+                                                           : runtimeFn(ctx, name, ptrTy(ctx), argTypes);
+    llvm::Value* str = ctx.builder.CreateCall(fn, args, "str.new");
+    return trackOwned(str, TypeInfo{ SymbolKind::String, {}, 0 }, ctx);
 }
 
 llvm::Value* emitStringConcat(llvm::Value* lhs, llvm::Value* rhs, CodeGenContext& ctx)
 {
-    auto& b = ctx.builder;
-    return callStringFn("vlang_string_concat", {
-        b.CreateExtractValue(lhs, 1), b.CreateExtractValue(lhs, 0),
-        b.CreateExtractValue(rhs, 1), b.CreateExtractValue(rhs, 0) }, ctx);
-}
-
-llvm::Value* emitStringDeepCopy(llvm::Value* str, CodeGenContext& ctx)
-{
-    llvm::Value* len = ctx.builder.CreateExtractValue(str, 0);
-    llvm::Value* data = ctx.builder.CreateExtractValue(str, 1);
-    llvm::Value* copy = ctx.builder.CreateCall(
-        runtimeFn(ctx, "vlang_string_dup", ptrTy(ctx), { ptrTy(ctx), i32Ty(ctx) }), { data, len }, "str.dup");
-    return buildString(len, copy, ctx);
+    // 左侧是本语句的临时值时直接在其上追加
+    if (isOwnedTemp(lhs, ctx)) {
+        takeOwned(lhs, TypeInfo{ SymbolKind::String, {}, 0 }, ctx);
+        return callStringFn("vlang_string_append", { lhs, rhs }, ctx);
+    }
+    return callStringFn("vlang_string_concat", { lhs, rhs }, ctx);
 }
 
 // ===== 容器创建 =====
 
 llvm::Value* createContainer(const TypeInfo& type, CodeGenContext& ctx)
 {
-    ensureContainerRuntimeDeclared(ctx);
-    auto i64 = [&](uint64_t v) { return llvm::ConstantInt::get(i64Ty(ctx), v); };
+    declareRuntime(ctx);
     TypeInfo elem = containerElemType(type);
-    auto holdsReferences = [](const TypeInfo& t) {
-        return isClassValueType(t) && (ownsResource(t) || countPointerFields(t.className) > 0);
-    };
-    if (holdsReferences(elem) || (type.kind == SymbolKind::Map && holdsReferences(containerKeyType(type)))) {
-        reportErrorAt("代码生成", 0, 0, "含字符串、容器或指针字段的类不能按值存入容器，请改用指针 *" + elem.className);
-    }
+    std::vector<llvm::Value*> args{ elemDescriptor(elem, ctx) };
     std::string name;
-    std::vector<llvm::Value*> args{ i64(getTypeAllocSize(elem, ctx)) };
     switch (type.kind) {
     case SymbolKind::Vector:  name = "vector"; break;
     case SymbolKind::Deque:   name = "deque"; break;
     case SymbolKind::Queue:   name = "queue"; break;
-    case SymbolKind::Channel: name = "channel"; args.push_back(i64(type.channelCapacity)); break;
-    case SymbolKind::Map: {
-        TypeInfo key = containerKeyType(type);
+    case SymbolKind::Channel: name = "channel"; args.push_back(ctx.builder.getInt64(type.channelCapacity)); break;
+    case SymbolKind::Map:
         name = "map";
-        args = { i64(getTypeAllocSize(key, ctx)), args[0],
-                 llvm::ConstantInt::get(i32Ty(ctx), getMapKeyTypeTag(key)) };
+        args.insert(args.begin(), elemDescriptor(containerKeyType(type), ctx));
         break;
-    }
     default: return llvm::ConstantPointerNull::get(ptrTy(ctx));
     }
-    llvm::Value* container = ctx.builder.CreateCall(ctx.module.getFunction("vlang_" + name + "_create"), args, name + ".new");
-
-    int elemKind = isStringType(elem) ? 1 : elem.pointerLevel > 0 ? 2 : isContainerType(elem) ? 3 : 0; // VLANG_ELEM_*
-    bool pointerKey = type.kind == SymbolKind::Map && containerKeyType(type).pointerLevel > 0;
-    if (elemKind != 0 || pointerKey) {
-        ctx.builder.CreateCall(runtimeFn(ctx, "vlang_" + name + "_set_kind", voidTy(ctx), { ptrTy(ctx), i32Ty(ctx) }),
-                               { container, llvm::ConstantInt::get(i32Ty(ctx), elemKind) });
-    }
-    return container;
+    return ctx.builder.CreateCall(ctx.module.getFunction("vlang_" + name + "_create"), args, name + ".new");
 }

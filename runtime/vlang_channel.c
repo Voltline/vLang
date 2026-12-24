@@ -13,11 +13,10 @@
  *   - 从已关闭且空的 channel 接收 → 返回零值 + ok=false
  *   - ch.closed() → 查询关闭状态
  *
- * 元素所有权：send 成功即转移给 channel，再由 recv 转移给接收者。
- * 在途的对象指针会被钉住，避免被 GC 回收。
+ * 元素所有权：send 成功即转移给 channel，再由 recv 转移给接收者；
+ * 失败的 try_send 不转移。channel 销毁时释放缓冲区中剩余的元素。
  */
-#include "vlang_runtime.h"
-#include "vlang_container.h"
+#include "vlang_rt.h"
 #include <pthread.h>
 #include <sched.h>
 #include <stdlib.h>
@@ -39,13 +38,12 @@ typedef struct { Waiter* head; Waiter* tail; } WaitQueue;
 
 /* ===== Channel 内部结构 ===== */
 typedef struct {
-    VlangContainer    base;    /* 必须是首字段 */
+    const VlangType* elem;
     char*           buffer;      /* 循环缓冲区（有缓冲模式） */
     int64_t         elem_size;   /* 元素字节大小 */
     int64_t         capacity;    /* 缓冲区容量（0 = 无缓冲） */
     int64_t         head;        /* 读位置 */
     int64_t         count;       /* 当前元素数量 */
-    int32_t         kind;        /* VLANG_ELEM_* */
     int             closed;      /* 是否已关闭 */
     pthread_mutex_t mutex;
     WaitQueue       senders;     /* 阻塞的发送者（仅当缓冲区满） */
@@ -101,41 +99,37 @@ static void waiter_wait(Channel* ch, Waiter* w) {
     VLANG_BLOCK_END();
 }
 
-static void panic(const char* msg) {
-    fprintf(stderr, "vlang runtime panic: %s\n", msg);
-    abort();
-}
+#define panic vlang_panic
 
 /* ===== 创建 / 销毁 ===== */
-static void channel_free(void* ptr) {
+static void channel_drop(void* ptr) {
     Channel* ch = (Channel*)ptr;
     for (int64_t i = 0; i < ch->count; i++) {
-        void* slot = ch->buffer + ((ch->head + i) % ch->capacity) * ch->elem_size;
-        elem_drop(ch->kind, slot);
-        if (ch->kind == VLANG_ELEM_GCPTR) vlang_gc_unpin(*(void**)slot);
+        elem_drop(ch->elem, ch->buffer + ((ch->head + i) % ch->capacity) * ch->elem_size);
     }
     pthread_mutex_destroy(&ch->mutex);
-    free(ch->buffer);
-    free(ch);
+    vlang__mem_free(ch->buffer, (uint64_t)(ch->capacity * ch->elem_size));
 }
 
-void* vlang_channel_create(int64_t elem_size, int64_t capacity) {
+/* 缓冲区中的元素（只在没有其他任务运行时被回收器调用） */
+static void channel_trace(void* ptr, VlangVisitFn visit, void* ctx) {
+    Channel* ch = (Channel*)ptr;
+    for (int64_t i = 0; i < ch->count; i++) {
+        ch->elem->trace(ch->buffer + ((ch->head + i) % ch->capacity) * ch->elem_size, visit, ctx);
+    }
+}
+
+CONTAINER_TYPES(channel_type, VLANG_KIND_CHANNEL, sizeof(Channel), channel_drop, channel_trace, "channel")
+
+void* vlang_channel_create(const VlangType* elem, int64_t capacity) {
     if (capacity < 0) capacity = 0;
-    Channel* ch   = (Channel*)calloc(1, sizeof(Channel));
-    container_init(&ch->base, channel_free);
-    ch->elem_size = elem_size;
+    Channel* ch   = (Channel*)vlang_alloc(channel_type_for(elem), 0);
+    ch->elem      = elem;
+    ch->elem_size = (int64_t)elem->size;
     ch->capacity  = capacity;
-    if (capacity > 0) ch->buffer = (char*)calloc((size_t)capacity, (size_t)elem_size);
+    if (capacity > 0) ch->buffer = (char*)vlang__mem_alloc((uint64_t)(capacity * ch->elem_size));
     pthread_mutex_init(&ch->mutex, NULL);
     return ch;
-}
-
-void vlang_channel_set_kind(void* ptr, int32_t kind) {
-    ((Channel*)ptr)->kind = kind;
-}
-
-void vlang_channel_destroy(void* ptr) {
-    vlang_container_release(ptr);
 }
 
 /* ===== 立即完成的收发（须持有 ch->mutex），返回 1 = 已完成 ===== */
@@ -176,24 +170,9 @@ static int recv_now(Channel* ch, void* out) {
     return 0;
 }
 
-/* 在途对象指针的钉住 / 交接（不持有 ch->mutex 时调用） */
-static void pin_elem(Channel* ch, const void* elem) {
-    if (ch->kind == VLANG_ELEM_GCPTR) vlang_gc_pin(*(void* const*)elem);
-}
-
-static void unpin_elem(Channel* ch, const void* elem) {
-    if (ch->kind == VLANG_ELEM_GCPTR) vlang_gc_unpin(*(void* const*)elem);
-}
-
-static void accept_elem(Channel* ch, void* out) {
-    elem_protect(ch->kind, out);  /* 先登记为本线程临时根，再解除钉住 */
-    unpin_elem(ch, out);
-}
-
 /* ===== 发送（阻塞） ===== */
 void vlang_channel_send(void* ptr, const void* elem) {
     Channel* ch = (Channel*)ptr;
-    pin_elem(ch, elem);
     pthread_mutex_lock(&ch->mutex);
     if (ch->closed) panic("send on closed channel");
     if (!send_now(ch, elem)) {
@@ -225,8 +204,7 @@ int32_t vlang_channel_recv_ok(void* ptr, void* out) {
         }
     }
     pthread_mutex_unlock(&ch->mutex);
-    if (ok) accept_elem(ch, out);
-    else    memset(out, 0, (size_t)ch->elem_size);
+    if (!ok) memset(out, 0, (size_t)ch->elem_size);
     return ok;
 }
 
@@ -273,12 +251,10 @@ int32_t vlang_channel_closed(void* ptr) {
  */
 int32_t vlang_channel_try_send(void* ptr, const void* elem) {
     Channel* ch = (Channel*)ptr;
-    pin_elem(ch, elem);
     pthread_mutex_lock(&ch->mutex);
     if (ch->closed) panic("send on closed channel");
     int sent = send_now(ch, elem);
     pthread_mutex_unlock(&ch->mutex);
-    if (!sent) unpin_elem(ch, elem);
     return sent;
 }
 
@@ -291,7 +267,6 @@ int32_t vlang_channel_try_send(void* ptr, const void* elem) {
 int32_t vlang_channel_select_send(void* ptr, const void* elem, int32_t round) {
     if (round == 0) return vlang_channel_try_send(ptr, elem);
     Channel* ch = (Channel*)ptr;
-    pin_elem(ch, elem);
     pthread_mutex_lock(&ch->mutex);
     if (ch->closed) panic("send on closed channel");
     int sent = send_now(ch, elem);
@@ -316,7 +291,6 @@ int32_t vlang_channel_select_send(void* ptr, const void* elem, int32_t round) {
         sent = (w.state == WAIT_DONE);
     }
     pthread_mutex_unlock(&ch->mutex);
-    if (!sent) unpin_elem(ch, elem);
     return sent;
 }
 
@@ -329,10 +303,7 @@ int32_t vlang_channel_try_recv(void* ptr, void* out) {
     int got    = recv_now(ch, out);
     int closed = ch->closed;
     pthread_mutex_unlock(&ch->mutex);
-    if (got) {
-        accept_elem(ch, out);
-        return 1;
-    }
+    if (got) return 1;
     memset(out, 0, (size_t)ch->elem_size);
     return closed;
 }

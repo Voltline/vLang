@@ -1,0 +1,46 @@
+// 引用计数：最后一个引用消失时立即析构；置空引用即可提前释放；别名保持对象存活
+class Data {
+    let val: int;
+    Data(v: int) { this.val = v; }
+    ~Data() { println(f"~Data {this.val}"); }
+}
+
+class Holder {
+    let item: Data;
+    ~Holder() { println("~Holder"); }
+}
+
+func make(v: int) -> Data {
+    let d = new Data(v);
+    return d; // 移出，不复制
+}
+
+func main() {
+    let a: Data = new Data(1);
+    let b: Data = a;
+    a = nil;                 // b 仍持有
+    println(f"b {b.val}");
+    b = nil;                 // 最后一个引用：此处析构
+    println("after b");
+
+    let h = new Holder();
+    h.item = make(2);
+    h.item = make(3);        // 旧值 2 在写入后释放
+    println("replaced");
+    h = nil;                 // ~Holder，然后释放字段 3
+
+    if (true) {
+        let scoped = new Data(4);
+        println(f"scoped {scoped.val}");
+    }                        // 作用域结束
+    println("after scope");
+
+    let list = vector<Data>();
+    list.push(new Data(5));
+    list.push(new Data(6));
+    let first = list[0];
+    list.clear();            // 6 析构，5 由 first 持有
+    println(f"cleared {first.val}");
+    first = nil;
+    println(live_objects() > 0);
+}

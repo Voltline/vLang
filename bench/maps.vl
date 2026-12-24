@@ -1,0 +1,14 @@
+// map：字符串键
+func main() {
+    let total = 0;
+    for (let round = 0; round < 20; round += 1) {
+        let m: map<string, int>;
+        for (let i = 0; i < 50000; i += 1) {
+            m[f"key{i}"] = i;
+        }
+        for (let i = 0; i < 50000; i += 1) {
+            total += m[f"key{i}"] % 10;
+        }
+    }
+    println(total);
+}

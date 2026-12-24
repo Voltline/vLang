@@ -17,6 +17,6 @@ class B extends A {
 }
 
 func main() {
-    let a: *A = new A(1);
-    let b: *B = a;
+    let a: A = new A(1);
+    let b: B = a;
 }

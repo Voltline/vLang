@@ -65,17 +65,15 @@ class Scope;
 
 // ===== RAII 清理类型 =====
 enum class CleanupKind {
-    String,      // 释放 string.data
-    Container,   // 释放容器 / channel 的一个引用
-    GCRoot,      // GC 根注销（指针变量 / this / 参数）
-    ClassValue,  // 按值存放的类实例：注销指针字段的根并释放字段资源
+    Ref,         // 释放一个引用（字符串、对象、容器、函数值、weak）
+    Value,       // 按值存放的元组：释放其中的引用
     Defer,       // 离开作用域时执行的 defer 语句
 };
 
 struct CleanupEntry {
     llvm::Value* addr;       // 变量的 alloca 地址
     CleanupKind kind;
-    std::string className;   // 仅用于 ClassValue
+    TypeInfo type;           // 变量的类型（Value 据此释放字段）
     const DeferStmt* deferred = nullptr; // 仅用于 Defer
 };
 
@@ -83,7 +81,7 @@ struct CleanupEntry {
 struct OwnedTemp {
     llvm::AllocaInst* slot;  // 入口块中的槽位；被接管后置空
     CleanupKind kind;
-    std::string className;
+    TypeInfo type;
 };
 
 // 循环的跳转目标，以及进入循环时的清理栈深度
@@ -106,8 +104,6 @@ struct FunctionState {
 
     // 当前语句的临时值，以产生它的 LLVM 值为键
     std::vector<std::pair<llvm::Value*, OwnedTemp>> ownedTemps;
-    llvm::Value* gcTempMark = nullptr;  // 函数入口处的 GC 临时根水位
-    bool gcTempsUsed = false;           // 当前语句是否登记过 GC 临时根
 };
 
 struct CodeGenContext: public FunctionState
@@ -120,10 +116,9 @@ struct CodeGenContext: public FunctionState
 
     void pushCleanupScope() { cleanupStack.emplace_back(); }
     void popCleanupScope()  { if (!cleanupStack.empty()) cleanupStack.pop_back(); }
-    void registerCleanup(llvm::Value* addr, CleanupKind kind,
-                         const std::string& className = "") {
+    void registerCleanup(llvm::Value* addr, CleanupKind kind, const TypeInfo& type) {
         if (!cleanupStack.empty()) {
-            cleanupStack.back().push_back({addr, kind, className});
+            cleanupStack.back().push_back({addr, kind, type});
         }
     }
 
@@ -1017,4 +1012,3 @@ struct InvokeExpr: public Expr
 };
 
 // 获取或创建 vLang 字符串结构体类型 %__vlang_string = type { i32, i8* }
-llvm::StructType* getVlangStringType(llvm::LLVMContext& ctx);

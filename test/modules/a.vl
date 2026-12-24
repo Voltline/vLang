@@ -13,7 +13,7 @@ class Base {
         this.id += 1;
     }
 
-    func peer() -> *b.Peer {
+    func peer() -> b.Peer {
         return new b.Peer(this);
     }
 

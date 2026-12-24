@@ -1,0 +1,16 @@
+// 字符串：拼接、切分、比较
+func main() {
+    let total = 0;
+    for (let round = 0; round < 2000; round += 1) {
+        let s = "";
+        for (let i = 0; i < 2000; i += 1) {
+            s += f"{i},";
+        }
+        let parts = s.split(",");
+        for (let i = 0; i < parts.len(); i += 1) {
+            if (parts[i] == "1999") { total += i; }
+            total += parts[i].len();
+        }
+    }
+    println(total);
+}

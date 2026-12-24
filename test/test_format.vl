@@ -27,7 +27,7 @@ func main() {
     println(err, f"{err}", n);
     err = nil;
     println(err);
-    let p: *Box = nil;
+    let p: Box = nil;
     println(p, new Box(1) == nil);
     print("a", 1);
     print("b\n");

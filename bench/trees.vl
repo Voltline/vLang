@@ -1,0 +1,28 @@
+// 二叉树：大量短命对象（binary-trees 的形式）
+class Tree {
+    let left: Tree;
+    let right: Tree;
+}
+func make(depth: int) -> Tree {
+    let t = new Tree();
+    if (depth > 0) {
+        t.left = make(depth - 1);
+        t.right = make(depth - 1);
+    }
+    return t;
+}
+func check(t: Tree) -> int {
+    if (t.left == nil) { return 1; }
+    return 1 + check(t.left) + check(t.right);
+}
+func main() {
+    let longLived = make(16);
+    let total = 0;
+    for (let d = 4; d <= 16; d += 2) {
+        let iters = 1 << (16 - d + 4);
+        for (let i = 0; i < iters; i += 1) {
+            total += check(make(d));
+        }
+    }
+    println(total, check(longLived));
+}

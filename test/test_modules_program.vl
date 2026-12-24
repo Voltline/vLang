@@ -22,7 +22,7 @@ func u(n: int) -> int {
 func main() {
     let k = new K(3);
     println(k.f(2), t(1), utils.trim("q"));
-    let ks: vector<*K>;
+    let ks: vector<K>;
     ks.push(k);
     ks[0].xs[2] = 5;
     ks[0].xs[2] <<= 2;

@@ -1,6 +1,6 @@
 class Node {
     let value: int;
-    let next: *Node;
+    let next: Node;
 
     Node(v) {
         this.value = v;
@@ -16,7 +16,7 @@ class Node {
 }
 
 class List {
-    let head: *Node;
+    let head: Node;
     let size: int;
 
     List() {
@@ -25,9 +25,9 @@ class List {
     }
 
     ~List() {
-        let cur: *Node = this.head;
+        let cur: Node = this.head;
         while (cur != nil) {
-            let nextNode: *Node;
+            let nextNode: Node;
             nextNode = cur.next;
             cur.next = nil;
             cur = nextNode;
@@ -35,7 +35,7 @@ class List {
     }
 
     func push_front(v) {
-        let n: *Node = new Node(v);
+        let n: Node = new Node(v);
         n.next = this.head;
         this.head = n;
         this.size = this.size + 1;
@@ -44,7 +44,7 @@ class List {
 
     func sum() -> int {
         let total = 0;
-        let cur: *Node = this.head;
+        let cur: Node = this.head;
         while (cur != nil) {
             total = total + cur.get_value();
             cur = cur.next;
@@ -54,7 +54,7 @@ class List {
 }
 
 func main() {
-    let list: *List = new List();
+    let list: List = new List();
     let tmp = list.push_front(10);
     tmp = list.push_front(20);
     tmp = list.push_front(30);

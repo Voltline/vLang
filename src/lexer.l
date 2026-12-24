@@ -107,6 +107,7 @@ ident {letter}({letter}|[0-9])*
 "this"      { updateLocationAndColumn(); return THIS; }
 "new"       { updateLocationAndColumn(); return NEW; }
 "delete"    { updateLocationAndColumn(); return DELETE; }
+"weak"      { updateLocationAndColumn(); return WEAK; }
 "nil"       { updateLocationAndColumn(); return NIL; }
 "true"      { updateLocationAndColumn(); return TRUE_KW; }
 "false"     { updateLocationAndColumn(); return FALSE_KW; }

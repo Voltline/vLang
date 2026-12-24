@@ -1,40 +1,18 @@
+// 用户自己实现的动态数组：容量翻倍，存储在 vector<int> 中
 class Vector {
-    let data: *int;
+    let data: vector<int>;
     let size: int;
     let capacity: int;
-    Vector() {
-        this.size = 0;
-        this.capacity = 0;
-        this.data = nil;
-    }
 
     func push(x: int) {
         if (this.size == this.capacity) {
-            let new_capacity = 0;
-            if (this.capacity == 0) {
-                new_capacity = 16;
-                println("触发扩容, 新容量: ", new_capacity);
-            } else {
-                new_capacity = this.capacity * 2;
-                println("触发扩容, 新容量: ", new_capacity);
-            };
-
-            let new_data: *int = new int[new_capacity];
-            let old_data: *int = this.data;
-            let i: int = 0;
-            for (i = 0; i < this.size; i = i + 1) {
-                new_data[i] = old_data[i];
-            };
-
-            if (this.data != nil) {
-                delete this.data;
-            };
-
-            this.data = new_data;
+            let new_capacity = 16;
+            if (this.capacity != 0) { new_capacity = this.capacity * 2; }
+            println("触发扩容, 新容量: ", new_capacity);
+            this.data.resize(new_capacity);
             this.capacity = new_capacity;
-        };
-        let d: *int = this.data;
-        d[this.size] = x;
+        }
+        this.data[this.size] = x;
         this.size = this.size + 1;
     }
 
@@ -42,39 +20,29 @@ class Vector {
         let result: int = 0 - 1;
         if (this.size > 0) {
             this.size = this.size - 1;
-            let d: *int = this.data;
-            result = d[this.size];
-        };
+            result = this.data[this.size];
+        }
         return result;
     }
 
     func get(i: int) -> int {
-        let result: int = 0 - 1;
-        if (i >= 0 && i < this.size) {
-            let d: *int = this.data;
-            result = d[i];
-        };
-        return result;
+        if (i >= 0 && i < this.size) { return this.data[i]; }
+        return 0 - 1;
     }
 
     func set(i: int, x: int) {
-        if (i >= 0 && i < this.size) {
-            let d: *int = this.data;
-            d[i] = x;
-        };
+        if (i >= 0 && i < this.size) { this.data[i] = x; }
     }
 }
 
 func main() {
-    let v: *Vector = new Vector();
+    let v: Vector = new Vector();
     v.push(10);
     v.push(20);
     v.push(30);
-    let end = 10000000;
-    let i = 0;
-    for (i = 0; i < end; i = i + 1) {
+    for (let i = 0; i < 100000; i = i + 1) {
         v.push(i);
-    };
+    }
     println(v.get(0));
     println(v.get(1));
     println(v.get(2));
@@ -82,5 +50,4 @@ func main() {
     println(v.get(1));
     println(v.pop_back());
     println(v.get(2));
-    let a;
 }

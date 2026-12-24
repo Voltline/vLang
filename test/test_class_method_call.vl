@@ -7,7 +7,7 @@ class Counter {
 }
 
 func main() {
-    let c: Counter;
+    let c = new Counter();
     c.val = 5;
     println(c.inc(2), c.val);
 }

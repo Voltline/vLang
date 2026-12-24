@@ -1,0 +1,13 @@
+// 函数值：闭包捕获对象
+class Box { let v: int; }
+func apply(f: func(int) -> int, n: int) -> int { return f(n); }
+func main() {
+    let total = 0;
+    for (let i = 0; i < 2000000; i += 1) {
+        let b = new Box();
+        b.v = i % 13;
+        let f = func(x: int) -> int { return x + b.v; };
+        total += apply(f, 1);
+    }
+    println(total);
+}

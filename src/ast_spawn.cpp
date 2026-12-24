@@ -2,9 +2,7 @@
  * SpawnStmt — goroutine-like 并发块的代码生成
  *
  * 外层变量按值捕获，捕获列表由语义分析给出。各类值的所有权：
- *   - 字符串：spawn 块持有独立副本
- *   - 容器 / channel：与外层共享同一实例，spawn 块持有一个引用
- *   - 对象指针：从 spawn 调用点到块内登记根之前由 pin 保活
+ *   - 字符串、容器、channel、对象与函数值：与外层共享，spawn 块持有一个引用（计数为原子操作）
  *   - 数组：复制内容
  */
 #include "ast.h"
@@ -52,7 +50,6 @@ llvm::Value* SpawnStmt::codeGen(CodeGenContext& ctx) const
         llvm::Value* val = takeOwned(b.CreateLoad(fieldTypes[i], source), types[i], ctx);
         llvm::Value* field = b.CreateStructGEP(captureTy, capture, static_cast<unsigned>(i), "cap." + captures[i]->name);
         b.CreateStore(val, field);
-        emitForEachPointer(field, types[i], "vlang_gc_pin", ctx);
     }
 
     // ------ 线程入口 ------
@@ -70,7 +67,6 @@ llvm::Value* SpawnStmt::codeGen(CodeGenContext& ctx) const
             llvm::AllocaInst* local = createEntryAlloca(ctx, fieldTypes[i], captures[i]->name + ".local");
             b.CreateStore(b.CreateLoad(fieldTypes[i], field), local);
             bindVariable(local, types[i], ctx);
-            emitForEachPointer(local, types[i], "vlang_gc_unpin", ctx);
             captures[i]->addr = local;
             captures[i]->owner = nullptr;
             if (captures[i]->isFuncParam) {

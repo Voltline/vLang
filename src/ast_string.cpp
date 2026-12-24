@@ -14,8 +14,7 @@ void StringLiteralExpr::print(int indent) const
 
 llvm::Value* StringLiteralExpr::codeGen(CodeGenContext& ctx) const
 {
-    llvm::Constant* data = ctx.builder.CreateGlobalString(value, ".str");
-    return buildString(ctx.builder.getInt32(static_cast<uint32_t>(value.size())), data, ctx);
+    return stringLiteral(value, ctx); // 不朽的静态字符串，计数操作对其无效
 }
 
 // ===== readln 内建函数节点 =====
@@ -91,9 +90,9 @@ static void emitFormatValue(llvm::Value* buffer, llvm::Value* val, const TypeInf
     llvm::Value* width = b.getInt32(static_cast<uint32_t>(spec.width));
     llvm::Value* precision = b.getInt32(static_cast<uint32_t>(spec.precision));
     llvm::Value* kind = b.getInt32(static_cast<uint32_t>(spec.type));
-    if (val->getType() == getVlangStringType(ctx.context)) {
-        b.CreateCall(runtimeFn(ctx, "vlang_fmt_str", b.getVoidTy(), { ptr, ptr, i32, i32, i32, i32 }),
-                     { buffer, stringData(val, ctx), stringLen(val, ctx), align, width, precision });
+    if (isStringType(type)) {
+        b.CreateCall(runtimeFn(ctx, "vlang_fmt_str", b.getVoidTy(), { ptr, ptr, i32, i32, i32 }),
+                     { buffer, val, align, width, precision });
     } else if (val->getType()->isPointerTy()) {
         b.CreateCall(runtimeFn(ctx, "vlang_fmt_ptr", b.getVoidTy(), { ptr, ptr, i32, i32 }), { buffer, val, align, width });
     } else if (val->getType()->isFloatingPointTy() || spec.type == 'f' || spec.type == 'e') {

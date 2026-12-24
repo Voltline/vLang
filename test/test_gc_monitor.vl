@@ -5,31 +5,31 @@ class Node {
 
 func main() {
     // 初始状态
-    let count0: int = gc_count();
+    let count0: int = live_objects();
     println(count0);
 
     // 分配一些对象
-    let a: *Node = new Node();
+    let a: Node = new Node();
     a.value = 10;
 
-    let b: *Node = new Node();
+    let b: Node = new Node();
     b.value = 20;
 
-    let c: *Node = new Node();
+    let c: Node = new Node();
     c.value = 30;
 
-    let count1: int = gc_count();
+    let count1: int = live_objects();
     println(count1);
 
     // 打印 GC 统计信息（输出到 stderr）
-    gc_stats();
+    memory_stats();
 
     // 手动触发 GC
-    gc_collect();
+    collect_cycles();
 
     // 暂停/恢复测试
-    gc_pause();
-    gc_resume();
+    pause_cycles();
+    resume_cycles();
 
-    println(gc_count());
+    println(live_objects());
 }

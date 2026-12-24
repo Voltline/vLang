@@ -1,6 +1,8 @@
 woof I am rex
 <woof I am rex>
 <yip woof I am tiny>
+~Dog  tiny
+~Animal  tiny
 Dog 3 4 2
 age hello fetch
 Bird
@@ -15,10 +17,10 @@ woof I am val
 woof I am val Dog
 4
 true
+~Animal  plain
 ~Dog  rex
 ~Animal  rex
-~Animal  plain
 ~Animal  bird
-~Dog  tiny
-~Animal  tiny
 end
+~Dog  val
+~Animal  val

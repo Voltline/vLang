@@ -193,20 +193,13 @@ void ClassDecl::declareType(CodeGenContext& ctx) const
     classStructTypes[name->ident] = llvm::StructType::create(ctx.context, name->ident);
 }
 
-// 反射查找表：名字数组 { len, data }[]
+// 反射查找表：字符串引用的数组
 static void emitNameTable(const std::string& tableName, const std::vector<std::string>& names, CodeGenContext& ctx)
 {
     if (names.empty()) return;
-    llvm::StructType* strTy = getVlangStringType(ctx.context);
     std::vector<llvm::Constant*> elements;
-    for (const auto& text : names) {
-        auto* data = llvm::ConstantDataArray::getString(ctx.context, text, true);
-        auto* global = new llvm::GlobalVariable(ctx.module, data->getType(), true,
-                                                llvm::GlobalValue::PrivateLinkage, data, ".reflect_name");
-        elements.push_back(llvm::ConstantStruct::get(
-            strTy, { ctx.builder.getInt32(static_cast<uint32_t>(text.size())), global }));
-    }
-    auto* tableTy = llvm::ArrayType::get(strTy, elements.size());
+    for (const auto& text : names) elements.push_back(stringLiteral(text, ctx));
+    auto* tableTy = llvm::ArrayType::get(ctx.builder.getPtrTy(), elements.size());
     new llvm::GlobalVariable(ctx.module, tableTy, true, llvm::GlobalValue::PrivateLinkage,
                              llvm::ConstantArray::get(tableTy, elements), tableName);
 }
@@ -223,7 +216,7 @@ void ClassDecl::declareMembers(CodeGenContext& ctx) const
             return;
         }
         fieldTypes.push_back(type);
-        if (fieldName != vtableFieldName) fieldNames.push_back(fieldName);
+        fieldNames.push_back(fieldName);
     }
     classStructTypes[className]->setBody(fieldTypes, false);
 

@@ -14,7 +14,7 @@ class Point {
         return this.x + this.y + bias();
     }
 
-    func twin() -> *Point {
+    func twin() -> Point {
         return new Point(this.y, this.x);
     }
 }
@@ -27,7 +27,7 @@ func trim(s: string) -> string {
     return "[" + s + "]";
 }
 
-func parse(s: string) -> (*Point, error) {
+func parse(s: string) -> (Point, error) {
     if (s.len() == 0) {
         return nil, error("empty");
     }

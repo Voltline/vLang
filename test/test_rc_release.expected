@@ -1,0 +1,14 @@
+b 1
+~Data 1
+after b
+~Data 2
+replaced
+~Holder
+~Data 3
+scoped 4
+~Data 4
+after scope
+~Data 6
+cleared 5
+~Data 5
+true

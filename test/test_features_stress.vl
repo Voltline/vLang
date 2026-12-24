@@ -1,9 +1,9 @@
 // 低 GC 阈值下组合使用多返回值、defer、闭包与继承
 class N {
     let v: int;
-    let next: *N;
+    let next: N;
     let s: string;
-    N(v: int, n: *N) {
+    N(v: int, n: N) {
         this.v = v;
         this.next = n;
         this.s = "n";
@@ -15,7 +15,7 @@ class N {
 }
 
 class M extends N {
-    let l: vector<*N>;
+    let l: vector<N>;
     M(v: int) {
         super(v, nil);
         this.l.push(new N(v, nil));
@@ -27,8 +27,8 @@ class M extends N {
 }
 
 class Box {
-    let f: func(int) -> *N;
-    let g: map<string, func(*N) -> *N>;
+    let f: func(int) -> N;
+    let g: map<string, func(N) -> N>;
 }
 
 class Pt {
@@ -37,9 +37,9 @@ class Pt {
     let v: vector<int>;
 }
 
-func mk(n: int) -> (*N, vector<*N>, string, error) {
-    let v: vector<*N>;
-    let head: *N = nil;
+func mk(n: int) -> (N, vector<N>, string, error) {
+    let v: vector<N>;
+    let head: N = nil;
     defer {
         let junk = new N(1, nil);
         junk.next = new N(2, junk);
@@ -66,7 +66,7 @@ func churn(n: int) {
     }
 }
 
-func wrap(n: int) -> (*N, string, error) {
+func wrap(n: int) -> (N, string, error) {
     let h, v, s = try mk(n);
     churn(5);
     return h, s, nil;
@@ -82,7 +82,7 @@ func sumf(fs: vector<func() -> int>) -> int {
 }
 
 func valret(k: int) -> Pt {
-    let p: Pt;
+    let p = new Pt();
     p.s = "pt";
     p.v.push(k);
     p.a[1, 2] = k;
@@ -104,7 +104,7 @@ func rec(f: func(int) -> int, n: int) -> int {
     }, n - 1);
 }
 
-func ptrdefer() -> *N {
+func ptrdefer() -> N {
     let a = new N(5, nil);
     defer {
         a = nil;
@@ -120,7 +120,7 @@ func evalorder(v: vector<int>) -> (int, int) {
 
 func outer() -> int {
     let p = new N(1, nil);
-    let v: vector<*N>;
+    let v: vector<N>;
     let t = "s";
     func inner(k: int) {
         p = new N(k, p);
@@ -154,7 +154,7 @@ func outer() -> int {
 }
 
 func main() {
-    gc_set_threshold(2048);
+    set_cycle_threshold(2048);
     let r = 0;
     for (let i = 0; i < 30; i += 1) {
         let h, v, s, e = mk(60 + i * 3);
@@ -197,12 +197,12 @@ func main() {
     }, 20));
     println(ptrdefer().v);
     let b = new Box();
-    b.f = func(k: int) -> *N {
+    b.f = func(k: int) -> N {
         return new M(k);
     };
     churn(500);
     println(b.f(4).val());
-    b.g["x"] = func(n: *N) -> *N {
+    b.g["x"] = func(n: N) -> N {
         return new N(n.v, n);
     };
     churn(500);

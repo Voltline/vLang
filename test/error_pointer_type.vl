@@ -1,0 +1,2 @@
+class Node { let v: int; }
+func main() { let p: *Node = nil; }

@@ -110,18 +110,17 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
     const bool isEq = symbol == "==", isNe = symbol == "!=";
 
     // 字符串按内容比较
-    llvm::StructType* strTy = getVlangStringType(ctx.context);
-    if (lhsTy == strTy || rhsTy == strTy) {
-        if (lhsTy != rhsTy) {
+    const bool lhsString = isStringType(evaluateExprType(lhs.get())), rhsString = isStringType(evaluateExprType(rhs.get()));
+    if (lhsString || rhsString) {
+        if (lhsString != rhsString) {
             reportError("字符串只能与字符串比较");
             return nullptr;
         }
         auto* ptrTy = llvm::PointerType::get(ctx.context, 0);
         auto* i32Ty = b.getInt32Ty();
         llvm::Value* result = b.CreateCall(
-            runtimeFn(ctx, isEq || isNe ? "vlang_string_eq" : "vlang_string_compare", i32Ty, { ptrTy, i32Ty, ptrTy, i32Ty }),
-            { b.CreateExtractValue(lhsVal, 1), b.CreateExtractValue(lhsVal, 0),
-              b.CreateExtractValue(rhsVal, 1), b.CreateExtractValue(rhsVal, 0) }, "str.cmp");
+            runtimeFn(ctx, isEq || isNe ? "vlang_string_eq" : "vlang_string_compare", i32Ty, { ptrTy, ptrTy }),
+            { lhsVal, rhsVal }, "str.cmp");
         if (isEq) return b.CreateIsNotNull(result);
         if (isNe) return b.CreateIsNull(result);
         llvm::Value* zero = b.getInt32(0);
@@ -228,7 +227,7 @@ void NilExpr::print(int indent) const
 
 llvm::Value* NilExpr::codeGen(CodeGenContext& ctx) const
 {
-    auto* ptrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
+    auto* ptrTy = llvm::PointerType::getUnqual(ctx.context);
     return llvm::ConstantPointerNull::get(ptrTy);
 }
 
@@ -365,8 +364,8 @@ llvm::Value* ArraySubscriptExpr::codeGen(CodeGenContext& ctx) const
     llvm::Value* index = str ? emitIndex(subscript[0].get(), type, ctx) : nullptr;
     if (!index) return nullptr;
     auto& b = ctx.builder;
-    llvm::Value* byte = b.CreateCall(runtimeFn(ctx, "vlang_string_at", b.getInt32Ty(), { b.getPtrTy(), b.getInt32Ty(), b.getInt64Ty() }),
-                                     { stringData(str, ctx), stringLen(str, ctx), index }, "str.byte");
+    llvm::Value* byte = b.CreateCall(runtimeFn(ctx, "vlang_string_at", b.getInt32Ty(), { b.getPtrTy(), b.getInt64Ty() }),
+                                     { str, index }, "str.byte");
     return b.CreateTrunc(byte, b.getInt8Ty());
 }
 
@@ -439,6 +438,7 @@ llvm::Value* MemberAccessExpr::getPointer(CodeGenContext& ctx, llvm::Value** own
     } else {
         base = emitObjectPointer(target.get(), ctx);
         if (owner && baseType.pointerLevel > 0) *owner = base;
+        if (base && baseType.pointerLevel > 0) emitNilCheck(base, *this, ctx);
     }
     if (!base) return nullptr;
     return ctx.builder.CreateStructGEP(structTy, base, static_cast<unsigned>(field - layout.begin()), member->ident + ".ptr");
@@ -447,9 +447,7 @@ llvm::Value* MemberAccessExpr::getPointer(CodeGenContext& ctx, llvm::Value** own
 static llvm::Value* emitConstSymbolValue(const SymbolInfo* symbol, CodeGenContext& ctx)
 {
     if (symbol->kind == SymbolKind::String) {
-        auto& b = ctx.builder;
-        llvm::Value* data = b.CreateGlobalString(symbol->constStrValue, ".cstr");
-        return buildString(b.getInt32(static_cast<uint32_t>(symbol->constStrValue.size())), data, ctx);
+        return stringLiteral(symbol->constStrValue, ctx);
     }
     if (symbol->kind == SymbolKind::Float || symbol->isFloat) {
         llvm::Type* fty = symbol->floatBits == 64 ? llvm::Type::getDoubleTy(ctx.context) : llvm::Type::getFloatTy(ctx.context);
@@ -530,8 +528,7 @@ static llvm::Value* emitContainerMethod(const MethodCallExpr& call, const TypeIn
     if (name == "pop" || name == "pop_front" || name == "pop_back" || name == "recv") {
         llvm::AllocaInst* out = createEntryAlloca(ctx, typeInfoToLLVMValueType(elem, ctx.context), "elem.out");
         b.CreateCall(fn, { container, out });
-        // 运行时已把取出的对象指针登记为临时根
-        if (elem.pointerLevel > 0) markGCTemps(ctx);
+        // 取出的元素带一个引用
         return trackOwned(loadValue(out, elem, ctx), elem, ctx);
     }
     if (name == "front" || name == "back") return loadValue(b.CreateCall(fn, { container }), elem, ctx);
@@ -603,27 +600,15 @@ static llvm::Value* emitStringMethod(const MethodCallExpr& call, CodeGenContext&
     bool argsRun = call.args && std::any_of(call.args->args.begin(), call.args->args.end(),
                                             [](const auto& a) { return mayRunCode(a.get()); });
     self = stabilize(self, call.target.get(), argsRun, ctx);
-    std::vector<llvm::Value*> values;
+    std::vector<llvm::Value*> values{ self };
     if (!emitArguments(call, call.args.get(), params, values, ctx, false)) return nullptr;
 
     if (name == "len") return stringLen(self, ctx);
-    std::vector<llvm::Value*> cArgs{ stringData(self, ctx), stringLen(self, ctx) };
-    for (size_t i = 0; i < values.size(); ++i) {
-        if (isStringType(params[i])) {
-            cArgs.push_back(stringData(values[i], ctx));
-            cArgs.push_back(stringLen(values[i], ctx));
-        } else {
-            cArgs.push_back(values[i]);
-        }
-    }
     const TypeInfo resultType = evaluateExprType(&call);
-    if (isStringType(resultType)) return callStringFn("vlang_string_" + name, cArgs, ctx);
+    if (isStringType(resultType)) return callStringFn("vlang_string_" + name, values, ctx);
     auto& b = ctx.builder;
-    if (name == "split") {
-        auto fn = runtimeFn(ctx, "vlang_string_split", b.getPtrTy(), { b.getPtrTy(), b.getInt32Ty(), b.getPtrTy(), b.getInt32Ty() });
-        return trackOwned(b.CreateCall(fn, cArgs, "str.parts"), resultType, ctx);
-    }
-    llvm::Value* result = b.CreateCall(ctx.module.getFunction("vlang_string_" + name), cArgs);
+    llvm::Value* result = b.CreateCall(ctx.module.getFunction("vlang_string_" + name), values);
+    if (name == "split") return trackOwned(result, resultType, ctx);
     return name == "contains" ? castValueToType(result, b.getInt1Ty(), ctx) : result;
 }
 
@@ -645,6 +630,15 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
     if (isContainerType(type)) return emitContainerMethod(*this, type, ctx);
     if (isStringType(type)) return emitStringMethod(*this, ctx);
 
+    if (isWeakType(type)) {
+        // weak.get()：目标仍存活时得到一个强引用，否则为 nil
+        llvm::Value* cell = target->codeGen(ctx);
+        if (!cell) return nullptr;
+        llvm::Value* ref = ctx.builder.CreateCall(
+            runtimeFn(ctx, "vlang_weak_load", ctx.builder.getPtrTy(), { ctx.builder.getPtrTy() }), { cell }, "weak.get");
+        return trackOwned(ref, type.typeParams[0], ctx);
+    }
+
     const std::string& impl = classMethodImpls[type.className][method->ident];
     llvm::Function* callee = ctx.module.getFunction(impl);
     if (type.kind != SymbolKind::Class || !callee) {
@@ -653,9 +647,10 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
     }
     llvm::Value* thisPtr = emitObjectPointer(target.get(), ctx);
     if (!thisPtr) return nullptr;
-    bool argsRun = args && std::any_of(args->args.begin(), args->args.end(),
-                                       [](const auto& a) { return mayRunCode(a.get()); });
-    if (type.pointerLevel > 0) thisPtr = stabilize(thisPtr, target.get(), argsRun, ctx);
+    if (type.pointerLevel > 0) {
+        emitNilCheck(thisPtr, *this, ctx);
+        thisPtr = stabilize(thisPtr, target.get(), true, ctx); // 方法执行期间 this 必须存活
+    }
     std::vector<llvm::Value*> callArgs{ thisPtr };
     if (!emitArguments(*this, args.get(), memberParamTypes[impl], callArgs, ctx)) return nullptr;
 
@@ -663,7 +658,7 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
     llvm::Value* code = callee;
     if (type.pointerLevel > 0 && isOverridden(type.className, method->ident, impl)) {
         const auto& names = classMethodNames[type.className];
-        const auto slot = static_cast<uint64_t>(std::find(names.begin(), names.end(), method->ident) - names.begin()) + 1;
+        const auto slot = static_cast<uint64_t>(std::find(names.begin(), names.end(), method->ident) - names.begin());
         auto* ptrTy = ctx.builder.getPtrTy();
         llvm::Value* vtable = emitVTable(thisPtr, type.className, false, ctx);
         code = ctx.builder.CreateLoad(ptrTy, ctx.builder.CreateConstInBoundsGEP1_64(ptrTy, vtable, slot), "virtual");
@@ -746,13 +741,10 @@ llvm::Value* NewExpr::codeGen(CodeGenContext& ctx) const
         return nullptr;
     }
 
-    // 对象由运行时清零，并在本语句结束前作为临时根存活
+    // 对象由运行时清零，引用计数为 1，在本语句结束前作为临时值持有
     auto& b = ctx.builder;
-    auto* ptrTy = b.getPtrTy();
-    uint64_t size = ctx.module.getDataLayout().getTypeAllocSize(classTy);
-    markGCTemps(ctx);
-    llvm::Value* obj = b.CreateCall(runtimeFn(ctx, "vlang_gc_alloc_temp", ptrTy, { b.getInt64Ty(), ptrTy, ptrTy }),
-        { b.getInt64(size), getClassScanFn(className->ident, ctx), getClassFinalizer(className->ident, ctx) }, "obj");
+    const TypeInfo type = evaluateExprType(this);
+    llvm::Value* obj = trackOwned(emitNewObject(className->ident, ctx), type, ctx);
     emitInitHeapFields(obj, className->ident, ctx);
 
     size_t argCount = args ? args->args.size() : 0;
@@ -780,17 +772,8 @@ void NewArrayExpr::print(int indent) const
 
 llvm::Value* NewArrayExpr::codeGen(CodeGenContext& ctx) const
 {
-    llvm::Value* count = sizeExpr->codeGen(ctx);
-    if (!count || !count->getType()->isIntegerTy()) {
-        reportError("new 数组大小必须是整数");
-        return nullptr;
-    }
-
-    // 数值数组没有指针字段，也不需要析构；大小非法时由运行时终止
-    auto& b = ctx.builder;
-    markGCTemps(ctx);
-    return b.CreateCall(runtimeFn(ctx, "vlang_gc_alloc_array", b.getPtrTy(), { b.getInt64Ty(), b.getInt64Ty() }),
-                        { castValueToType(count, b.getInt64Ty(), ctx), b.getInt64(4) }, "newarr");
+    (void)ctx; // 语法分析已报错：new T[n] 已移除
+    return nullptr;
 }
 
 // ===== 标识符节点 =====
@@ -867,7 +850,6 @@ llvm::Value* ContainerInitExpr::codeGen(CodeGenContext& ctx) const
     auto& b = ctx.builder;
     const size_t argCount = args ? args->args.size() : 0;
     const TypeInfo elem = containerElemType(type);
-    const int32_t elemKind = isStringType(elem) ? 1 : elem.pointerLevel > 0 ? 2 : isContainerType(elem) ? 3 : 0;
 
     if (argCount == 0) {
         return trackOwned(createContainer(type, ctx), type, ctx);
@@ -877,19 +859,16 @@ llvm::Value* ContainerInitExpr::codeGen(CodeGenContext& ctx) const
         const std::string prefix = type.kind == SymbolKind::Vector ? "vlang_vector_" : "vlang_deque_";
         llvm::Value* count = castValueToType(args->args[0]->codeGen(ctx), b.getInt64Ty(), ctx);
         if (!count) return nullptr;
-        llvm::Value* elemSize = b.getInt64(getTypeAllocSize(elem, ctx));
-        llvm::Value* kindVal = b.getInt32(elemKind);
+        llvm::Value* elemType = elemDescriptor(elem, ctx);
         llvm::Value* container = nullptr;
         if (argCount == 1) {
-            container = b.CreateCall(ctx.module.getFunction(prefix + "create_n"),
-                                     { elemSize, count, kindVal }, "container.new");
+            container = b.CreateCall(ctx.module.getFunction(prefix + "create_n"), { elemType, count }, "container.new");
         } else {
             llvm::Value* fillVal = convertValue(*this, args->args[1].get(), args->args[1]->codeGen(ctx), elem, ctx);
             if (!fillVal) return nullptr;
             llvm::AllocaInst* tmp = createEntryAlloca(ctx, fillVal->getType(), "fill.tmp");
             b.CreateStore(fillVal, tmp);
-            container = b.CreateCall(ctx.module.getFunction(prefix + "create_fill"),
-                                     { elemSize, count, tmp, kindVal }, "container.new");
+            container = b.CreateCall(ctx.module.getFunction(prefix + "create_fill"), { elemType, count, tmp }, "container.new");
         }
         return trackOwned(container, type, ctx);
     }
@@ -897,13 +876,8 @@ llvm::Value* ContainerInitExpr::codeGen(CodeGenContext& ctx) const
     if (type.kind == SymbolKind::Channel) {
         llvm::Value* cap = castValueToType(args->args[0]->codeGen(ctx), b.getInt64Ty(), ctx);
         if (!cap) return nullptr;
-        llvm::Value* elemSize = b.getInt64(getTypeAllocSize(elem, ctx));
         llvm::Value* ch = b.CreateCall(ctx.module.getFunction("vlang_channel_create"),
-                                       { elemSize, cap }, "channel.new");
-        if (elemKind != 0) {
-            b.CreateCall(runtimeFn(ctx, "vlang_channel_set_kind", b.getVoidTy(), { b.getPtrTy(), b.getInt32Ty() }),
-                         { ch, b.getInt32(elemKind) });
-        }
+                                       { elemDescriptor(elem, ctx), cap }, "channel.new");
         return trackOwned(ch, type, ctx);
     }
 

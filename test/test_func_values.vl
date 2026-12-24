@@ -99,7 +99,7 @@ func main() {
     println(b.click(), b.handler("abc"));
     let gt = b.getter();
     b = nil;
-    gc_collect();
+    collect_cycles();
     println(gt());
     let h: func(int, int) -> int = nil;
     println(h == nil);

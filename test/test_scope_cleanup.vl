@@ -45,7 +45,7 @@ func outer(arr: [3]) -> int {
     return total;
 }
 
-func make(v: int) -> *Obj { let o: *Obj = new Obj(v); return o; }
+func make(v: int) -> Obj { let o: Obj = new Obj(v); return o; }
 
 func main() -> int {
     println(search(10), search(200));
@@ -65,7 +65,7 @@ func main() -> int {
     let sum = 0;
     for (let i = 0; i < 3000; i += 1) {
         let o = make(i);
-        let junk: *Obj = new Obj(0);
+        let junk: Obj = new Obj(0);
         if (i % 3 == 0) { continue; }
         if (i == 2000) { break; }
         sum += make(o.v).v - o.v + 1;

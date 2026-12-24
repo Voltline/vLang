@@ -40,21 +40,22 @@ func main() {
     let z = c.mk();
     println(z.id);
     let vs: vector<Val2>;
-    let v: Val2;
+    let v = new Val2();
     v.k = 1;
     vs.push(v);
     println(vs[0].g());
-    let p: *Val = &vs[0];
+    let p: Val = vs[0];
     println(p.g(), typename(p));
     let mm: map<int, Val2>;
+    mm[5] = new Val2();
     let q = mm[5];
-    let qp: *Val2 = &q;
+    let qp: Val2 = q;
     println(qp.g());
     let arr: [2, 2];
     let k = func(i: int) -> int {
         return i;
     };
     println(k(k(3)) == 3 && a.even(2));
-    delete m;
+    m = nil;
     println("end");
 }

@@ -12,7 +12,7 @@ class Box {
 }
 
 func main() {
-    let box: *Box;
+    let box: Box;
     box = new Box();
     box.value = 7;
 }

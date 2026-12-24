@@ -11,14 +11,14 @@ func main() {
     let sum: int = 0;
 
     spawn {
-        let c: Counter;
+        let c = new Counter();
         c.value = 42;
         let v: int = c.getValue();
         ch.send(v);
     };
 
     spawn {
-        let c: Counter;
+        let c = new Counter();
         c.value = 100;
         let v: int = c.getValue();
         ch.send(v);

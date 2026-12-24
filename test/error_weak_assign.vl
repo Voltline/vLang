@@ -1,0 +1,2 @@
+class T { let v: int; }
+func main() { let t = new T(); let w: weak T = t; let x: T = w; }

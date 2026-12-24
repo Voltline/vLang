@@ -41,8 +41,8 @@ func make_string() -> string {
     return s;
 }
 
-func make_counter() -> *Counter {
-    let c: *Counter = new Counter();
+func make_counter() -> Counter {
+    let c: Counter = new Counter();
     let tmp = c.inc();
     tmp = c.inc();
     tmp = c.inc();
@@ -50,7 +50,7 @@ func make_counter() -> *Counter {
 }
 
 func use_and_discard() {
-    let c: *Counter = new Counter();
+    let c: Counter = new Counter();
     let tmp = c.inc();
     let s: string = "local_string";
     s = "reassigned";
@@ -61,7 +61,7 @@ func main() {
     let s: string = make_string();
     println(s);
 
-    let c: *Counter = make_counter();
+    let c: Counter = make_counter();
     println(c.get());
 
     let r = use_and_discard();
@@ -70,7 +70,7 @@ func main() {
     let s3: string = make_string();
     s = make_string();
 
-    let h: *StringHolder = new StringHolder();
+    let h: StringHolder = new StringHolder();
     let tmp = h.process();
     tmp = h.process();
     tmp = h.process();

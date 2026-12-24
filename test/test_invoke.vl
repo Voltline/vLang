@@ -28,7 +28,7 @@ class Calculator {
 }
 
 func main() {
-    let c: *Calculator;
+    let c: Calculator;
     c = new Calculator(10);
 
     // 编译期方法名调用

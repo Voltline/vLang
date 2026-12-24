@@ -6,7 +6,9 @@
  *             使用相对值保证 float32 有足够精度
  */
 
-#include "vlang_runtime.h"
+#include "vlang_rt.h"
+#include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 static struct timespec vlang_clock_base;
@@ -30,12 +32,21 @@ int64_t vlang_time(void)
     return (int64_t)time(NULL);
 }
 
-char* vlang_format_time(int64_t when, const char* format, int32_t* out_len)
+static char* vlang_format_time__c(int64_t when, const char* format, int32_t* out_len)
 {
     char text[256];
     time_t value = (time_t)when;
     struct tm* local = localtime(&value);
     size_t len = local ? strftime(text, sizeof(text), format, local) : 0;
     *out_len = (int32_t)len;
-    return vlang_string_dup(text, (int32_t)len);
+    return strdup(text);
+}
+
+void* vlang_format_time(int64_t when, const void* format_ref)
+{
+    int32_t len = 0;
+    char* data = vlang_format_time__c(when, vlang_string_cstr(format_ref), &len);
+    void* result = len ? vlang_string_new(data, (uint64_t)len) : NULL;
+    free(data);
+    return result;
 }

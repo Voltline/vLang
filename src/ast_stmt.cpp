@@ -84,9 +84,23 @@ llvm::Value* AssignStmt::codeGen(CodeGenContext& ctx) const
         return takeOwned(val, type, ctx);
     };
 
-    // 容器元素：由运行时释放旧元素并通知 GC
+    // 字符串 +=：把旧值交给 vlang_string_append，唯一持有时原地追加
     auto* subscript = dynamic_cast<ArraySubscriptExpr*>(name.get());
     TypeInfo baseType = subscript ? evaluateExprType(subscript->array.get()) : TypeInfo{};
+    if (compoundOp == "+" && isStringType(type) && !isContainerType(baseType)) {
+        llvm::Value* addr = emitAddress(name.get(), ctx);
+        llvm::Value* piece = convertValue(*this, expr.get(), rhs, type, ctx);
+        if (!addr || !piece) return nullptr;
+        auto& b = ctx.builder;
+        llvm::Value* old = b.CreateLoad(b.getPtrTy(), addr, "old.str");
+        b.CreateStore(llvm::ConstantPointerNull::get(b.getPtrTy()), addr);
+        llvm::Value* result = b.CreateCall(runtimeFn(ctx, "vlang_string_append", b.getPtrTy(), { b.getPtrTy(), b.getPtrTy() }),
+                                           { old, piece }, "str.append");
+        b.CreateStore(result, addr);
+        return result;
+    }
+
+    // 容器元素：由运行时在写入后释放旧元素
     if (isContainerType(baseType)) {
         llvm::Value* index = emitIndex(subscript->subscript[0].get(), baseType, ctx);
         llvm::Value* container = subscript->array->codeGen(ctx);
@@ -340,7 +354,6 @@ llvm::Value* MultiDeclareStmt::codeGen(CodeGenContext& ctx) const
         types[1].intBits = 1;
         llvm::AllocaInst* slot = createEntryAlloca(ctx, typeInfoToLLVMValueType(types[0], ctx.context), "recv.elem");
         llvm::Value* ok = ctx.builder.CreateCall(ctx.module.getFunction("vlang_channel_recv_ok"), { channel, slot });
-        if (types[0].pointerLevel > 0) markGCTemps(ctx);
         values = { trackOwned(loadValue(slot, types[0], ctx), types[0], ctx), ctx.builder.CreateIsNotNull(ok) };
     } else {
         llvm::Value* val = expr->codeGen(ctx);
@@ -410,13 +423,7 @@ llvm::Value* MultiAssignStmt::codeGen(CodeGenContext& ctx) const
     const TypeInfo type = evaluateExprType(expr.get());
     if (!val || !isTupleType(type)) return nullptr;
     std::vector<llvm::Value*> values = splitTuple(val, type, ctx);
-    for (size_t i = 0; i < targets.size(); ++i) {
-        // 写入前面的目标可能覆盖后面的值唯一的引用，因此先登记为临时根
-        if (isGCPointerType(type.typeParams[i]) && !llvm::isa<llvm::Constant>(values[i])) {
-            markGCTemps(ctx);
-            ctx.builder.CreateCall(runtimeFn(ctx, "vlang_gc_temp_push", ctx.builder.getVoidTy(), { ctx.builder.getPtrTy() }), { values[i] });
-        }
-    }
+    // 各元素已是本语句的临时值：写入前面的目标不会释放后面的值
     for (size_t i = 0; i < targets.size(); ++i) {
         if (targets[i] && !assignTo(*this, targets[i].get(), values[i], type.typeParams[i], ctx)) return nullptr;
     }
@@ -434,7 +441,7 @@ void DeferStmt::print(int indent) const
 
 llvm::Value* DeferStmt::codeGen(CodeGenContext& ctx) const
 {
-    ctx.cleanupStack.back().push_back({ nullptr, CleanupKind::Defer, "", this });
+    ctx.cleanupStack.back().push_back({ nullptr, CleanupKind::Defer, TypeInfo{}, this });
     return nullptr;
 }
 
@@ -522,7 +529,6 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
             b.CreateStore(takeOwned(elem, elemType, ctx), val);
         }
         bindVariable(val, elemType, ctx);
-        if (isChannel && elemType.pointerLevel > 0) markGCTemps(ctx);
         flushTemps(ctx);
     });
 
@@ -543,17 +549,7 @@ void DeleteStmt::print(int indent) const
 
 llvm::Value* DeleteStmt::codeGen(CodeGenContext& ctx) const
 {
-    if (!isGCPointerType(evaluateExprType(target.get()))) {
-        reportError("delete 目标必须是指针");
-        return nullptr;
-    }
-    // 左值只求值一次，释放后置空，避免悬挂指针
-    auto& b = ctx.builder;
-    llvm::Value* addr = isLValue(target.get()) ? emitAddress(target.get(), ctx) : nullptr;
-    llvm::Value* ptr = addr ? b.CreateLoad(b.getPtrTy(), addr) : target->codeGen(ctx);
-    if (!ptr) return nullptr;
-    if (addr) b.CreateStore(llvm::ConstantPointerNull::get(b.getPtrTy()), addr);
-    b.CreateCall(runtimeFn(ctx, "vlang_gc_free", b.getVoidTy(), { b.getPtrTy() }), { ptr });
+    (void)ctx; // 语法分析已报错：delete 已移除
     return nullptr;
 }
 
@@ -646,7 +642,6 @@ llvm::Value* SelectStmt::codeGen(CodeGenContext& ctx) const
             if (!isRecv) return;
             c.bodyScope->lookupLocal(c.recvVarName)->addr = buffers[i];
             bindVariable(buffers[i], elem, ctx);
-            if (elem.pointerLevel > 0) markGCTemps(ctx);
             flushTemps(ctx);
         });
         b.SetInsertPoint(nextBlock);

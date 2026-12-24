@@ -1,4 +1,4 @@
-#include "vlang_runtime.h"
+#include "vlang_rt.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -47,7 +47,7 @@ int32_t vlang_net_tcp_accept(int32_t listen_fd)
     return (int32_t)fd;
 }
 
-int32_t vlang_net_tcp_connect(const char* host, int32_t port)
+static int32_t vlang_net_tcp_connect__c(const char* host, int32_t port)
 {
     struct addrinfo hints, *res;
     memset(&hints, 0, sizeof(hints));
@@ -71,13 +71,23 @@ int32_t vlang_net_tcp_connect(const char* host, int32_t port)
     return (int32_t)fd;
 }
 
-int32_t vlang_net_tcp_send(int32_t fd, const char* data, int32_t len)
+int32_t vlang_net_tcp_connect(const void* host_ref, int32_t port)
+{
+    return vlang_net_tcp_connect__c(vlang_string_cstr(host_ref), port);
+}
+
+static int32_t vlang_net_tcp_send__c(int32_t fd, const char* data, int32_t len)
 {
     ssize_t n = send(fd, data, (size_t)len, 0);
     return (int32_t)n;
 }
 
-char* vlang_net_tcp_recv(int32_t fd, int32_t max_len, int32_t* out_len)
+int32_t vlang_net_tcp_send(int32_t fd, const void* data_ref)
+{
+    return vlang_net_tcp_send__c(fd, vlang_string_cstr(data_ref), (int32_t)vlang_string_len(data_ref));
+}
+
+static char* vlang_net_tcp_recv__c(int32_t fd, int32_t max_len, int32_t* out_len)
 {
     char* buf = (char*)malloc((size_t)max_len + 1);
     if (!buf) { *out_len = 0; return (char*)malloc(1); }
@@ -94,6 +104,15 @@ char* vlang_net_tcp_recv(int32_t fd, int32_t max_len, int32_t* out_len)
     buf[n] = '\0';
     *out_len = (int32_t)n;
     return buf;
+}
+
+void* vlang_net_tcp_recv(int32_t fd, int32_t max_len)
+{
+    int32_t len = 0;
+    char* data = vlang_net_tcp_recv__c(fd, max_len, &len);
+    void* result = len ? vlang_string_new(data, (uint64_t)len) : NULL;
+    free(data);
+    return result;
 }
 
 void vlang_net_close(int32_t fd)
@@ -122,7 +141,7 @@ int32_t vlang_net_udp_bind(int32_t fd, int32_t port)
     return 0;
 }
 
-int32_t vlang_net_udp_sendto(int32_t fd, const char* host, int32_t port,
+static int32_t vlang_net_udp_sendto__c(int32_t fd, const char* host, int32_t port,
                            const char* data, int32_t len)
 {
     struct sockaddr_in addr;
@@ -136,7 +155,12 @@ int32_t vlang_net_udp_sendto(int32_t fd, const char* host, int32_t port,
     return (int32_t)n;
 }
 
-char* vlang_net_udp_recvfrom(int32_t fd, int32_t max_len, int32_t* out_len)
+int32_t vlang_net_udp_sendto(int32_t fd, const void* host_ref, int32_t port, const void* data_ref)
+{
+    return vlang_net_udp_sendto__c(fd, vlang_string_cstr(host_ref), port, vlang_string_cstr(data_ref), (int32_t)vlang_string_len(data_ref));
+}
+
+static char* vlang_net_udp_recvfrom__c(int32_t fd, int32_t max_len, int32_t* out_len)
 {
     char* buf = (char*)malloc((size_t)max_len + 1);
     if (!buf) { *out_len = 0; return (char*)malloc(1); }
@@ -157,4 +181,13 @@ char* vlang_net_udp_recvfrom(int32_t fd, int32_t max_len, int32_t* out_len)
     buf[n] = '\0';
     *out_len = (int32_t)n;
     return buf;
+}
+
+void* vlang_net_udp_recvfrom(int32_t fd, int32_t max_len)
+{
+    int32_t len = 0;
+    char* data = vlang_net_udp_recvfrom__c(fd, max_len, &len);
+    void* result = len ? vlang_string_new(data, (uint64_t)len) : NULL;
+    free(data);
+    return result;
 }

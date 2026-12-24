@@ -18,7 +18,7 @@ func main() -> int {
     let c: byte = 300;
     let t: bool = true;
     println(c, t, c + 1);
-    let w: *Wide = new Wide();
+    let w: Wide = new Wide();
     w.small = 255;
     w.flag = true;
     println(w.grow(5000000000), w.grow(1), w.small, w.flag);

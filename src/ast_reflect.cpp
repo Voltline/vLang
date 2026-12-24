@@ -18,14 +18,7 @@ static std::string resolveClassNameFromExpr(const Expr* expr)
 // ===== 反射：辅助函数 - 生成 __vlang_string 常量值 =====
 static llvm::Value* buildStringConstant(CodeGenContext& ctx, const std::string& str)
 {
-    llvm::StructType* strTy = getVlangStringType(ctx.context);
-    llvm::Constant* strConst = ctx.builder.CreateGlobalString(str, ".reflect_str");
-    llvm::Value* result = llvm::UndefValue::get(strTy);
-    llvm::Value* lenVal = llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx.context),
-                                                  static_cast<int>(str.size()));
-    result = ctx.builder.CreateInsertValue(result, lenVal, 0, "str_set_len");
-    result = ctx.builder.CreateInsertValue(result, strConst, 1, "str_set_data");
-    return result;
+    return stringLiteral(str, ctx);
 }
 
 // ===== 反射：动态类型 =====
@@ -34,7 +27,21 @@ static llvm::Value* emitDynamicInfo(const Expr* target, llvm::Value* obj, CodeGe
 {
     const TypeInfo type = evaluateExprType(target);
     if (type.kind != SymbolKind::Class || type.pointerLevel != 1 || !isPolymorphic(type.className)) return nullptr;
-    return ctx.builder.CreateLoad(ctx.builder.getPtrTy(), emitVTable(obj, type.className, true, ctx), "class.info");
+    // 类型描述符的 reflect 字段；对象为 nil 时使用静态类型
+    auto& b = ctx.builder;
+    llvm::Value* staticType = getClassType(type.className, ctx);
+    llvm::BasicBlock* entry = b.GetInsertBlock();
+    auto* loadBB = llvm::BasicBlock::Create(ctx.context, "info.load", entry->getParent());
+    auto* doneBB = llvm::BasicBlock::Create(ctx.context, "info.done", entry->getParent());
+    b.CreateCondBr(b.CreateIsNull(obj), doneBB, loadBB);
+    b.SetInsertPoint(loadBB);
+    llvm::Value* dynamicType = emitObjectType(obj, ctx);
+    b.CreateBr(doneBB);
+    b.SetInsertPoint(doneBB);
+    auto* typePtr = b.CreatePHI(b.getPtrTy(), 2, "obj.type");
+    typePtr->addIncoming(staticType, entry);
+    typePtr->addIncoming(dynamicType, loadBB);
+    return b.CreateLoad(b.getPtrTy(), b.CreateConstGEP1_64(b.getInt8Ty(), typePtr, 56), "class.info");
 }
 
 static llvm::Value* loadInfo(llvm::Value* info, unsigned field, CodeGenContext& ctx)
@@ -47,7 +54,7 @@ static llvm::Value* loadInfo(llvm::Value* info, unsigned field, CodeGenContext& 
 static llvm::Value* emitNameLookup(llvm::Value* table, llvm::Value* count, llvm::Value* index, CodeGenContext& ctx)
 {
     auto& b = ctx.builder;
-    llvm::StructType* strTy = getVlangStringType(ctx.context);
+    llvm::Type* strTy = b.getPtrTy();
     index = castValueToType(index, b.getInt64Ty(), ctx);
     llvm::Value* inRange = b.CreateICmpULT(index, b.CreateZExt(count, b.getInt64Ty()));
     llvm::AllocaInst* empty = createEntryAlloca(ctx, strTy, "reflect.empty");
@@ -280,14 +287,14 @@ llvm::Value* InvokeExpr::codeGen(CodeGenContext& ctx) const
     b.CreateStore(b.getInt32(0), result);
     llvm::Function* function = b.GetInsertBlock()->getParent();
     llvm::BasicBlock* endBB = llvm::BasicBlock::Create(ctx.context, "invoke_end", function);
-    llvm::Value* vtable = isDynamic ? emitVTable(thisPtr, className, false, ctx) : nullptr;
+    llvm::Value* vtable = isDynamic ? emitObjectType(thisPtr, ctx) : nullptr;
     bool found = false;
     for (const auto& candidate : classes) {
         // 4. 参数数量与类型均匹配的方法按名字分发
         auto* nextClassBB = llvm::BasicBlock::Create(ctx.context, "invoke_next_class", function);
         if (vtable) {
             auto* classBB = llvm::BasicBlock::Create(ctx.context, "invoke_class", function);
-            b.CreateCondBr(b.CreateICmpEQ(vtable, getVTable(candidate, ctx)), classBB, nextClassBB);
+            b.CreateCondBr(b.CreateICmpEQ(vtable, getClassType(candidate, ctx)), classBB, nextClassBB);
             b.SetInsertPoint(classBB);
         }
         for (const auto& name : classMethodNames[candidate]) {
@@ -303,9 +310,8 @@ llvm::Value* InvokeExpr::codeGen(CodeGenContext& ctx) const
             }
             if (!matches) continue;
             found = true;
-            llvm::Value* isMatch = b.CreateCall(runtimeFn(ctx, "vlang_string_eq", i32Ty, { ptrTy, i32Ty, ptrTy, i32Ty }),
-                { stringData(nameVal, ctx), stringLen(nameVal, ctx),
-                  b.CreateGlobalString(name, ".invoke_name"), b.getInt32(static_cast<uint32_t>(name.size())) });
+            llvm::Value* isMatch = b.CreateCall(runtimeFn(ctx, "vlang_string_eq", i32Ty, { ptrTy, ptrTy }),
+                { nameVal, stringLiteral(name, ctx) });
             auto* callBB = llvm::BasicBlock::Create(ctx.context, "invoke_call_" + name, function);
             auto* nextBB = llvm::BasicBlock::Create(ctx.context, "invoke_next", function);
             b.CreateCondBr(b.CreateIsNotNull(isMatch), callBB, nextBB);

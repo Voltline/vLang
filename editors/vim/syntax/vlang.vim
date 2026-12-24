@@ -11,7 +11,7 @@ set cpo&vim
 syn keyword vlangConditional  if else select case default
 syn keyword vlangRepeat       while for in
 syn keyword vlangStatement    break continue return defer try spawn
-syn keyword vlangKeyword      func let import extern extends override new delete
+syn keyword vlangKeyword      func let import extern extends override new weak
 syn keyword vlangStructure    class enum nextgroup=vlangTypeName skipwhite
 syn keyword vlangType         int i64 bool byte void float string
 syn keyword vlangContainer    vector map deque queue channel

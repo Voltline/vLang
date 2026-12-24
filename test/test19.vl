@@ -2,11 +2,11 @@ func to_float(x: int) -> float {
     return x + 1;
 }
 
-func make_nil() -> *int {
+func make_nil() -> int {
     return nil;
 }
 
-func accept_ptr(p: *int) {
+func accept_ptr(p: int) {
     if (p == nil) {
         println(42);
     };
@@ -20,9 +20,9 @@ func main() {
     let v: float = main_helper(2);
     println(v);
 
-    let p: *int = nil;
+    let p: int = nil;
     accept_ptr(p);
 
-    let q: *int = make_nil();
+    let q: int = make_nil();
     accept_ptr(q);
 }

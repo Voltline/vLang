@@ -60,7 +60,7 @@ llvm::Value* ExternFuncDecl::codeGen(CodeGenContext& ctx) const
         return existing;
     }
 
-    auto* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
+    auto* i8PtrTy = llvm::PointerType::getUnqual(ctx.context);
     std::vector<llvm::Type*> argTypes;
     if (params) {
         for (const auto& p : params->params) {
@@ -120,11 +120,8 @@ void Program::print(int indent) const
 
 llvm::Value* Program::codeGen(CodeGenContext& ctx) const  
 {
-    // 声明字符串运行时辅助函数
+    // 声明运行时函数
     ensureStringRuntimeDeclared(ctx);
-
-    // 声明 GC 运行时函数
-    ensureGCRuntimeDeclared(ctx);
 
     // 先建立全部类型与函数声明，使各文件中的类与函数可以互相引用，再生成代码体
     std::vector<const Program*> units;
@@ -150,8 +147,7 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
 
     // C 入口 main(int argc, char** argv)
     auto* i32Ty = llvm::Type::getInt32Ty(ctx.context);
-    auto* i8PtrTy = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx.context), 0);
-    auto* i8PtrPtrTy = llvm::PointerType::get(i8PtrTy, 0);
+    auto* i8PtrPtrTy = llvm::PointerType::getUnqual(ctx.context);
     llvm::FunctionType* funcType = llvm::FunctionType::get(i32Ty, {i32Ty, i8PtrPtrTy}, false);
     llvm::Function* mainFunc = llvm::Function::Create(funcType, llvm::Function::ExternalLinkage, "main", ctx.module);
 
@@ -169,8 +165,13 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
         ctx.builder.CreateCall(ctx.module.getFunction("vlang_os_init_args"), {argcArg, argvArg});
     }
 
-    // GC 初始化
-    ctx.builder.CreateCall(ctx.module.getFunction("vlang_gc_init"), {});
+    // 运行时初始化（分配器、panic 输出、环回收）。引用 __vlang_abi_v1：运行时的 ABI 版本不符时链接失败
+    {
+        auto* abi = new llvm::GlobalVariable(ctx.module, i32Ty, true, llvm::GlobalValue::ExternalLinkage,
+                                             nullptr, "__vlang_abi_v1");
+        ctx.builder.CreateLoad(i32Ty, abi, true, "abi");
+        ctx.builder.CreateCall(ctx.module.getFunction("vlang_runtime_init"), {});
+    }
 
     // 线程池初始化
     {
@@ -201,8 +202,8 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
     ctx.builder.CreateCall(ctx.module.getFunction("vlang_thread_pool_shutdown"), {});
     emitScopeCleanup(ctx);
 
-    // GC 关闭（运行最终回收）
-    ctx.builder.CreateCall(ctx.module.getFunction("vlang_gc_shutdown"), {});
+    // 运行时关闭（最终的环回收）
+    ctx.builder.CreateCall(ctx.module.getFunction("vlang_runtime_shutdown"), {});
 
     // 返回退出码
     ctx.builder.CreateRet(exitCode);

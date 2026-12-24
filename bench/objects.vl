@@ -1,0 +1,24 @@
+// 对象存进容器、作为参数传递、方法调用
+class Point {
+    let x: int;
+    let y: int;
+    Point(a: int, b: int) { this.x = a; this.y = b; }
+    func add(o: Point) -> Point { return new Point(this.x + o.x, this.y + o.y); }
+}
+func dist(p: Point) -> int { return p.x * p.x + p.y * p.y; }
+func main() {
+    let total = 0;
+    for (let round = 0; round < 20; round += 1) {
+        let pts: vector<Point>;
+        for (let i = 0; i < 100000; i += 1) {
+            pts.push(new Point(i, round));
+        }
+        let acc = new Point(0, 0);
+        for (let i = 0; i < pts.len(); i += 1) {
+            acc = acc.add(pts[i]);
+            total += dist(pts[i]) % 7;
+        }
+        total += acc.x % 1000;
+    }
+    println(total);
+}

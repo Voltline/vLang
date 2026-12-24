@@ -67,6 +67,11 @@ std::string replacementHint(const std::string& name)
         { "os.getenv", "os.env(name)" }, { "os.getpid", "os.pid()" }, { "os.getcwd", "os.cwd()" },
         { "os.file_size", "os.stat(path) 的 size" }, { "os.spawn", "os.run([...])" },
         { "os.read_stdin", "os.stdin().read_all()" },
+        { "gc_collect", "collect_cycles()" }, { "gc_count", "live_objects()" }, { "gc_stats", "memory_stats()" },
+        { "gc_bytes", "live_bytes()" }, { "gc_threshold", "cycle_threshold()" },
+        { "gc_set_threshold", "set_cycle_threshold(n)" }, { "gc_pause", "pause_cycles()" },
+        { "gc_resume", "resume_cycles()" }, { "gc_total_allocs", "total_allocs()" },
+        { "gc_total_collections", "total_collections()" }, { "gc_total_freed", "total_freed()" },
     };
     auto it = hints.find(name);
     return it == hints.end() ? "" : "（已删除，请使用 " + it->second + "）";
@@ -153,18 +158,18 @@ void SemanticAnalyzer::registerBuiltins()
                               const std::vector<TypeInfo>& params, const TypeInfo& returnType) {
         addBuiltin(*rootScope, name, llvmName, params, returnType);
     };
-    // GC 监测函数（统计值为 i64，由代码生成截断）
-    declareBuiltin("gc_stats",     "vlang_gc_stats",     {}, voidType);
-    declareBuiltin("gc_count",     "vlang_gc_count",     {}, intType);
-    declareBuiltin("gc_bytes",     "vlang_gc_bytes",     {}, intType);
-    declareBuiltin("gc_threshold", "vlang_gc_threshold", {}, intType);
-    declareBuiltin("gc_set_threshold", "vlang_gc_set_threshold", {intType}, voidType);
-    declareBuiltin("gc_total_allocs",     "vlang_gc_total_allocs",     {}, intType);
-    declareBuiltin("gc_total_collections","vlang_gc_total_collections",{}, intType);
-    declareBuiltin("gc_total_freed",      "vlang_gc_total_freed",      {}, intType);
-    declareBuiltin("gc_collect",   "vlang_gc_collect",   {}, voidType);
-    declareBuiltin("gc_pause",     "vlang_gc_pause",     {}, voidType);
-    declareBuiltin("gc_resume",    "vlang_gc_resume",    {}, voidType);
+    // 内存监测与环回收（统计值为 i64，由代码生成截断）
+    declareBuiltin("memory_stats",      "vlang_memory_stats",      {}, voidType);
+    declareBuiltin("live_objects",      "vlang_live_objects",      {}, intType);
+    declareBuiltin("live_bytes",        "vlang_live_bytes",        {}, intType);
+    declareBuiltin("total_allocs",      "vlang_total_allocs",      {}, intType);
+    declareBuiltin("total_freed",       "vlang_total_freed",       {}, intType);
+    declareBuiltin("total_collections", "vlang_total_collections", {}, intType);
+    declareBuiltin("cycle_threshold",   "vlang_cycle_threshold",   {}, intType);
+    declareBuiltin("set_cycle_threshold", "vlang_set_cycle_threshold", {i64Type}, voidType);
+    declareBuiltin("collect_cycles",    "vlang_collect_cycles",    {}, voidType);
+    declareBuiltin("pause_cycles",      "vlang_pause_cycles",      {}, voidType);
+    declareBuiltin("resume_cycles",     "vlang_resume_cycles",     {}, voidType);
     // 供内建源码使用
     declareBuiltin("__parse_int",  "vlang_parse_int",    {stringType}, i64Type);
     declareBuiltin("__last_ok",    "vlang_last_ok",      {}, boolType);
@@ -477,10 +482,6 @@ void SemanticAnalyzer::registerClass(ClassDecl& cls)
         layout = classFieldLayouts[base];
         methodNames = classMethodNames[base];
         impls = classMethodImpls[base];
-    } else if (isPolymorphic(name)) {
-        TypeInfo vtable(SymbolKind::Int, {}, 0, false, vtableFieldName);
-        vtable.intBits = 64;
-        layout.emplace_back(vtableFieldName, vtable);
     }
 
     std::vector<std::string> ownFields;
@@ -1492,7 +1493,9 @@ static const std::map<std::string, std::pair<size_t, size_t>>* builtinMethods(Sy
         {"substr", {2, 2}}, {"find", {1, 1}}, {"char_at", {1, 1}}, {"to_upper", {0, 0}}, {"to_lower", {0, 0}},
         {"replace", {2, 2}}, {"contains", {1, 1}}, {"len", {0, 0}}, {"trim", {0, 0}}, {"split", {1, 1}}
     };
+    static const Methods weakMethods{ {"get", {0, 0}} };
     switch (kind) {
+    case SymbolKind::Weak:    typeName = "weak";    return &weakMethods;
     case SymbolKind::Vector:  typeName = "vector";  return &vectorMethods;
     case SymbolKind::Map:     typeName = "map";     return &mapMethods;
     case SymbolKind::Deque:   typeName = "deque";   return &dequeMethods;
@@ -1678,7 +1681,7 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
             }
         } else if (!isContainer && !isPointer) {
             if (type.kind != SymbolKind::Invalid) {
-                reportError(*subscript, "只有数组、容器、字符串与 new T[n] 可以使用下标，实际为 " + describeType(type) + name);
+                reportError(*subscript, "只有数组、容器与字符串可以使用下标，实际为 " + describeType(type) + name);
             }
         } else if (subscript->subscript.size() != 1) {
             reportError(*subscript, "容器或指针的下标访问只允许一个索引");

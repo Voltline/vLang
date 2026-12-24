@@ -1,0 +1,22 @@
+// 环形垃圾：双向链表，只能靠环回收（旧实现靠追踪式 GC）
+class Node {
+    let prev: Node;
+    let next: Node;
+    let v: int;
+}
+func main() {
+    let total = 0;
+    for (let round = 0; round < 2000; round += 1) {
+        let head = new Node();
+        let cur = head;
+        for (let i = 0; i < 5000; i += 1) {
+            let n = new Node();
+            n.v = i;
+            n.prev = cur;
+            cur.next = n;
+            cur = n;
+        }
+        total += cur.v;
+    }
+    println(total);
+}

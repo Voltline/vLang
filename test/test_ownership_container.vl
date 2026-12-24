@@ -2,9 +2,9 @@
 class Node {
     let id: int;
     let tag: string;
-    let kids: vector<*Node>;
+    let kids: vector<Node>;
     Node(id: int) { this.id = id; this.tag = f"t{id}"; }
-    func add(n: *Node) { this.kids.push(n); }
+    func add(n: Node) { this.kids.push(n); }
 }
 
 class Holder {
@@ -14,7 +14,7 @@ class Holder {
 }
 
 func garbage(n: int) {
-    for (let i = 0; i < n; i += 1) { let t: *Node = new Node(i); t.add(new Node(i)); }
+    for (let i = 0; i < n; i += 1) { let t: Node = new Node(i); t.add(new Node(i)); }
 }
 
 func build(n: int) -> vector<int> {
@@ -40,7 +40,7 @@ func main() -> int {
     v = build(2);
     println(v.len(), w.len());
 
-    let h: *Holder = new Holder();
+    let h: Holder = new Holder();
     h.replace(w);
     h.items.push(1);
     let names = h.names;
@@ -48,7 +48,7 @@ func main() -> int {
     names["a"] += 2;
     println(w.len(), h.items.len(), h.names.get("a"));
 
-    let onStack: Holder;
+    let onStack = new Holder();
     onStack.replace(build(3));
     onStack.replace(build(6));
     println(onStack.items.len());
@@ -64,12 +64,12 @@ func main() -> int {
     groups["x"].push("two");
     println(groups["x"].len(), groups["x"].get(1));
 
-    let live: vector<*Node>;
-    let byName: map<string, *Node>;
-    let dq: deque<*Node>;
-    let qu: queue<*Node>;
+    let live: vector<Node>;
+    let byName: map<string, Node>;
+    let dq: deque<Node>;
+    let qu: queue<Node>;
     for (let i = 0; i < 50; i += 1) {
-        let n: *Node = new Node(i);
+        let n: Node = new Node(i);
         n.add(new Node(i + 1000));
         live.push(n);
         byName.set(f"n{i}", new Node(i + 2000));
@@ -77,7 +77,7 @@ func main() -> int {
         qu.push(new Node(i + 4000));
         garbage(200);
     }
-    gc_collect();
+    collect_cycles();
     let ok = 1;
     for (let i = 0; i < 50; i += 1) {
         if (live[i].id != i || live[i].kids.get(0).tag != f"t{i + 1000}") { ok = 0; }
