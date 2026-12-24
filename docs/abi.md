@@ -90,6 +90,10 @@ typedef struct VlangHeader {        // 位于 ref - 16
 | `map`、`deque`、`queue`、`channel` | 引用，载荷不公开 | 8 |
 | `error` | 引用（`error` 类的对象），成功时是 `NULL` | 8 |
 | 多返回值、元组 `(A, B)` | C 结构体 `{A; B;}`，按值传递和返回 | — |
+| `struct`、`union`、定长数组 `[N]T` | 按 C 规则布局的值类型；含受管字段时生成 `VALUE`（kind = 12）类型描述 | — |
+| 无负载 `enum` | 底层整数类型（默认 `i32`） | 同底层整数 |
+| 带负载 `enum` | `{ u32 tag; payload }`，负载按最大对齐排列；含受管字段时生成 `VALUE` 类型描述 | — |
+| `span<T>` / `span<readonly T>` | `VlangSpan { void* ptr; uint64_t len; void* owner; }`，仅作参数与局部变量 | 24 |
 
 ### 字符串
 
@@ -116,7 +120,7 @@ typedef struct VlangBuffer {   // 头部之后 32 字节，然后是元素
 } VlangBuffer;
 ```
 
-缓冲区本身是计数对象，留给 Phase 3 的切片 `{ptr, len, owner}` 共享。`vector` 只在持有缓冲区的唯一引用时才写入它。
+缓冲区本身是计数对象，供 `span<T>` 共享。`vector` 通过 `get`/`set` 直接写入共享缓冲区，仅在扩容、缩小或 `clear` 且引用数 > 1 时更换缓冲区，避免破坏活跃 `span` 看到的元素。
 
 ## 6. 函数值
 
