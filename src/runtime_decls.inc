@@ -6,6 +6,7 @@
 { "vlang_set_allocator", 'v', "p" },
 { "vlang_weak_new", 'p', "p" },
 { "vlang_weak_load", 'p', "p" },
+{ "vlang_interface_methods", 'p', "pp" },
 { "vlang_string_new", 'p', "pl" },
 { "vlang_string_from_cstr", 'p', "p" },
 { "vlang_string_len", 'l', "p" },

@@ -1,0 +1,5 @@
+// 应当报错：类型实参没有实现约束要求的接口
+interface Shape { func area() -> f64; }
+class A { func area() -> f64 { return 1.0; } }
+func f<T: Shape>(x: T) -> f64 { return x.area(); }
+func main() { f(new A()); }

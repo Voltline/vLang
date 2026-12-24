@@ -118,6 +118,11 @@ TypeInfo rawPtrElemType(const TypeInfo& type);
 bool isStringType(const TypeInfo& type);
 bool isContainerType(const TypeInfo& type);
 bool isSyncType(const TypeInfo& type);
+// 接口类型的值是对象引用；类（含父类）声明了 implements 才实现接口
+bool isInterfaceType(const TypeInfo& type);
+llvm::Constant* interfaceId(const std::string& iface, CodeGenContext& ctx);
+bool implementsInterface(const std::string& cls, const std::string& iface);
+std::vector<std::string> allInterfaces(const std::string& cls);
 // 声明全部运行时函数（来自 runtime_decls.inc）
 void declareRuntime(CodeGenContext& ctx);
 bool isAutoCreatedType(const TypeInfo& type);

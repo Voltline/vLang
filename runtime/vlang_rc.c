@@ -261,7 +261,7 @@ static void weak_cell_drop(void* payload) {
 }
 
 static const VlangType weak_cell_type = {
-    VLANG_ABI_VERSION, VLANG_KIND_WEAK, sizeof(WeakCell), 8, weak_cell_drop, 0, 0, "weak", 0, 0, 0, {0}};
+    VLANG_ABI_VERSION, VLANG_KIND_WEAK, sizeof(WeakCell), 8, weak_cell_drop, 0, 0, "weak", 0, 0, 0, 0, {0}};
 
 void* vlang_weak_new(void* ref) {
     if (!ref) return 0;
@@ -288,6 +288,16 @@ void* vlang_weak_new(void* ref) {
     }
     weak_unlock();
     return cell;
+}
+
+/* Method table of the interface iface on an object of type t. The compiler only emits the call
+ * when the static type guarantees the object implements it. */
+void* const* vlang_interface_methods(const VlangType* t, const void* iface) {
+    for (const VlangInterfaceEntry* e = t->interfaces; e && e->iface; ++e) {
+        if (e->iface == iface) return e->methods;
+    }
+    vlang_panic("object does not implement the interface");
+    return 0;
 }
 
 void* vlang_weak_load(const void* cell_ref) {
@@ -343,7 +353,7 @@ static void ref_trace(void* slot, VlangVisitFn visit, void* ctx) {
 }
 
 #define SLOT_TYPE(var, kind, size, drop, copy, trace, name) \
-    const VlangType var = {VLANG_ABI_VERSION, kind, size, size, drop, copy, trace, name, 0, 0, 0, {0}}
+    const VlangType var = {VLANG_ABI_VERSION, kind, size, size, drop, copy, trace, name, 0, 0, 0, 0, {0}}
 
 SLOT_TYPE(vlang_type_ref, VLANG_KIND_REF, sizeof(void*), ref_drop, ref_copy, ref_trace, "ref");
 SLOT_TYPE(vlang_type_ref_acyclic, VLANG_KIND_REF, sizeof(void*), ref_drop, ref_copy, 0, "ref");

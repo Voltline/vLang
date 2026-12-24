@@ -1,0 +1,4 @@
+// 应当报错：实现的签名与接口不一致
+interface Shape { func area() -> f64; }
+class A implements Shape { func area() -> int { return 1; } }
+func main() {}

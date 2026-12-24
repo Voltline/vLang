@@ -85,6 +85,15 @@ void expectType(const ASTNode& node, const TypeInfo& targetType, Expr* expr)
     if (expr && isPointerLike(targetType) && isZeroLiteral(expr)) {
         reportWarningAt(node, "语义分析", "建议使用 nil 表示空指针，而非 0");
     }
+    if (expr && isInterfaceType(targetType)) {
+        TypeInfo srcType = evaluateExprType(expr);
+        if (srcType.kind == SymbolKind::Class && srcType.pointerLevel == 0 && !srcType.className.empty()
+            && implementsInterface(srcType.className, targetType.className)) {
+            reportErrorAt(node, "语义分析", "struct " + describeType(srcType) + " 是值类型，不能当作接口值 "
+                                           + describeType(targetType) + " 使用；需要接受多种实现时可以写泛型约束 <T: "
+                                           + describeType(targetType) + ">");
+        }
+    }
     if (expr && isSpanType(targetType)) {
         TypeInfo srcType = evaluateExprType(expr);
         if (isSpanType(srcType) && spanElemType(srcType).isReadonly && !spanElemType(targetType).isReadonly) {
@@ -508,6 +517,15 @@ void SemanticAnalyzer::declareModule(Program& module)
         info.declEndCol = cd->endColumn > 0 ? cd->endColumn : cd->column;
         declareSymbol(name, info);
     }
+    for (auto& iface : module.interfaces) {
+        iface->scope = currentScope;
+        const std::string shortName = iface->name;
+        if (isTaken(*iface, shortName, "接口")) continue;
+        iface->name = prefix + shortName;
+        declareSymbol(shortName, SymbolInfo{ SymbolKind::Class, iface->name });
+        interfaceDecls[iface->name] = iface.get();
+        interfaceMethods[iface->name]; // 方法在 registerClasses 开始时解析
+    }
     for (auto& cls : module.classes) {
         const std::string shortName = cls->name->ident;
         cls->scope = currentScope;
@@ -603,6 +621,7 @@ void SemanticAnalyzer::linkImports(Program& module)
             }
         }
         for (const auto& cd : import.module->constDecls) expose(cd->name->ident);
+        for (const auto& iface : import.module->interfaces) expose(lastSegment(iface->name));
     }
 }
 
@@ -716,6 +735,25 @@ void SemanticAnalyzer::resolveParams(const ParamList* params)
 // 解析继承关系，并按父类在前的顺序登记全部类
 void SemanticAnalyzer::registerClasses(const std::vector<Program*>& modules)
 {
+    // 接口的方法签名先于类解析：类登记时要检查是否实现了接口
+    for (auto* module : modules) {
+        enterModule(*module);
+        for (auto& iface : module->interfaces) {
+            if (interfaceDecls[iface->name] != iface.get()) continue;
+            auto& methods = interfaceMethods[iface->name];
+            auto& returns = classMethodReturnTypes[iface->name];
+            for (auto& method : iface->methods) {
+                resolveParams(method->params.get());
+                resolveType(*method, method->returnType, true);
+                if (returns.count(method->name)) {
+                    reportError(*method, "接口方法重定义：" + method->name);
+                    continue;
+                }
+                methods.push_back({ method->name, paramTypesOf(method->params.get()), method->returnType });
+                returns[method->name] = method->returnType;
+            }
+        }
+    }
     std::vector<ClassDecl*> classes;
     for (auto* module : modules) {
         enterModule(*module);
@@ -753,6 +791,8 @@ void SemanticAnalyzer::registerClasses(const std::vector<Program*>& modules)
         classes.push_back(classInstances[i].cls.get());
     }
     checkClassLayouts(classes);
+    for (const auto& check : deferredConstraints) checkConstraints(check);
+    deferredConstraints.clear();
 }
 
 // 按父类在前的顺序登记一个类
@@ -786,7 +826,13 @@ std::string SemanticAnalyzer::resolveBaseClass(ClassDecl& cls)
         }
         return base.className;
     }
-    if (SymbolInfo* base = resolveClass(baseName)) return base->className;
+    if (SymbolInfo* base = resolveClass(baseName)) {
+        if (interfaceMethods.count(base->className)) {
+            reportError(*cls.baseClass, baseName + " 是接口，请写作 implements " + baseName);
+            return "";
+        }
+        return base->className;
+    }
     if (SymbolInfo* templ = moduleScope->lookup(baseName); templ && templ->genericClass) {
         reportError(*cls.baseClass, baseName + " 是泛型类型，需要写出类型实参，例如 " + baseName + "<int>");
     } else {
@@ -876,6 +922,37 @@ void SemanticAnalyzer::registerClass(ClassDecl& cls)
         info.methodReturnTypes[methodName] = method->returnType;
     }
     classMethodReturnTypes[name] = info.methodReturnTypes;
+
+    // implements：检查每个接口方法都有签名一致的实现（可以继承自父类）
+    for (const auto& ifaceName : cls.interfaces) {
+        SymbolInfo* symbol = resolveClass(ifaceName->ident);
+        if (!symbol || !interfaceMethods.count(symbol->className)) {
+            reportError(*ifaceName, (symbol ? ifaceName->ident + " 不是接口" : "未知的接口：" + ifaceName->ident)
+                                    + "；implements 后只能写接口");
+            continue;
+        }
+        const std::string& iface = symbol->className;
+        auto& list = classInterfaces[name];
+        if (std::find(list.begin(), list.end(), iface) != list.end()) {
+            reportError(*ifaceName, "重复实现接口：" + ifaceName->ident);
+            continue;
+        }
+        list.push_back(iface);
+        for (const auto& m : interfaceMethods[iface]) {
+            const std::string wanted = makeFuncType(m.returnType, m.params).className;
+            auto params = info.methodParamTypes.find(m.name);
+            if (params == info.methodParamTypes.end()) {
+                reportError(cls, std::string(cls.isStruct ? "struct " : "类 ") + name + " 声明实现 " + ifaceName->ident
+                                 + "，但缺少方法 " + m.name + "：" + wanted);
+                continue;
+            }
+            const std::string actual = makeFuncType(info.methodReturnTypes[m.name], params->second).className;
+            if (actual != wanted) {
+                reportError(cls, name + "." + m.name + " 与接口 " + ifaceName->ident + " 的签名不一致：接口为 " + wanted
+                                 + "，此处为 " + actual);
+            }
+        }
+    }
 
     // 构造函数按参数数量重载
     auto& arities = classCtorArities[name];
@@ -2274,6 +2351,7 @@ SymbolInfo* SemanticAnalyzer::analyzeGenericCall(const ASTNode& call, const std:
         }
         typeArgs.push_back(it->second);
     }
+    if (!checkConstraints({ &call, name, tmpl.typeParams, typeArgs, tmpl.scope })) return nullptr;
     SymbolInfo* instance = instantiateFunc(call, generic, typeArgs);
     if (!instance) return nullptr;
     for (size_t i = 0; i < argCount; ++i) expectType(call, instance->paramTypes[i], args->args[i].get());
@@ -2312,7 +2390,7 @@ SymbolInfo* SemanticAnalyzer::instantiateFunc(const ASTNode& node, SymbolInfo& g
         return nullptr;
     }
     std::unique_ptr<Program> parsed = parseSnippet(tmpl.fileId, paddedSourceRange(tmpl.fileId, tmpl.lineno, tmpl.column,
-                                                                                    tmpl.endLine, tmpl.endColumn));
+                                                                                    tmpl.declEndLine, tmpl.declEndColumn));
     if (!parsed || parsed->functions.size() != 1) {
         reportError(node, "无法实例化 " + desc);
         return nullptr;
@@ -2350,6 +2428,36 @@ SymbolInfo* SemanticAnalyzer::instantiateFunc(const ASTNode& node, SymbolInfo& g
     return symbol;
 }
 
+bool SemanticAnalyzer::checkConstraints(const ConstraintCheck& check)
+{
+    bool ok = true;
+    for (size_t i = 0; i < check.params.size() && i < check.args.size(); ++i) {
+        if (check.params[i].typeParams.empty()) continue;
+        TypeInfo constraint = check.params[i].typeParams[0];
+        Scope* savedModule = std::exchange(moduleScope, check.scope);
+        Scope* savedCurrent = std::exchange(currentScope, check.scope);
+        resolveType(*check.node, constraint);
+        moduleScope = savedModule;
+        currentScope = savedCurrent;
+        if (!isInterfaceType(constraint)) {
+            reportError(*check.node, "类型参数 " + check.params[i].className + " 的约束必须是接口，"
+                                     + describeType(constraint) + " 不是接口");
+            ok = false;
+            continue;
+        }
+        const TypeInfo& arg = check.args[i];
+        const bool isClass = arg.kind == SymbolKind::Class && !isTupleType(arg) && !isFuncValueType(arg)
+                             && (arg.pointerLevel == 1 || structTypeNames.count(arg.className));
+        if (!isClass || !implementsInterface(arg.className, constraint.className)) {
+            reportError(*check.node, check.name + " 的类型参数 " + check.params[i].className + " 要求实现接口 "
+                                     + describeType(constraint) + "，" + describeType(arg) + " 没有声明 implements "
+                                     + describeType(constraint));
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 std::string SemanticAnalyzer::instantiateClass(const ASTNode& node, const ClassDecl& tmpl, const std::vector<TypeInfo>& typeArgs)
 {
     const std::string& templName = tmpl.name->ident; // 带模块前缀的唯一名称
@@ -2357,12 +2465,20 @@ std::string SemanticAnalyzer::instantiateClass(const ASTNode& node, const ClassD
     const std::string shortName = dot == std::string::npos ? templName : templName.substr(dot + 1);
     const std::string desc = instanceName(templName, typeArgs);
     if (auto it = classInstanceNames.find(desc); it != classInstanceNames.end()) return it->second;
+    {
+        ConstraintCheck check{ &node, templName, tmpl.typeParams, typeArgs, tmpl.scope };
+        if (!classesRegistered) {
+            deferredConstraints.push_back(std::move(check));
+        } else if (!checkConstraints(check)) {
+            return "";
+        }
+    }
     if (classInstances.size() > 2000) {
         reportError(node, "泛型实例过多（可能是无限递归的实例化）：" + desc);
         return "";
     }
     std::unique_ptr<Program> parsed = parseSnippet(tmpl.fileId, paddedSourceRange(tmpl.fileId, tmpl.lineno, tmpl.column,
-                                                                                    tmpl.endLine, tmpl.endColumn));
+                                                                                    tmpl.declEndLine, tmpl.declEndColumn));
     if (!parsed || parsed->classes.size() != 1) {
         reportError(node, "无法实例化 " + desc);
         return "";
@@ -2752,6 +2868,27 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
         return;
     }
 
+    if (isInterfaceType(targetType)) {
+        // 接口值：按对象的实际类型分发
+        const auto& methods = interfaceMethods[targetType.className];
+        auto m = std::find_if(methods.begin(), methods.end(), [&](const auto& x) { return x.name == name; });
+        analyzeArgs(call, call.args.get(), m != methods.end() ? &m->params : nullptr);
+        if (m == methods.end()) {
+            std::vector<std::string> mnames;
+            for (const auto& x : methods) mnames.push_back(x.name);
+            const std::string sug = bestSuggestion(name, mnames);
+            if (!sug.empty()) {
+                reportErrorWithFixIt(*call.method, "语义分析", "接口 " + targetType.className + " 没有方法：" + name
+                                                              + "（您是否想写 '" + sug + "'？）", sug);
+            } else {
+                reportError(*call.method, "接口 " + targetType.className + " 没有方法：" + name);
+            }
+        } else if (argCount != m->params.size()) {
+            reportError(call, "方法参数数量不匹配：" + name + " 需要 " + std::to_string(m->params.size()) + " 个参数，实际为 "
+                              + std::to_string(argCount) + " 个");
+        }
+        return;
+    }
     auto known = classSymbols.find(targetType.className);
     SymbolInfo* cls = known == classSymbols.end() ? nullptr : known->second;
     if (cls && targetType.pointerLevel <= 1 && !cls->methodParamTypes.count(name)) {
@@ -3260,6 +3397,11 @@ void SemanticAnalyzer::analyzeNew(NewExpr& expr)
         reportError(expr, templ && templ->genericClass
                               ? expr.className->ident + " 是泛型类型，请写出类型实参，例如 new " + expr.className->ident + "<int>()"
                               : "未知的类：" + expr.className->ident);
+        return;
+    }
+    if (interfaceMethods.count(cls->className)) {
+        analyzeArgs(expr, expr.args.get(), nullptr);
+        reportError(expr, expr.className->ident + " 是接口，不能创建对象；请创建实现它的类");
         return;
     }
     if (structTypeNames.count(cls->className)) {

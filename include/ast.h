@@ -141,6 +141,15 @@ extern std::unordered_map<std::string, std::vector<std::string>> classChildren;
 // 类名 → 方法名 → 实现该方法的 LLVM 函数名（含继承而来的方法）
 extern std::unordered_map<std::string, std::unordered_map<std::string, std::string>> classMethodImpls;
 extern std::unordered_map<std::string, std::vector<size_t>> classCtorArities;
+// 接口：唯一名称 → 方法（按声明顺序，即接口方法表中的下标）
+struct InterfaceMethodInfo {
+    std::string name;
+    std::vector<TypeInfo> params;
+    TypeInfo returnType;
+};
+extern std::unordered_map<std::string, std::vector<InterfaceMethodInfo>> interfaceMethods;
+// 类或 struct → 它直接声明实现的接口（继承而来的不在其中）
+extern std::unordered_map<std::string, std::vector<std::string>> classInterfaces;
 
 // 正在解析 / 分析的源文件编号，节点创建时记录，供报错定位
 extern int currentFileId;
@@ -216,6 +225,27 @@ struct ImportDecl
 };
 
 // 程序节点：一个源文件
+// 接口中的方法声明：只有签名
+struct InterfaceMethod: public ASTNode
+{
+    std::string name;
+    std::unique_ptr<ParamList> params; // Nullable
+    TypeInfo returnType;
+
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext&) const override { return nullptr; }
+};
+
+// interface Shape { func area() -> float; }
+struct InterfaceDecl: public ASTNode
+{
+    std::string name; // 声明阶段之后为全局唯一的名称
+    std::vector<std::unique_ptr<InterfaceMethod>> methods;
+
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext&) const override { return nullptr; }
+};
+
 struct Program: public ASTNode
 {
     std::unique_ptr<IdentExpr> name;
@@ -227,6 +257,7 @@ struct Program: public ASTNode
     std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs;
     std::vector<std::unique_ptr<Func>> functions;
     std::vector<std::unique_ptr<DeclareStmt>> constDecls;
+    std::vector<std::unique_ptr<InterfaceDecl>> interfaces;
 
     Program(std::unique_ptr<IdentExpr> name,
             std::vector<ImportDecl> imports,
@@ -321,6 +352,8 @@ struct ClassDecl: public ASTNode
     std::unique_ptr<DtorDecl> dtor;
     std::vector<TypeInfo> typeParams;   // 泛型类型参数（同 Func::typeParams）；为空表示普通类型
     std::vector<TypeInfo> baseTypeArgs; // extends Base<T> 中父类的类型实参
+    std::vector<std::unique_ptr<IdentExpr>> interfaces; // implements 后列出的接口
+    int declEndLine = 0, declEndColumn = 0; // 整个声明的结束位置（泛型实例化时重新解析）
 
     ClassDecl(std::unique_ptr<IdentExpr> name,
               std::unique_ptr<IdentExpr> baseClass,
@@ -353,6 +386,7 @@ struct Func: public Stmt
     std::string linkName;
     // 泛型函数的类型参数：className 为参数名，typeParams[0]（若有）为约束；为空表示普通函数
     std::vector<TypeInfo> typeParams;
+    int declEndLine = 0, declEndColumn = 0; // 整个声明的结束位置（泛型实例化时重新解析）
 
     Func(std::unique_ptr<IdentExpr> name, std::unique_ptr<ParamList> params, std::unique_ptr<StmtList> stmts, std::unique_ptr<Expr> return_value, TypeInfo returnType = TypeInfo{ SymbolKind::Int, {} });
 

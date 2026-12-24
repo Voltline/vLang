@@ -1000,6 +1000,30 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
         return trackOwned(ref, type.typeParams[0], ctx);
     }
 
+    if (isInterfaceType(type)) {
+        // 接口值：在对象类型描述符的接口表中找到该接口的方法表，按方法下标调用
+        const auto& methods = interfaceMethods[type.className];
+        const auto slot = static_cast<uint64_t>(
+            std::find_if(methods.begin(), methods.end(), [&](const auto& m) { return m.name == method->ident; }) - methods.begin());
+        if (slot >= methods.size()) return nullptr;
+        llvm::Value* thisPtr = emitObjectPointer(target.get(), ctx);
+        if (!thisPtr) return nullptr;
+        emitNilCheck(thisPtr, *this, ctx);
+        thisPtr = stabilize(thisPtr, target.get(), true, ctx);
+        std::vector<llvm::Value*> callArgs{ thisPtr };
+        if (!emitArguments(*this, args.get(), methods[slot].params, callArgs, ctx)) return nullptr;
+        auto& b = ctx.builder;
+        auto* ptrTy = b.getPtrTy();
+        llvm::Value* table = b.CreateCall(
+            runtimeFn(ctx, "vlang_interface_methods", ptrTy, { ptrTy, ptrTy }),
+            { emitObjectType(thisPtr, ctx), interfaceId(type.className, ctx) }, "itable");
+        llvm::Value* code = b.CreateLoad(ptrTy, b.CreateConstInBoundsGEP1_64(ptrTy, table, slot), "iface.method");
+        std::vector<llvm::Type*> argTypes{ ptrTy };
+        for (const auto& p : methods[slot].params) argTypes.push_back(typeInfoToLLVMType(p, ctx.context, true));
+        auto* fnType = llvm::FunctionType::get(returnLLVMType(methods[slot].returnType, ctx), argTypes, false);
+        return finishCall(b.CreateCall(fnType, code, callArgs), evaluateExprType(this), ctx);
+    }
+
     const std::string& impl = classMethodImpls[type.className][method->ident];
     llvm::Function* callee = ctx.module.getFunction(impl);
     if (type.kind != SymbolKind::Class || !callee) {

@@ -119,6 +119,17 @@ void Program::print(int indent) const
     }
 }
 
+void InterfaceMethod::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "InterfaceMethod(" << name << ")" << std::endl;
+}
+
+void InterfaceDecl::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "Interface(" << name << ")" << std::endl;
+    for (const auto& method : methods) method->print(indent + 2);
+}
+
 llvm::Value* Program::codeGen(CodeGenContext& ctx) const  
 {
     // 声明运行时函数

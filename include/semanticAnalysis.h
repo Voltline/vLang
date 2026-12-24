@@ -45,6 +45,17 @@ private:
     std::vector<FunctionUse> functionUses;
     std::unordered_map<SymbolInfo*, Scope*> capturedFrom; // 被捕获符号的声明作用域
     std::unordered_map<std::string, ClassDecl*> classDecls; // 已注册的类声明
+    std::unordered_map<std::string, InterfaceDecl*> interfaceDecls; // 接口唯一名称 → 声明
+    // 类型参数的约束：T: Shape 要求类型实参实现接口 Shape
+    struct ConstraintCheck {
+        const ASTNode* node;
+        std::string name;
+        std::vector<TypeInfo> params;
+        std::vector<TypeInfo> args;
+        Scope* scope;
+    };
+    std::vector<ConstraintCheck> deferredConstraints; // 类型登记完成之前实例化的泛型类型
+    bool checkConstraints(const ConstraintCheck& check);
     std::unordered_map<std::string, SymbolInfo*> classSymbols; // 类的唯一名称 → 符号
     std::unordered_map<std::string, EnumDecl*> enumDecls; // 已注册的枚举声明
     std::unordered_map<std::string, SymbolInfo*> enumSymbols; // 枚举唯一名称 → 类型符号

@@ -49,7 +49,15 @@ enum {
  *   trace:   visit each reference that can be part of a cycle. NULL: the value is never part of one.
  *   methods: virtual method table of a class (slot i = method i); NULL otherwise.
  *   base:    descriptor of the base class; NULL otherwise.
+ *   interfaces: the interfaces a class implements (its own and its base classes'), ending with an
+ *            entry whose iface is NULL; NULL when it implements none. Added in ABI 1.1: the slot was
+ *            reserved and zero before, so older descriptors read as implementing nothing.
  */
+typedef struct VlangInterfaceEntry {
+    const void*  iface;   /* identity of the interface: compare addresses only */
+    void* const* methods; /* implementation of interface method i (declaration order) */
+} VlangInterfaceEntry;
+
 struct VlangType {
     uint32_t           abi_version;  /* VLANG_ABI_VERSION */
     uint32_t           kind;         /* VLANG_KIND_* */
@@ -62,7 +70,8 @@ struct VlangType {
     const void*        reflect;      /* class reflection info, or NULL */
     void* const*       methods;
     const VlangType*   base;
-    void*              reserved[4];  /* zero */
+    const VlangInterfaceEntry* interfaces;
+    void*              reserved[3];  /* zero */
 };
 
 /* ===== Object header ===== */
@@ -104,6 +113,8 @@ void vlang_set_allocator(const VlangAllocator* allocator);
 void* vlang_weak_new(void* ref);
 /* The object with one new strong reference, or NULL once it has been destroyed */
 void* vlang_weak_load(const void* cell);
+/* Method table of interface iface on an object whose descriptor is t (see VlangType.interfaces). */
+void* const* vlang_interface_methods(const VlangType* t, const void* iface);
 
 /* ===== Strings =====
  * A string reference points to { len, cap, bytes[cap + 1] }; the bytes end with '\0'.

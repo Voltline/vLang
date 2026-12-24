@@ -22,6 +22,40 @@ std::unordered_map<std::string, std::string> classBases;
 std::unordered_map<std::string, std::vector<std::string>> classChildren;
 std::unordered_map<std::string, std::unordered_map<std::string, std::string>> classMethodImpls;
 std::unordered_map<std::string, std::vector<size_t>> classCtorArities;
+std::unordered_map<std::string, std::vector<InterfaceMethodInfo>> interfaceMethods;
+std::unordered_map<std::string, std::vector<std::string>> classInterfaces;
+
+bool isInterfaceType(const TypeInfo& type)
+{
+    return type.kind == SymbolKind::Class && type.pointerLevel == 1 && interfaceMethods.count(type.className);
+}
+
+bool implementsInterface(const std::string& cls, const std::string& iface)
+{
+    for (std::string c = cls; !c.empty();) {
+        if (c == iface) return true;
+        auto it = classInterfaces.find(c);
+        if (it != classInterfaces.end() && std::find(it->second.begin(), it->second.end(), iface) != it->second.end()) return true;
+        auto base = classBases.find(c);
+        c = base == classBases.end() ? "" : base->second;
+    }
+    return false;
+}
+
+std::vector<std::string> allInterfaces(const std::string& cls)
+{
+    std::vector<std::string> out;
+    for (std::string c = cls; !c.empty();) {
+        if (auto it = classInterfaces.find(c); it != classInterfaces.end()) {
+            for (const auto& iface : it->second) {
+                if (std::find(out.begin(), out.end(), iface) == out.end()) out.push_back(iface);
+            }
+        }
+        auto base = classBases.find(c);
+        c = base == classBases.end() ? "" : base->second;
+    }
+    return out;
+}
 
 // 类的结构体类型；多返回值的匿名类在首次使用时创建
 static llvm::StructType* classStruct(const TypeInfo& type, llvm::LLVMContext& ctx)
@@ -1065,6 +1099,14 @@ static std::vector<TypeInfo> strongEdges(const TypeInfo& type)
         return out;
     }
     if (type.kind != SymbolKind::Class) return out;
+    if (isInterfaceType(type)) {
+        for (const auto& [cls, ifaces] : classInterfaces) {
+            if (std::find(ifaces.begin(), ifaces.end(), type.className) != ifaces.end()) {
+                out.push_back(TypeInfo{ SymbolKind::Class, {}, 1, false, cls });
+            }
+        }
+        return out;
+    }
     for (const auto& [name, field] : valueFields(type)) out.push_back(field);
     if (type.pointerLevel == 1) {
         auto children = classChildren.find(type.className);
@@ -1122,7 +1164,8 @@ static llvm::Constant* cString(CodeGenContext& ctx, const std::string& text)
 static llvm::Constant* makeTypeDescriptor(CodeGenContext& ctx, const std::string& globalName, uint32_t kind, uint64_t size,
                                           llvm::Constant* drop, llvm::Constant* copy, llvm::Constant* trace,
                                           const std::string& typeName, llvm::Constant* reflect = nullptr,
-                                          llvm::Constant* methods = nullptr, llvm::Constant* base = nullptr)
+                                          llvm::Constant* methods = nullptr, llvm::Constant* base = nullptr,
+                                          llvm::Constant* interfaces = nullptr)
 {
     auto* p = ptrTy(ctx);
     auto* null = llvm::ConstantPointerNull::get(p);
@@ -1131,7 +1174,7 @@ static llvm::Constant* makeTypeDescriptor(CodeGenContext& ctx, const std::string
     auto* init = llvm::ConstantStruct::get(ty, {
         ctx.builder.getInt32(1), ctx.builder.getInt32(kind), ctx.builder.getInt64(size), ctx.builder.getInt64(8),
         orNull(drop), orNull(copy), orNull(trace), cString(ctx, typeName), orNull(reflect), orNull(methods), orNull(base),
-        llvm::ConstantAggregateZero::get(llvm::ArrayType::get(p, 4)) });
+        llvm::ConstantArray::get(llvm::ArrayType::get(p, 4), { orNull(interfaces), null, null, null }) });
     auto* global = ctx.module.getNamedGlobal(globalName);
     if (!global) {
         global = new llvm::GlobalVariable(ctx.module, ty, true, llvm::GlobalValue::InternalLinkage, nullptr, globalName);
@@ -1363,6 +1406,44 @@ llvm::StructType* classInfoType(CodeGenContext& ctx)
     return llvm::StructType::get(ctx.context, { ptrTy(ctx), i32, ptrTy(ctx), i32, ptrTy(ctx) });
 }
 
+// 接口的标识：每个接口一个全局常量，以地址区分（同名接口在不同模块中名称不同）
+llvm::Constant* interfaceId(const std::string& iface, CodeGenContext& ctx)
+{
+    const std::string name = "__vlang_iface." + iface;
+    if (auto* existing = ctx.module.getNamedGlobal(name)) return existing;
+    auto* init = llvm::ConstantDataArray::getString(ctx.context, iface);
+    return new llvm::GlobalVariable(ctx.module, init->getType(), true, llvm::GlobalValue::InternalLinkage, init, name);
+}
+
+// 类实现的接口表：{ 接口标识, 方法表 } 数组，以空标识结尾；按接口方法的声明顺序排列实现
+static llvm::Constant* interfaceTable(const std::string& className, CodeGenContext& ctx)
+{
+    const std::vector<std::string> ifaces = allInterfaces(className);
+    if (ifaces.empty()) return nullptr;
+    auto* p = ptrTy(ctx);
+    auto* null = llvm::ConstantPointerNull::get(p);
+    auto* entryTy = llvm::StructType::get(ctx.context, { p, p });
+    std::vector<llvm::Constant*> entries;
+    for (const auto& iface : ifaces) {
+        std::vector<llvm::Constant*> slots;
+        for (const auto& m : interfaceMethods[iface]) {
+            auto* fn = ctx.module.getFunction(classMethodImpls[className][m.name]);
+            slots.push_back(fn ? static_cast<llvm::Constant*>(fn) : null);
+        }
+        llvm::Constant* methods = null;
+        if (!slots.empty()) {
+            auto* type = llvm::ArrayType::get(p, slots.size());
+            methods = new llvm::GlobalVariable(ctx.module, type, true, llvm::GlobalValue::PrivateLinkage,
+                                               llvm::ConstantArray::get(type, slots), "__vlang_imethods." + className + "." + iface);
+        }
+        entries.push_back(llvm::ConstantStruct::get(entryTy, { interfaceId(iface, ctx), methods }));
+    }
+    entries.push_back(llvm::ConstantStruct::get(entryTy, { null, null }));
+    auto* type = llvm::ArrayType::get(entryTy, entries.size());
+    return new llvm::GlobalVariable(ctx.module, type, true, llvm::GlobalValue::PrivateLinkage,
+                                    llvm::ConstantArray::get(type, entries), "__vlang_itable." + className);
+}
+
 llvm::Constant* getClassType(const std::string& className, CodeGenContext& ctx)
 {
     const std::string name = "__vlang_type." + className;
@@ -1403,7 +1484,7 @@ llvm::Constant* getClassType(const std::string& className, CodeGenContext& ctx)
     uint64_t size = layout && !layout->isOpaque() ? ctx.module.getDataLayout().getTypeAllocSize(layout) : 0;
     const bool isClosure = className.starts_with("__closure.");
     makeTypeDescriptor(ctx, name, isClosure ? 4 : 3, size, classDropFn(className, ctx), nullptr, trace, className,
-                       infoGlobal, methodTable, baseType);
+                       infoGlobal, methodTable, baseType, interfaceTable(className, ctx));
     return global;
 }
 
@@ -1803,6 +1884,7 @@ bool isErrorType(const TypeInfo& type)
 bool isSubclassOf(const std::string& derived, const std::string& base)
 {
     if (derived == base) return true;
+    if (interfaceMethods.count(base)) return implementsInterface(derived, base); // 实现了接口的类可以当作接口使用
     auto it = classBases.find(derived);
     return it != classBases.end() && isSubclassOf(it->second, base);
 }

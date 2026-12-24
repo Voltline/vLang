@@ -1,0 +1,82 @@
+// 接口：implements、动态分发、继承的实现、泛型约束、跨模块接口、接口引用的环回收
+import modules.generic.greet;
+interface Shape {
+    func area() -> f64;
+    func name() -> string;
+}
+interface Scaled {
+    func scale(k: f64);
+}
+class Circle implements Shape, Scaled {
+    let r: f64;
+    Circle(r: f64) { this.r = r; }
+    func area() -> f64 { return 3.0 * this.r * this.r; }
+    func name() -> string { return "circle"; }
+    func scale(k: f64) { this.r = this.r * k; }
+}
+class Rect implements Shape {
+    let w: f64;
+    let h: f64;
+    Rect(w: f64, h: f64) { this.w = w; this.h = h; }
+    func area() -> f64 { return this.w * this.h; }
+    func name() -> string { return "rect"; }
+}
+class Square extends Rect {
+    Square(s: f64) { super(s, s); }
+    override func name() -> string { return "square"; }
+}
+struct Meters implements Shape {
+    let v: f64;
+    func area() -> f64 { return this.v; }
+    func name() -> string { return "meters"; }
+}
+func total(shapes: vector<Shape>) -> f64 {
+    let sum = 0.0;
+    for s in shapes { sum += s.area(); }
+    return sum;
+}
+func describe<T: Shape>(x: T) -> string { return f"{x.name()} {x.area()}"; }
+class Holder<T: Shape> {
+    let items: vector<T>;
+    func biggest() -> string {
+        let best = "";
+        let a = -1.0;
+        for x in this.items { if (x.area() > a) { a = x.area(); best = x.name(); } }
+        return best;
+    }
+}
+class Node implements Shape {
+    let other: Shape;
+    func area() -> f64 { return 1.0; }
+    func name() -> string { return "node"; }
+}
+func part1() {
+    let c = new Circle(1.0);
+    let shapes: vector<Shape> = [c, new Rect(2.0, 3.0), new Square(2.0)];
+    println(total(shapes));
+    for s in shapes { print(s.name(), " "); }
+    println();
+    let sc: Scaled = c;
+    sc.scale(2.0);
+    println(c.area(), shapes[0].area());
+    let none: Shape = nil;
+    println(none == nil);
+    println(describe(new Square(3.0)), describe(Meters(v: 7.0)));
+    let h = new Holder<Rect>();
+    h.items.push(new Rect(1.0, 1.0));
+    h.items.push(new Square(5.0));
+    println(h.biggest());
+    let before = live_objects();
+    for (let i = 0; i < 5; i += 1) {
+        let a = new Node();
+        let b = new Node();
+        a.other = b; b.other = a;
+    }
+    collect_cycles();
+    println(live_objects() - before);
+}
+class Hi implements greet.Greeter {
+    func greet(who: string) -> string { return "hi " + who + ";"; }
+}
+func part2() { println(greet.twice(new Hi())); let g: greet.Greeter = new Hi(); println(g.greet("c")); }
+func main() { part1(); part2(); }

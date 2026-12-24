@@ -45,6 +45,7 @@ struct TopLevelAggregate {
     std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs;
     std::vector<std::unique_ptr<Func>> functions;
     std::vector<std::unique_ptr<DeclareStmt>> constDecls;
+    std::vector<std::unique_ptr<InterfaceDecl>> interfaces;
 };
 extern Program* rootProgram;
 
@@ -180,6 +181,8 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
     std::vector<MatchPattern>* matchPatternList;
     MatchArm* matchArm;
     std::vector<MatchArm>* matchArmList;
+    InterfaceDecl* interfaceDecl;
+    InterfaceMethod* interfaceMethod;
 }
 
 %debug
@@ -194,6 +197,10 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %type <stmt> top_const_decl
 %type <typeInfo> opt_return_type
 %type <classDecl> class_def struct_def union_def
+%type <interfaceDecl> interface_def interface_body
+%type <interfaceMethod> interface_method
+%type <typeInfo> class_head opt_extends
+%type <enumValues> opt_implements implements_list
 %type <namedArgs> named_arg_list
 %type <namedArg> named_arg
 %type <classMembers> class_member_list class_member
@@ -251,6 +258,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 
 %token FUNC EXTERN EXPORT_KW AT_SECTION AT_LINK_NAME ELLIPSIS LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT MATCH_KW CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE SIZEOF_KW ALIGNOF_KW OFFSETOF_KW
+%token INTERFACE IMPLEMENTS
 %token VECTOR MAP DEQUE QUEUE CHANNEL SPAN_KW RAWPTR_KW UNSAFE_KW ASM_KW SPAWN IN WEAK
 %token FSTR_BEGIN FSTR_OPEN FSTR_CLOSE FSTR_END
 %token ARROW
@@ -285,6 +293,7 @@ input:
                                 std::move($1->functions),
                                 std::move($1->externFuncs),
                                 std::move($1->constDecls)));
+        $$->interfaces = std::move($1->interfaces);
         rootProgram = $$;
         delete $1;
     }
@@ -315,6 +324,7 @@ top_level_list
         for (auto& ef : $2->externFuncs) $$->externFuncs.push_back(std::move(ef));
         for (auto& f : $2->functions) $$->functions.push_back(std::move(f));
         for (auto& cd : $2->constDecls) $$->constDecls.push_back(std::move(cd));
+        for (auto& i : $2->interfaces) $$->interfaces.push_back(std::move(i));
         delete $2;
     }
     ;
@@ -350,6 +360,11 @@ top_level_item
     {
         $$ = new TopLevelAggregate();
         $$->externFuncs.push_back(std::unique_ptr<ExternFuncDecl>($1));
+    }
+    | interface_def
+    {
+        $$ = new TopLevelAggregate();
+        $$->interfaces.push_back(std::unique_ptr<InterfaceDecl>($1));
     }
     | func
     {
@@ -556,74 +571,116 @@ enum_value_list
     ;
 
 class_def:
-    CLASS GENERIC_IDENT LT type_param_list GT LBRACE class_member_list RBRACE
+    CLASS class_head opt_extends opt_implements LBRACE class_member_list RBRACE
     {
-        $$ = at(@$, new ClassDecl(std::make_unique<IdentExpr>(*$2), nullptr, std::move($7->fields), std::move($7->methods), std::move($7->ctors), std::move($7->dtor)));
-        $$->typeParams = std::move(*$4);
+        std::unique_ptr<IdentExpr> base;
+        if ($3) base.reset(at(@3, new IdentExpr($3->className)));
+        $$ = at(@1, new ClassDecl(std::make_unique<IdentExpr>($2->className), std::move(base), std::move($6->fields), std::move($6->methods), std::move($6->ctors), std::move($6->dtor)));
+        $$->typeParams = std::move($2->typeParams);
+        if ($3) $$->baseTypeArgs = std::move($3->typeParams);
+        for (const auto& name : *$4) $$->interfaces.push_back(std::unique_ptr<IdentExpr>(at(@4, new IdentExpr(name))));
+        $$->declEndLine = @$.last_line;
+        $$->declEndColumn = @$.last_column;
         delete $2;
-        delete $4;
-        delete $7;
-    }
-    | CLASS GENERIC_IDENT LT type_param_list GT EXTENDS dotted_name LBRACE class_member_list RBRACE
-    {
-        $$ = at(@$, new ClassDecl(std::make_unique<IdentExpr>(*$2), std::unique_ptr<IdentExpr>(at(@7, new IdentExpr(*$7))), std::move($9->fields), std::move($9->methods), std::move($9->ctors), std::move($9->dtor)));
-        $$->typeParams = std::move(*$4);
-        delete $2;
-        delete $4;
-        delete $7;
-        delete $9;
-    }
-    | CLASS GENERIC_IDENT LT type_param_list GT EXTENDS generic_name LT type_list GT LBRACE class_member_list RBRACE
-    {
-        $$ = at(@$, new ClassDecl(std::make_unique<IdentExpr>(*$2), std::unique_ptr<IdentExpr>(at(@7, new IdentExpr(*$7))), std::move($12->fields), std::move($12->methods), std::move($12->ctors), std::move($12->dtor)));
-        $$->typeParams = std::move(*$4);
-        $$->baseTypeArgs = std::move(*$9);
-        delete $2;
-        delete $4;
-        delete $7;
-        delete $9;
-        delete $12;
-    }
-    | CLASS IDENT EXTENDS generic_name LT type_list GT LBRACE class_member_list RBRACE
-    {
-        $$ = at(@1, new ClassDecl(std::make_unique<IdentExpr>(*$2), std::unique_ptr<IdentExpr>(at(@4, new IdentExpr(*$4))), std::move($9->fields), std::move($9->methods), std::move($9->ctors), std::move($9->dtor)));
-        $$->baseTypeArgs = std::move(*$6);
-        delete $2;
-        delete $4;
-        delete $6;
-        delete $9;
-    }
-    | CLASS IDENT LBRACE class_member_list RBRACE
-    {
-        $$ = at(@1, new ClassDecl(std::make_unique<IdentExpr>(*$2), nullptr, std::move($4->fields), std::move($4->methods), std::move($4->ctors), std::move($4->dtor)));
-        delete $2;
-        delete $4;
-    }
-    | CLASS IDENT EXTENDS dotted_name LBRACE class_member_list RBRACE
-    {
-        $$ = at(@1, new ClassDecl(std::make_unique<IdentExpr>(*$2), std::unique_ptr<IdentExpr>(at(@4, new IdentExpr(*$4))), std::move($6->fields), std::move($6->methods), std::move($6->ctors), std::move($6->dtor)));
-        delete $2;
+        delete $3;
         delete $4;
         delete $6;
     }
     ;
 
-struct_def:
-    STRUCT_KW GENERIC_IDENT LT type_param_list GT LBRACE class_member_list RBRACE
+/* 类名与可选的类型参数：Stack 或 Stack<T> */
+class_head:
+    IDENT
     {
-        $$ = at(@$, new ClassDecl(std::make_unique<IdentExpr>(*$2), nullptr, std::move($7->fields), std::move($7->methods), std::move($7->ctors), std::move($7->dtor)));
-        $$->isStruct = true;
+        $$ = new TypeInfo{ SymbolKind::Class, {}, 1, false, *$1 };
+        delete $1;
+    }
+    | GENERIC_IDENT LT type_param_list GT
+    {
+        $$ = new TypeInfo{ SymbolKind::Class, {}, 1, false, *$1 };
+        $$->typeParams = std::move(*$3);
+        delete $1;
+        delete $3;
+    }
+    ;
+
+opt_extends:
+    %empty { $$ = nullptr; }
+    | EXTENDS dotted_name
+    {
+        $$ = new TypeInfo{ SymbolKind::Class, {}, 1, false, *$2 };
+        delete $2;
+    }
+    | EXTENDS generic_name LT type_list GT
+    {
+        $$ = new TypeInfo{ SymbolKind::Class, {}, 1, false, *$2 };
         $$->typeParams = std::move(*$4);
         delete $2;
         delete $4;
-        delete $7;
     }
-    | STRUCT_KW IDENT LBRACE class_member_list RBRACE
+    ;
+
+opt_implements:
+    %empty { $$ = new std::vector<std::string>(); }
+    | IMPLEMENTS implements_list { $$ = $2; }
+    ;
+
+implements_list:
+    dotted_name
     {
-        $$ = at(@1, new ClassDecl(std::make_unique<IdentExpr>(*$2), nullptr, std::move($4->fields), std::move($4->methods), std::move($4->ctors), std::move($4->dtor)));
-        $$->isStruct = true;
+        $$ = new std::vector<std::string>{ *$1 };
+        delete $1;
+    }
+    | implements_list COMMA dotted_name
+    {
+        $$ = $1;
+        $$->push_back(*$3);
+        delete $3;
+    }
+    ;
+
+interface_def:
+    INTERFACE IDENT LBRACE interface_body RBRACE
+    {
+        $$ = at(@1, $4);
+        $$->name = *$2;
         delete $2;
-        delete $4;
+    }
+    ;
+
+interface_body:
+    %empty { $$ = new InterfaceDecl(); }
+    | interface_body interface_method
+    {
+        $$ = $1;
+        $$->methods.push_back(std::unique_ptr<InterfaceMethod>($2));
+    }
+    ;
+
+interface_method:
+    FUNC IDENT LPAREN opt_params RPAREN opt_return_type SEMICOLON
+    {
+        $$ = at(@1, new InterfaceMethod());
+        $$->name = *$2;
+        $$->params.reset($4);
+        $$->returnType = *$6;
+        delete $2;
+        delete $6;
+    }
+    ;
+
+struct_def:
+    STRUCT_KW class_head opt_implements LBRACE class_member_list RBRACE
+    {
+        $$ = at(@1, new ClassDecl(std::make_unique<IdentExpr>($2->className), nullptr, std::move($5->fields), std::move($5->methods), std::move($5->ctors), std::move($5->dtor)));
+        $$->isStruct = true;
+        $$->typeParams = std::move($2->typeParams);
+        for (const auto& name : *$3) $$->interfaces.push_back(std::unique_ptr<IdentExpr>(at(@3, new IdentExpr(name))));
+        $$->declEndLine = @$.last_line;
+        $$->declEndColumn = @$.last_column;
+        delete $2;
+        delete $3;
+        delete $5;
     }
     | AT_PACKED struct_def
     {
@@ -788,8 +845,10 @@ generic_func:
     FUNC GENERIC_IDENT LT type_param_list GT LPAREN opt_params RPAREN opt_return_type LBRACE stmt_list RBRACE
     {
         /* func max<T>(a: T, b: T) -> T { ... }：按调用时的类型实参实例化 */
-        $$ = at(@$, new Func(std::make_unique<IdentExpr>(*$2), std::unique_ptr<ParamList>($7), std::unique_ptr<StmtList>($11), nullptr, *$9));
+        $$ = at(@1, new Func(std::make_unique<IdentExpr>(*$2), std::unique_ptr<ParamList>($7), std::unique_ptr<StmtList>($11), nullptr, *$9));
         $$->typeParams = std::move(*$4);
+        $$->declEndLine = @$.last_line;
+        $$->declEndColumn = @$.last_column;
         delete $2;
         delete $4;
         delete $9;

@@ -32,7 +32,9 @@ FIELD(VlangType, name, 48);
 FIELD(VlangType, reflect, 56);
 FIELD(VlangType, methods, 64);
 FIELD(VlangType, base, 72);
-FIELD(VlangType, reserved, 80);
+FIELD(VlangType, interfaces, 80);
+FIELD(VlangType, reserved, 88);
+_Static_assert(sizeof(VlangInterfaceEntry) == 16, "VlangInterfaceEntry size");
 
 /* String payload */
 _Static_assert(sizeof(VlangString) == 16, "VlangString size");

@@ -40,7 +40,7 @@ static void lock_blocking(pthread_mutex_t* m) {
 }
 
 static const VlangType sync_plain_type = {
-    VLANG_ABI_VERSION, VLANG_KIND_SYNC, 8, 8, 0, 0, 0, "atomic", 0, 0, 0, {0}};
+    VLANG_ABI_VERSION, VLANG_KIND_SYNC, 8, 8, 0, 0, 0, "atomic", 0, 0, 0, 0, {0}};
 
 /* ===== atomic<T> ===== */
 
@@ -82,8 +82,8 @@ static void mutex_trace(void* p, VlangVisitFn visit, void* ctx) {
     if (m->value && m->value->trace) m->value->trace(m->data, visit, ctx);
 }
 
-static const VlangType mutex_traced = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(Mutex), 8, mutex_drop, 0, mutex_trace, "mutex", 0, 0, 0, {0}};
-static const VlangType mutex_plain  = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(Mutex), 8, mutex_drop, 0, 0, "mutex", 0, 0, 0, {0}};
+static const VlangType mutex_traced = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(Mutex), 8, mutex_drop, 0, mutex_trace, "mutex", 0, 0, 0, 0, {0}};
+static const VlangType mutex_plain  = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(Mutex), 8, mutex_drop, 0, 0, "mutex", 0, 0, 0, 0, {0}};
 
 /* A value block for `value`, zeroed; never NULL when value is set */
 static void* value_block(const VlangType* value) {
@@ -163,8 +163,8 @@ static void rwlock_trace(void* p, VlangVisitFn visit, void* ctx) {
     if (l->value && l->value->trace) l->value->trace(l->data, visit, ctx);
 }
 
-static const VlangType rwlock_traced = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(RwLock), 8, rwlock_drop, 0, rwlock_trace, "rwlock", 0, 0, 0, {0}};
-static const VlangType rwlock_plain  = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(RwLock), 8, rwlock_drop, 0, 0, "rwlock", 0, 0, 0, {0}};
+static const VlangType rwlock_traced = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(RwLock), 8, rwlock_drop, 0, rwlock_trace, "rwlock", 0, 0, 0, 0, {0}};
+static const VlangType rwlock_plain  = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(RwLock), 8, rwlock_drop, 0, 0, "rwlock", 0, 0, 0, 0, {0}};
 
 void* vlang_rwlock_create(const VlangType* value) {
     RwLock* l = (RwLock*)vlang_alloc(value && value->trace ? &rwlock_traced : &rwlock_plain, 0);
@@ -249,7 +249,7 @@ typedef struct CondVar {
 } CondVar;
 
 static void condvar_drop(void* p) { pthread_cond_destroy(&((CondVar*)p)->cond); }
-static const VlangType condvar_type = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(CondVar), 8, condvar_drop, 0, 0, "condvar", 0, 0, 0, {0}};
+static const VlangType condvar_type = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(CondVar), 8, condvar_drop, 0, 0, "condvar", 0, 0, 0, 0, {0}};
 
 void* vlang_condvar_create(void) {
     CondVar* cv = (CondVar*)vlang_alloc(&condvar_type, 0);
@@ -295,7 +295,7 @@ static void once_drop(void* p) {
     pthread_mutex_destroy(&o->lock);
     pthread_cond_destroy(&o->done);
 }
-static const VlangType once_type = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(Once), 8, once_drop, 0, 0, "once", 0, 0, 0, {0}};
+static const VlangType once_type = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(Once), 8, once_drop, 0, 0, "once", 0, 0, 0, 0, {0}};
 
 void* vlang_once_create(void) {
     Once* o = (Once*)vlang_alloc(&once_type, 0);
@@ -480,7 +480,7 @@ typedef struct CancelToken {
 } CancelToken;
 
 static void cancel_drop(void* p) { vlang_release(((CancelToken*)p)->done); }
-static const VlangType cancel_type = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(CancelToken), 8, cancel_drop, 0, 0, "cancel_token", 0, 0, 0, {0}};
+static const VlangType cancel_type = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, sizeof(CancelToken), 8, cancel_drop, 0, 0, "cancel_token", 0, 0, 0, 0, {0}};
 
 void* vlang_cancel_create(void) {
     CancelToken* c = (CancelToken*)vlang_alloc(&cancel_type, 0);

@@ -1,0 +1,4 @@
+// 应当报错：声明了 implements 却缺少方法
+interface Shape { func area() -> f64; }
+class A implements Shape { }
+func main() {}

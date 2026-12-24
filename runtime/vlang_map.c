@@ -117,8 +117,8 @@ static void map_trace(void* payload, VlangVisitFn visit, void* ctx) {
     }
 }
 
-static const VlangType map_traced = {VLANG_ABI_VERSION, VLANG_KIND_MAP, sizeof(Map), 8, map_drop, 0, map_trace, "map", 0, 0, 0, {0}};
-static const VlangType map_plain  = {VLANG_ABI_VERSION, VLANG_KIND_MAP, sizeof(Map), 8, map_drop, 0, 0, "map", 0, 0, 0, {0}};
+static const VlangType map_traced = {VLANG_ABI_VERSION, VLANG_KIND_MAP, sizeof(Map), 8, map_drop, 0, map_trace, "map", 0, 0, 0, 0, {0}};
+static const VlangType map_plain  = {VLANG_ABI_VERSION, VLANG_KIND_MAP, sizeof(Map), 8, map_drop, 0, 0, "map", 0, 0, 0, 0, {0}};
 
 void* vlang_map_create(const VlangType* key, const VlangType* val) {
     if (key->size > 64) vlang_panic("map key type too large");

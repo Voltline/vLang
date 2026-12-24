@@ -1,0 +1,4 @@
+// 应当报错：struct 是值类型，不能当作接口值
+interface Shape { func area() -> f64; }
+struct M implements Shape { let v: f64; func area() -> f64 { return this.v; } }
+func main() { let s: Shape = M(v: 1.0); }

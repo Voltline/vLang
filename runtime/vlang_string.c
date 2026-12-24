@@ -8,7 +8,7 @@
 #include "vlang_rt.h"
 
 const VlangType vlang_type_string = {
-    VLANG_ABI_VERSION, VLANG_KIND_STRING, 0, 8, 0, 0, 0, "string", 0, 0, 0, {0}};
+    VLANG_ABI_VERSION, VLANG_KIND_STRING, 0, 8, 0, 0, 0, "string", 0, 0, 0, 0, {0}};
 
 static uint64_t len_of(const void* s) { return s ? str_of(s)->len : 0; }
 static const char* data_of(const void* s) { return s ? str_of(s)->data : ""; }

@@ -52,7 +52,14 @@ typedef struct VlangHeader {        // 位于 ref - 16
 | 56 | `const void* reflect` | 类的反射信息，否则 `NULL` |
 | 64 | `void* const* methods` | 虚函数表，第 i 项是第 i 个方法；否则 `NULL` |
 | 72 | `const VlangType* base` | 基类的描述，否则 `NULL` |
-| 80 | `void* reserved[4]` | 必须为 0 |
+| 80 | `const VlangInterfaceEntry* interfaces` | 类实现的接口表（Phase 6 增量），否则 `NULL` |
+| 88 | `void* reserved[3]` | 必须为 0 |
+
+接口表是 `VlangInterfaceEntry { const void* iface; void* const* methods; }`（16 字节）的数组，以 `iface == NULL` 的一项结尾。
+`iface` 是接口的标识，只比较地址；`methods` 的第 i 项是接口第 i 个方法（按声明顺序）在这个类上的实现，第一个参数是对象引用。
+表里包含类自己声明的接口和从基类继承的接口；子类重写的方法放的是子类的实现。
+接口值与类引用的表示相同（一个对象引用），调用方用 `vlang_interface_methods(type, iface)` 取得方法表。
+这一项占用的是原先的 `reserved[0]`：旧的描述里它为 0，读作“没有实现任何接口”，所以 ABI 版本仍是 1。
 
 同一个结构既描述堆上的载荷，也描述字段或容器里的一个槽位。
 
