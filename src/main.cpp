@@ -546,8 +546,9 @@ int main(int argc, const char* argv[])
 
     int exitCode = 0;
 
-#if defined(VOS_NATIVE_DRIVER) && defined(__riscv)
-    // Native vOS driver: /bin/llc -> (/bin/ld.lld)
+#if defined(VOS_NATIVE_DRIVER) && (defined(__riscv) || defined(__aarch64__))
+    // Native vOS driver: /bin/llc -> (/bin/ld.lld). Programs start with vos_spawn on RISC-V and
+    // with fork and exec elsewhere (runProcess).
     std::filesystem::path objFile = emitObj ? std::filesystem::path(outputFile) : makeTempPath("obj", ".o");
     std::vector<std::string> llcArgs{ "/bin/llc", "-mtriple=" + resolvedTriple };
     if (resolvedTriple.rfind("aarch64", 0) == 0) {
