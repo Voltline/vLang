@@ -431,6 +431,7 @@ struct AssignStmt: public Stmt
     std::unique_ptr<Expr> expr;
     std::string compoundOp; // 空或 BinaryExpr 的运算符
     std::unique_ptr<MethodCallExpr> overload; // x[i] = v 调用 operator []=，或 a += b 调用 operator +
+    std::unique_ptr<Expr> compoundValue;      // x[i] op= v 且 x 重载了下标：x[i] op v，作为 operator []= 的值
 
     AssignStmt(std::unique_ptr<Expr> name, std::unique_ptr<Expr> expr, std::string compoundOp = "");
 

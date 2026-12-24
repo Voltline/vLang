@@ -1,0 +1,4 @@
+// 应当报错：重载下标的复合赋值中下标含有调用
+class S { let xs: vector<int>; operator [](i: int) -> int { return this.xs[i]; } operator []=(i: int, v: int) { this.xs[i] = v; } }
+func f() -> int { return 0; }
+func main() { let s = new S(); s[f()] += 1; }

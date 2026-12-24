@@ -2318,7 +2318,10 @@ void SemanticAnalyzer::checkOperatorDecl(MethodDecl& method)
         reportError(method, "operator " + symbol + " 需要 " + want + "参数，实际为 " + std::to_string(n) + " 个");
         ok = false;
     }
-    if (symbol != "[]=" && method.returnType.isVoid) {
+    if (symbol == "[]=" && !method.returnType.isVoid) {
+        reportError(method, "operator []= 不返回值");
+        ok = false;
+    } else if (symbol != "[]=" && method.returnType.isVoid) {
         reportError(method, "operator " + symbol + " 必须返回一个值");
         ok = false;
     }
@@ -2454,17 +2457,40 @@ bool SemanticAnalyzer::analyzeOperatorAssign(AssignStmt& assign)
             reportError(*sub, "operator [] 只接受一个下标");
             return true;
         }
-        if (!assign.compoundOp.empty()) {
-            reportError(assign, "重载了 operator []= 的类型不支持复合赋值，请写作 x[i] = x[i] " + assign.compoundOp + " v");
-            return true;
-        }
         if (!hasOperators(base, "[]=")) {
             reportError(assign, describeType(base) + " 只定义了 operator []（读取），赋值需要 operator []=");
             return true;
         }
-        const std::string method = findOperator(assign, base, "[]=", { sub->subscript[0].get(), assign.expr.get() }, true);
+        const Expr* value = assign.expr.get();
+        if (!assign.compoundOp.empty()) {
+            // x[i] op= v：x.operator[]=(i, x.operator[](i) op v)；x 与 i 各求值两次，所以不能含调用
+            if (!hasOperators(base, "[]")) {
+                reportError(assign, describeType(base) + " 只定义了 operator []=，复合赋值还需要读取用的 operator []");
+                return true;
+            }
+            if (mayRunCode(sub->array.get()) || mayRunCode(sub->subscript[0].get())) {
+                reportError(assign, "复合赋值的下标表达式含有调用，会被求值两次；请先存到变量里");
+                return true;
+            }
+            const std::string get = findOperator(assign, base, "[]", { sub->subscript[0].get() }, true);
+            if (get.empty()) return true;
+            auto current = makeOperatorCall(*sub, sub->array.get(), get, { sub->subscript[0].get() });
+            auto rhs = std::make_unique<ExprRef>(assign.expr.get());
+            auto combined = std::make_unique<BinaryExpr>(assign.compoundOp[0], std::move(current), std::move(rhs));
+            combined->lineno = assign.lineno;
+            combined->column = assign.column;
+            combined->endLine = assign.endLine;
+            combined->endColumn = assign.endColumn;
+            combined->fileId = assign.fileId;
+            const int errors = errorCount;
+            analyzeExpr(*combined); // 元素类型自己重载了运算符时在这里选出
+            if (errorCount != errors) return true;
+            assign.compoundValue = std::move(combined);
+            value = assign.compoundValue.get();
+        }
+        const std::string method = findOperator(assign, base, "[]=", { sub->subscript[0].get(), value }, true);
         if (!method.empty()) {
-            assign.overload = makeOperatorCall(assign, sub->array.get(), method, { sub->subscript[0].get(), assign.expr.get() });
+            assign.overload = makeOperatorCall(assign, sub->array.get(), method, { sub->subscript[0].get(), value });
         }
         return true;
     }

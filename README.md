@@ -215,7 +215,7 @@ func main() {
 - One operator may have several overloads with different parameter types (`Mat4 * Mat4`, `Mat4 * Vec3`). The overload whose parameter type matches exactly is chosen; otherwise, the only one the argument converts to (an integer to a float, a subclass to its base, `nil` to a reference).
 - `operator -()` with no parameter is negation; with one, subtraction.
 - `operator [](i)` reads `x[i]`; `operator []=(i, v)` makes `x[i] = v` work. A type with only `[]` is read-only.
-- `a op= b` uses `operator op` and assigns the result back, so the result must have the type of `a`. The left side may not contain a call, since it is evaluated twice. `x[i] op= v` is not supported on a type that defines `[]=`; write `x[i] = x[i] op v`.
+- `a op= b` uses `operator op` and assigns the result back, so the result must have the type of `a`. On a type with `[]` and `[]=`, `x[i] op= v` reads with `[]` and writes with `[]=`. The left side, including the index, may not contain a call, since it is evaluated twice.
 - Operators are methods: classes inherit them, and a subclass replaces one with `override operator`. Calls on a class reference are dispatched on the dynamic type, and a `nil` left side aborts as for any method call.
 - Comparison, logical, bitwise and shift operators cannot be overloaded.
 

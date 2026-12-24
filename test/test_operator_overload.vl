@@ -112,4 +112,40 @@ func part3() {
     v[0] += v[0];
     println(v[0].x);
 }
-func main() { part1(); part2(); part3(); }
+struct W { let a: f64; operator +(o: W) -> W { return W(a: this.a + o.a); } }
+class Store {
+    let xs: vector<int>;
+    
+    let names: vector<string>;
+    operator [](i: int) -> int { return this.xs[i]; }
+    operator []=(i: int, v: int) { this.xs[i] = v; }
+}
+struct Row {
+    let v: [3]W;
+    operator [](i: int) -> W { return this.v[i]; }
+    operator []=(i: int, x: W) { this.v[i] = x; }
+}
+class Names {
+    let items: vector<string>;
+    operator [](i: int) -> string { return this.items[i]; }
+    operator []=(i: int, s: string) { this.items[i] = s; }
+}
+func part4() {
+    let s = new Store();
+    s.xs = [1, 2, 3];
+    s[1] += 10;
+    s[2] *= s[1];
+    let k = 0;
+    s[k] -= 5;
+    println(s[0], s[1], s[2]);
+    let r: Row;
+    r[1] = W(a: 2.0);
+    r[1] += W(a: 0.5);
+    println(r[1].a);
+    let n = new Names();
+    n.items = ["a", "b"];
+    n[0] += "bc";
+    n[1] += n[0];
+    println(n[0], n[1]);
+}
+func main() { part1(); part2(); part3(); part4(); }
