@@ -28,11 +28,25 @@ void updateLocationAndColumn()
 static int genericDepth = 0;
 static bool genericPending = false;
 
-static int genericKeyword(int token)
+// 内建的泛型类型名；只有紧跟 < 时（vector<int>）才把下一个 < 当作类型实参的开始，
+// 否则（v.span()、方法名、变量名后面的比较）< 仍是小于号
+static int genericKeyword(int token, bool typeArgsFollow = false)
 {
     updateLocationAndColumn();
-    genericPending = true;
+    if (typeArgsFollow) genericPending = true;
     return token;
+}
+
+static int genericKeywordWithArgs(const char* text)
+{
+    static const std::unordered_map<std::string, int> tokens{
+        { "vector", VECTOR }, { "map", MAP }, { "deque", DEQUE }, { "queue", QUEUE },
+        { "channel", CHANNEL }, { "span", SPAN_KW }, { "rawptr", RAWPTR_KW },
+        { "atomic", SYNC_KW }, { "mutex", SYNC_KW }, { "rwlock", SYNC_KW },
+    };
+    const int token = tokens.at(text);
+    if (token == SYNC_KW) yylval.ident = new std::string{ text };
+    return genericKeyword(token, true);
 }
 
 // 源码中用到了由内建源码提供的声明（error、parse_int、readln 的双值形式）
@@ -152,6 +166,7 @@ ident {letter}({letter}|[0-9])*
 "fieldname" { updateLocationAndColumn(); return FIELDNAME; }
 "methodname" { updateLocationAndColumn(); return METHODNAME; }
 "invoke"  { updateLocationAndColumn(); return INVOKE; }
+("vector"|"map"|"deque"|"queue"|"channel"|"span"|"rawptr"|"atomic"|"mutex"|"rwlock")/[ \t]*"<" { return genericKeywordWithArgs(yytext); }
 "vector"    { return genericKeyword(VECTOR); }
 "map"       { return genericKeyword(MAP); }
 "deque"     { return genericKeyword(DEQUE); }
