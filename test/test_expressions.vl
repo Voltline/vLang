@@ -1,6 +1,6 @@
 // 位运算、比较表达式的值、成员下标与前向引用
 class P {
-    let v: [4];
+    let v: [4]int;
     let next: P;
     P() {
         this.v[0] = 7;

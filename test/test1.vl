@@ -1,14 +1,14 @@
                                                            
-func f1(a, b: int, c: [3,4], d) {
-    let e: [30];
+func f1(a, b: int, c: [3,4]int, d) {
+    let e: [30]int;
     return a + b + d;
 }
 func f2(a, b, c: int) {
-    let d: [3, 4];
+    let d: [3, 4]int;
     return a + b + f1(a, b, d, c);
 }
 func main() {
-    let a: [3, 4];
+    let a: [3, 4]int;
     let b = f1(1, 2, a, 1234) + f2(3, 4, 5);
     let c: int = b;
     println(b + c);

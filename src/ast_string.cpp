@@ -196,6 +196,21 @@ void ListExpr::print(int indent) const
 
 llvm::Value* ListExpr::codeGen(CodeGenContext& ctx) const
 {
+    if (type.kind == SymbolKind::Array) {
+        const TypeInfo elem = arrayElemType(type);
+        llvm::Type* arrTy = typeInfoToLLVMValueType(type, ctx.context);
+        llvm::AllocaInst* arrSlot = createEntryAlloca(ctx, arrTy, "arr.lit");
+        emitDefaultInit(arrSlot, type, ctx, false);
+        for (size_t i = 0; i < elements.size(); ++i) {
+            llvm::Value* val = elements[i]->codeGen(ctx);
+            val = takeOwned(convertValue(*elements[i], elements[i].get(), val, elem, ctx), elem, ctx);
+            if (!val) return nullptr;
+            llvm::Value* elemPtr = ctx.builder.CreateGEP(arrTy, arrSlot,
+                { ctx.builder.getInt64(0), ctx.builder.getInt64(static_cast<uint64_t>(i)) }, "arr.lit.elem");
+            ctx.builder.CreateStore(val, elemPtr);
+        }
+        return trackOwned(ctx.builder.CreateLoad(arrTy, arrSlot, "arr.lit.val"), type, ctx);
+    }
     const TypeInfo elem = containerElemType(type);
     if (elem.kind == SymbolKind::Invalid) {
         reportError("空列表的元素类型未知，请写明类型：let v: vector<int> = [];");

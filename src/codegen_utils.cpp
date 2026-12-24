@@ -142,6 +142,21 @@ llvm::Value* emitEnumCast(const ASTNode& node, const SymbolInfo* enumSym, const 
     return val;
 }
 
+TypeInfo arrayElemType(const TypeInfo& type)
+{
+    if (!type.typeParams.empty()) return type.typeParams[0];
+    TypeInfo elem{ type.isFloat ? SymbolKind::Float : SymbolKind::Int, {}, 0, type.isFloat };
+    elem.intBits = type.intBits;
+    elem.isUnsigned = type.isUnsigned;
+    elem.floatBits = type.floatBits;
+    return elem;
+}
+
+static bool isValueAggregate(const TypeInfo& type)
+{
+    return isClassValueType(type) || (type.kind == SymbolKind::Array && type.pointerLevel == 0);
+}
+
 static llvm::Type* scalarLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx)
 {
     if (typeInfo.kind == SymbolKind::Float || typeInfo.isFloat) {
@@ -166,8 +181,9 @@ llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx,
     if (typeInfo.kind == SymbolKind::Int || typeInfo.kind == SymbolKind::Float || typeInfo.kind == SymbolKind::Enum) {
         baseType = scalarType;
     } else if (typeInfo.kind == SymbolKind::Array) {
-        auto* arrayType = buildArrayType(scalarType, typeInfo.dims);
-        baseType = decayArrayToPointer ? llvm::PointerType::getUnqual(arrayType->getContext()) : arrayType;
+        (void)decayArrayToPointer;
+        llvm::Type* elemTy = typeInfoToLLVMValueType(arrayElemType(typeInfo), ctx);
+        baseType = elemTy ? buildArrayType(elemTy, typeInfo.dims) : nullptr;
     } else if (typeInfo.kind == SymbolKind::Pointer) {
         baseType = scalarType;
     } else if (typeInfo.kind == SymbolKind::Class) {
@@ -204,7 +220,8 @@ llvm::Type* typeInfoToLLVMValueType(const TypeInfo& typeInfo, llvm::LLVMContext&
 
     llvm::Type* baseType = nullptr;
     if (typeInfo.kind == SymbolKind::Array) {
-        baseType = buildArrayType(scalarType, typeInfo.dims);
+        llvm::Type* elemTy = typeInfoToLLVMValueType(arrayElemType(typeInfo), ctx);
+        baseType = elemTy ? buildArrayType(elemTy, typeInfo.dims) : nullptr;
     } else if (typeInfo.kind == SymbolKind::Class) {
         baseType = classStruct(typeInfo, ctx);
     } else if (typeInfo.kind == SymbolKind::String || typeInfo.kind == SymbolKind::Weak
@@ -410,6 +427,12 @@ TypeInfo evaluateExprType(const Expr* expr)
     if (auto* list = dynamic_cast<const ListExpr*>(expr)) return list->type;
     if (auto* cinit = dynamic_cast<const ContainerInitExpr*>(expr)) return cinit->type;
     if (auto* castExpr = dynamic_cast<const CastExpr*>(expr)) return castExpr->targetType;
+    if (dynamic_cast<const LayoutQueryExpr*>(expr)) {
+        TypeInfo usizeTy{ SymbolKind::Int, {}, 0 };
+        usizeTy.intBits = 64;
+        usizeTy.isUnsigned = true;
+        return usizeTy;
+    }
     if (dynamic_cast<const ReadlnExpr*>(expr)) {
         return TypeInfo{ SymbolKind::String, {}, 0, false };
     }
@@ -581,6 +604,9 @@ TypeInfo evaluateExprType(const Expr* expr)
             }
             return result;
         }
+        if (targetType.kind == SymbolKind::Array && methodCall->method->ident == "len") {
+            return TypeInfo{ SymbolKind::Int, {}, 0 };
+        }
         auto retIt = classMethodReturnTypes.find(targetType.className);
         if (retIt != classMethodReturnTypes.end()) {
             auto mit = retIt->second.find(methodCall->method->ident);
@@ -634,6 +660,7 @@ TypeInfo subscriptElemType(const TypeInfo& base)
         byte.isUnsigned = true;
         return byte;
     }
+    if (base.kind == SymbolKind::Array) return arrayElemType(base);
     TypeInfo elem{ base.isFloat ? SymbolKind::Float : SymbolKind::Int, {}, 0, base.isFloat };
     elem.intBits = base.intBits;
     elem.isUnsigned = base.isUnsigned;
@@ -773,6 +800,7 @@ static const std::vector<std::pair<std::string, TypeInfo>>& valueFields(const Ty
 bool ownsResource(const TypeInfo& type)
 {
     if (isRefType(type)) return true;
+    if (type.kind == SymbolKind::Array && type.pointerLevel == 0) return ownsResource(arrayElemType(type));
     if (!isClassValueType(type)) return false;
     const auto& fields = valueFields(type);
     return std::any_of(fields.begin(), fields.end(), [](const auto& f) { return ownsResource(f.second); });
@@ -791,6 +819,7 @@ static std::vector<TypeInfo> strongEdges(const TypeInfo& type)
     std::vector<TypeInfo> out;
     if (isFuncValueType(type) || isWeakType(type) || isStringType(type)) return out;
     if (isContainerType(type)) return type.typeParams;
+    if (type.kind == SymbolKind::Array) { out.push_back(arrayElemType(type)); return out; }
     if (type.kind != SymbolKind::Class) return out;
     for (const auto& [name, field] : valueFields(type)) out.push_back(field);
     if (type.pointerLevel == 1) {
@@ -805,6 +834,7 @@ static std::vector<TypeInfo> strongEdges(const TypeInfo& type)
 bool mayCycle(const TypeInfo& type)
 {
     if (isFuncValueType(type)) return true;
+    if (type.kind == SymbolKind::Array) return mayCycle(arrayElemType(type));
     if (!isContainerType(type) && type.kind != SymbolKind::Class) return false;
     static std::unordered_map<std::string, bool> memo;
     const std::string key = describeType(type);
@@ -888,8 +918,12 @@ static bool fieldNeeded(FieldOp op, const TypeInfo& type)
 
 static bool anyValueField(const TypeInfo& type, FieldOp op)
 {
+    if (type.kind == SymbolKind::Array && type.pointerLevel == 0) {
+        const TypeInfo elem = arrayElemType(type);
+        return isValueAggregate(elem) ? anyValueField(elem, op) : fieldNeeded(op, elem);
+    }
     for (const auto& [name, field] : valueFields(type)) {
-        if (isClassValueType(field) ? anyValueField(field, op) : fieldNeeded(op, field)) return true;
+        if (isValueAggregate(field) ? anyValueField(field, op) : fieldNeeded(op, field)) return true;
     }
     return false;
 }
@@ -900,7 +934,8 @@ static llvm::Function* getFieldFn(CodeGenContext& ctx, const TypeInfo type, Fiel
 {
     static const char* const prefixes[] = { "__vlang_init.", "__vlang_fields_drop.", "__vlang_copy.", "__vlang_trace." };
     if (!anyValueField(type, op)) return nullptr;
-    std::string name = prefixes[static_cast<int>(op)] + type.className;
+    const std::string keyName = type.kind == SymbolKind::Array ? describeType(type) : type.className;
+    std::string name = prefixes[static_cast<int>(op)] + keyName;
     if (auto* existing = ctx.module.getFunction(name)) return existing;
 
     std::vector<llvm::Type*> params{ ptrTy(ctx) };
@@ -908,28 +943,25 @@ static llvm::Function* getFieldFn(CodeGenContext& ctx, const TypeInfo type, Fiel
     auto* fn = llvm::Function::Create(llvm::FunctionType::get(voidTy(ctx), params, false),
                                       llvm::Function::InternalLinkage, name, ctx.module);
     llvm::Value* obj = fn->getArg(0);
-    llvm::StructType* layoutTy = classStruct(type, ctx.context);
 
     FunctionScope scope(ctx);
     ctx.currentFunction = fn;
     auto& b = ctx.builder;
     b.SetInsertPoint(llvm::BasicBlock::Create(ctx.context, "entry", fn));
-    const auto fields = valueFields(type);
-    for (size_t i = 0; i < fields.size(); ++i) {
-        const TypeInfo& field = fields[i].second;
-        llvm::Value* addr = b.CreateStructGEP(layoutTy, obj, static_cast<unsigned>(i), fields[i].first);
-        if (isClassValueType(field)) {
+
+    auto emitElemOp = [&](llvm::Value* addr, const TypeInfo& field) {
+        if (isValueAggregate(field)) {
             if (auto* nested = getFieldFn(ctx, field, op)) {
                 std::vector<llvm::Value*> args{ addr };
                 if (op == FieldOp::Trace) { args.push_back(fn->getArg(1)); args.push_back(fn->getArg(2)); }
                 b.CreateCall(nested, args);
             }
-            continue;
+            return;
         }
-        if (!fieldNeeded(op, field)) continue;
+        if (!fieldNeeded(op, field)) return;
         if (op == FieldOp::Init) {
             b.CreateStore(createContainer(field, ctx), addr);
-            continue;
+            return;
         }
         llvm::Value* ref = b.CreateLoad(ptrTy(ctx), addr);
         if (op == FieldOp::Drop) {
@@ -947,6 +979,37 @@ static llvm::Function* getFieldFn(CodeGenContext& ctx, const TypeInfo type, Fiel
             b.CreateBr(nextBB);
             b.SetInsertPoint(nextBB);
         }
+    };
+
+    if (type.kind == SymbolKind::Array && type.pointerLevel == 0) {
+        uint64_t total = 1;
+        for (int d : type.dims) total *= static_cast<uint64_t>(d);
+        const TypeInfo elem = arrayElemType(type);
+        llvm::Type* elemTy = typeInfoToLLVMValueType(elem, ctx.context);
+        llvm::AllocaInst* idxSlot = createEntryAlloca(ctx, i64Ty(ctx), "arr.i");
+        b.CreateStore(b.getInt64(0), idxSlot);
+        auto* condBB = llvm::BasicBlock::Create(ctx.context, "arr.cond", fn);
+        auto* bodyBB = llvm::BasicBlock::Create(ctx.context, "arr.body", fn);
+        auto* doneBB = llvm::BasicBlock::Create(ctx.context, "arr.done", fn);
+        b.CreateBr(condBB);
+        b.SetInsertPoint(condBB);
+        llvm::Value* idx = b.CreateLoad(i64Ty(ctx), idxSlot, "i");
+        b.CreateCondBr(b.CreateICmpULT(idx, b.getInt64(total)), bodyBB, doneBB);
+        b.SetInsertPoint(bodyBB);
+        llvm::Value* elemAddr = b.CreateGEP(elemTy, obj, { idx }, "elem");
+        emitElemOp(elemAddr, elem);
+        b.CreateStore(b.CreateAdd(idx, b.getInt64(1)), idxSlot);
+        b.CreateBr(condBB);
+        b.SetInsertPoint(doneBB);
+        b.CreateRetVoid();
+        return fn;
+    }
+
+    llvm::StructType* layoutTy = classStruct(type, ctx.context);
+    const auto fields = valueFields(type);
+    for (size_t i = 0; i < fields.size(); ++i) {
+        llvm::Value* addr = b.CreateStructGEP(layoutTy, obj, static_cast<unsigned>(i), fields[i].first);
+        emitElemOp(addr, fields[i].second);
     }
     b.CreateRetVoid();
     return fn;
@@ -1118,15 +1181,16 @@ llvm::Constant* elemDescriptor(const TypeInfo& type, CodeGenContext& ctx)
         return externType(ctx, !isWeakType(type) && mayCycle(type) ? "vlang_type_ref" : "vlang_type_ref_acyclic");
     }
     const uint64_t size = getTypeAllocSize(type, ctx);
-    if (isClassValueType(type) && ownsResource(type)) {
-        const std::string name = "__vlang_valtype." + type.className;
+    if (isValueAggregate(type) && ownsResource(type)) {
+        const std::string keyName = type.kind == SymbolKind::Array ? describeType(type) : type.className;
+        const std::string name = "__vlang_valtype." + keyName;
         if (auto* existing = ctx.module.getNamedGlobal(name)) return existing;
         auto* global = new llvm::GlobalVariable(ctx.module, vlangTypeStruct(ctx), true,
                                                 llvm::GlobalValue::InternalLinkage, nullptr, name);
         auto* drop = getFieldFn(ctx, type, FieldOp::Drop);
         // copy(dst, src)：按位复制后增加引用计数
         auto* copy = llvm::Function::Create(llvm::FunctionType::get(voidTy(ctx), { ptrTy(ctx), ptrTy(ctx) }, false),
-                                            llvm::Function::InternalLinkage, "__vlang_valcopy." + type.className, ctx.module);
+                                            llvm::Function::InternalLinkage, "__vlang_valcopy." + keyName, ctx.module);
         {
             FunctionScope scope(ctx);
             ctx.currentFunction = copy;
@@ -1304,7 +1368,7 @@ void emitDefaultInit(llvm::Value* addr, const TypeInfo& type, CodeGenContext& ct
     } else if (valueType->isAggregateType()) {
         ctx.builder.CreateMemSet(addr, ctx.builder.getInt8(0),
                                  ctx.module.getDataLayout().getTypeAllocSize(valueType), llvm::MaybeAlign());
-        if (isClassValueType(type) && createContainers) callFieldFn(ctx, type, FieldOp::Init, addr);
+        if (isValueAggregate(type) && createContainers) callFieldFn(ctx, type, FieldOp::Init, addr);
     } else {
         ctx.builder.CreateStore(llvm::Constant::getNullValue(valueType), addr);
     }
@@ -1322,11 +1386,6 @@ void bindParameter(llvm::Argument& arg, SymbolInfo* symbol, const TypeInfo& type
     llvm::AllocaInst* alloca = createEntryAlloca(ctx, arg.getType(), symbol->name + ".addr");
     symbol->addr = alloca;
     symbol->value = &arg;
-    if (type.kind == SymbolKind::Array) {
-        symbol->isFuncParam = true;
-        ctx.builder.CreateStore(&arg, alloca);
-        return;
-    }
     // 实参由调用方保证在调用期间有效；只有形参会被改写或被捕获时才需要自己的引用
     bool borrowed = !symbol->isAssigned && !symbol->escapes;
     ctx.builder.CreateStore(borrowed ? &arg : takeOwned(&arg, type, ctx), alloca);
@@ -1342,7 +1401,7 @@ void emitReplace(llvm::Value* addr, llvm::Value* ownedVal, const TypeInfo& type,
         llvm::Value* old = b.CreateLoad(ptrTy(ctx), addr, "old");
         b.CreateStore(ownedVal, addr);
         b.CreateCall(runtimeFn(ctx, "vlang_release", voidTy(ctx), { ptrTy(ctx) }), { old });
-    } else if (isClassValueType(type) && ownsResource(type)) {
+    } else if (isValueAggregate(type) && ownsResource(type)) {
         llvm::AllocaInst* old = createEntryAlloca(ctx, ownedVal->getType(), "old.value");
         b.CreateStore(b.CreateLoad(ownedVal->getType(), addr), old);
         b.CreateStore(ownedVal, addr);
@@ -1358,11 +1417,7 @@ std::string describeType(const TypeInfo& type)
     if (type.isVoid) return name + "void";
     if (type.kind == SymbolKind::Array) {
         for (size_t i = 0; i < type.dims.size(); ++i) name += (i ? ", " : "[") + std::to_string(type.dims[i]);
-        TypeInfo elem{ type.isFloat ? SymbolKind::Float : SymbolKind::Int, {}, 0, type.isFloat };
-        elem.intBits = type.intBits;
-        elem.isUnsigned = type.isUnsigned;
-        elem.floatBits = type.floatBits;
-        return name + "]" + describeType(elem);
+        return name + "]" + describeType(arrayElemType(type));
     }
     if (type.kind == SymbolKind::Class) return type.className; // 类类型的值就是引用
     if (type.kind == SymbolKind::Enum) return name + type.className;
@@ -1451,6 +1506,10 @@ static bool isFloatType(const TypeInfo& type)
 static bool sameType(const TypeInfo& a, const TypeInfo& b)
 {
     if (a.pointerLevel != b.pointerLevel || a.className != b.className || isFloatType(a) != isFloatType(b)) return false;
+    if (a.kind == SymbolKind::Array || b.kind == SymbolKind::Array) {
+        if (a.kind != b.kind || a.dims != b.dims) return false;
+        return sameType(arrayElemType(a), arrayElemType(b));
+    }
     if (isFloatType(a) && a.floatBits != b.floatBits) return false;
     if (!isFloatType(a) && (a.kind != b.kind || a.intBits != b.intBits || a.isUnsigned != b.isUnsigned)) return false;
     return std::equal(a.typeParams.begin(), a.typeParams.end(), b.typeParams.begin(), b.typeParams.end(), sameType);
@@ -1463,7 +1522,7 @@ static llvm::Value* convertChecked(const ASTNode& node, const TypeInfo& source, 
     if (!val || !target) return val;
     bool compatible = true;
     if (source.kind != SymbolKind::Invalid) {
-        if (isContainerType(type) || isContainerType(source)) {
+        if (isContainerType(type) || isContainerType(source) || type.kind == SymbolKind::Array || source.kind == SymbolKind::Array) {
             compatible = sameType(type, source);
         } else if (isStringType(type) || isStringType(source)) {
             compatible = isStringType(type) && isStringType(source);
@@ -1787,13 +1846,8 @@ bool emitArguments(const ASTNode& node, const ArgList* args, const std::vector<T
         llvm::Value* val = expr->codeGen(ctx);
         if (!val) return false;
         const TypeInfo& type = paramTypes[i];
-        if (type.kind != SymbolKind::Array) {
-            val = convertValue(node, expr, val, type, ctx);
-            if (!val) return false;
-        } else if (!val->getType()->isPointerTy()) {
-            node.reportError("类型不匹配：第 " + std::to_string(i + 1) + " 个参数需要数组");
-            return false;
-        }
+        val = convertValue(node, expr, val, type, ctx);
+        if (!val) return false;
         // 形参是借用的：被调函数执行用户代码时可能释放实参的持有者，因此不稳定的引用要先持有一份
         bool laterMayRun = runsUserCode && ownsResource(type);
         for (size_t j = i + 1; j < count && !laterMayRun; ++j) laterMayRun = mayRunCode(args->args[j].get());

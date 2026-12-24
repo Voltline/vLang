@@ -25,6 +25,17 @@ bool isZeroLiteral(const Expr* expr)
 void expectType(const ASTNode& node, const TypeInfo& targetType, Expr* expr)
 {
     if (auto* list = dynamic_cast<ListExpr*>(expr)) {
+        if (targetType.kind == SymbolKind::Array && targetType.pointerLevel == 0) {
+            if (targetType.dims.size() != 1 || list->elements.size() != static_cast<size_t>(targetType.dims[0])) {
+                reportErrorAt(node, "语义分析", "数组字面量长度不匹配：需要 " + std::to_string(targetType.dims.empty() ? 0 : targetType.dims[0])
+                                               + " 个元素，实际为 " + std::to_string(list->elements.size()) + " 个");
+                return;
+            }
+            list->type = targetType;
+            const TypeInfo elem = arrayElemType(targetType);
+            for (const auto& element : list->elements) expectType(node, elem, element.get());
+            return;
+        }
         if (targetType.kind != SymbolKind::Vector || targetType.pointerLevel > 0) return;
         list->type = targetType;
         for (const auto& element : list->elements) expectType(node, containerElemType(targetType), element.get());
@@ -679,6 +690,11 @@ struct ConstEvalValue {
 static bool tryEvalConstExpr(const Expr* expr, ConstEvalValue& out)
 {
     if (!expr) return false;
+    if (auto* lq = dynamic_cast<const LayoutQueryExpr*>(expr)) {
+        out.kind = ConstEvalValue::Kind::Int;
+        out.intVal = static_cast<int64_t>(lq->resolvedValue);
+        return true;
+    }
     if (auto* num = dynamic_cast<const NumberExpr*>(expr)) {
         out.kind = ConstEvalValue::Kind::Int;
         out.intVal = num->value;
@@ -1207,6 +1223,8 @@ void SemanticAnalyzer::analyzeForIn(ForInStmt& stmt)
         stmt.elemType = subscriptElemType(type);
     } else if (isValue && type.kind == SymbolKind::Map) {
         stmt.elemType = containerKeyType(type);
+    } else if (isValue && type.kind == SymbolKind::Array && type.dims.size() == 1) {
+        stmt.elemType = arrayElemType(type);
     } else if (isValue && (type.kind == SymbolKind::Vector || type.kind == SymbolKind::Deque || type.kind == SymbolKind::Channel)) {
         stmt.elemType = containerElemType(type);
     } else if (type.kind != SymbolKind::Invalid) {
@@ -1619,7 +1637,11 @@ static const std::map<std::string, std::pair<size_t, size_t>>* builtinMethods(Sy
         {"replace", {2, 2}}, {"contains", {1, 1}}, {"len", {0, 0}}, {"trim", {0, 0}}, {"split", {1, 1}}
     };
     static const Methods weakMethods{ {"get", {0, 0}} };
+    static const Methods arrayMethods{
+        {"len", {0, 0}}
+    };
     switch (kind) {
+    case SymbolKind::Array:   typeName = "array";   return &arrayMethods;
     case SymbolKind::Weak:    typeName = "weak";    return &weakMethods;
     case SymbolKind::Vector:  typeName = "vector";  return &vectorMethods;
     case SymbolKind::Map:     typeName = "map";     return &mapMethods;
@@ -1822,6 +1844,72 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
             }
         } else if (subscript->subscript.size() != 1) {
             reportError(*subscript, "容器或指针的下标访问只允许一个索引");
+        }
+    } else if (auto layoutExpr = dynamic_cast<LayoutQueryExpr*>(&expr)) {
+        resolveType(*layoutExpr, layoutExpr->queryType);
+        struct LayoutInfo { uint64_t size = 0; uint64_t align = 1; };
+        auto alignUp = [](uint64_t v, uint64_t a) -> uint64_t { return a > 1 ? ((v + a - 1) / a) * a : v; };
+        std::function<LayoutInfo(const TypeInfo&)> layoutOf = [&](const TypeInfo& t) -> LayoutInfo {
+            if (t.pointerLevel > 0 || t.kind == SymbolKind::String || t.kind == SymbolKind::Weak
+                || isContainerType(t) || t.kind == SymbolKind::Pointer || t.kind == SymbolKind::Function) {
+                return { 8, 8 };
+            }
+            if (t.kind == SymbolKind::Int || t.kind == SymbolKind::Enum) {
+                uint64_t bytes = t.intBits <= 8 ? 1 : static_cast<uint64_t>(t.intBits / 8);
+                return { bytes, bytes };
+            }
+            if (t.kind == SymbolKind::Float || t.isFloat) {
+                uint64_t bytes = t.floatBits == 64 ? 8 : 4;
+                return { bytes, bytes };
+            }
+            if (t.kind == SymbolKind::Array) {
+                LayoutInfo elem = layoutOf(arrayElemType(t));
+                uint64_t count = 1;
+                for (int d : t.dims) count *= static_cast<uint64_t>(d);
+                return { elem.size * count, elem.align };
+            }
+            if (t.kind == SymbolKind::Class) {
+                auto it = classFieldLayouts.find(t.className);
+                if (it == classFieldLayouts.end()) return { 8, 8 };
+                uint64_t off = 0, maxAlign = 1;
+                for (const auto& [fn, ft] : it->second) {
+                    (void)fn;
+                    LayoutInfo fl = layoutOf(ft);
+                    off = alignUp(off, fl.align);
+                    off += fl.size;
+                    if (fl.align > maxAlign) maxAlign = fl.align;
+                }
+                return { alignUp(off, maxAlign), maxAlign };
+            }
+            return { 0, 1 };
+        };
+        if (layoutExpr->kind == LayoutQueryExpr::Kind::SizeOf) {
+            layoutExpr->resolvedValue = layoutOf(layoutExpr->queryType).size;
+        } else if (layoutExpr->kind == LayoutQueryExpr::Kind::AlignOf) {
+            layoutExpr->resolvedValue = layoutOf(layoutExpr->queryType).align;
+        } else {
+            // offsetof(T, field)
+            const std::string& cname = layoutExpr->queryType.className;
+            auto it = classFieldLayouts.find(cname);
+            if (it == classFieldLayouts.end()) {
+                reportError(*layoutExpr, "offsetof 仅支持含字段的类或结构体类型：" + describeType(layoutExpr->queryType));
+            } else {
+                uint64_t off = 0;
+                bool found = false;
+                for (const auto& [fn, ft] : it->second) {
+                    LayoutInfo fl = layoutOf(ft);
+                    off = alignUp(off, fl.align);
+                    if (fn == layoutExpr->fieldName) {
+                        layoutExpr->resolvedValue = off;
+                        found = true;
+                        break;
+                    }
+                    off += fl.size;
+                }
+                if (!found) {
+                    reportError(*layoutExpr, "类型 " + cname + " 中不存在字段：" + layoutExpr->fieldName);
+                }
+            }
         }
     } else if (auto castExpr = dynamic_cast<CastExpr*>(&expr)) {
         resolveType(*castExpr, castExpr->targetType);

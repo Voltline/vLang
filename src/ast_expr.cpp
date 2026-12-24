@@ -376,7 +376,8 @@ llvm::Value* ArraySubscriptExpr::getAddress(CodeGenContext& ctx) const
 
     // 被索引的是变量时先求值下标：下标表达式可能改变变量指向。否则按书写顺序求值
     llvm::Value* base = nullptr;
-    const bool baseFirst = mayRunCode(array.get());
+    const bool isFixedArray = type.kind == SymbolKind::Array;
+    const bool baseFirst = !isFixedArray && mayRunCode(array.get());
     if (baseFirst) {
         const bool indexRuns = std::any_of(subscript.begin(), subscript.end(), [](const auto& e) { return mayRunCode(e.get()); });
         base = stabilize(array->codeGen(ctx), array.get(), indexRuns, ctx);
@@ -387,7 +388,19 @@ llvm::Value* ArraySubscriptExpr::getAddress(CodeGenContext& ctx) const
         indices.push_back(emitIndex(expr.get(), type, ctx));
         if (!indices.back()) return nullptr;
     }
-    if (!baseFirst) base = array->codeGen(ctx); // 数组得到的是其地址
+    if (isFixedArray) {
+        if (isLValue(array.get())) {
+            base = emitAddress(array.get(), ctx);
+        } else {
+            llvm::Value* arrVal = array->codeGen(ctx);
+            if (!arrVal) return nullptr;
+            llvm::AllocaInst* tmp = createEntryAlloca(ctx, arrVal->getType(), "arr.rval");
+            b.CreateStore(arrVal, tmp);
+            base = tmp;
+        }
+    } else if (!baseFirst) {
+        base = array->codeGen(ctx);
+    }
     if (!base) return nullptr;
 
     if (isContainerType(type)) return emitElementPointer(base, type, indices[0], ctx);
@@ -399,6 +412,20 @@ llvm::Value* ArraySubscriptExpr::getAddress(CodeGenContext& ctx) const
     if (type.kind != SymbolKind::Array || indices.size() != type.dims.size()) {
         reportError("下标数量与数组维度不匹配");
         return nullptr;
+    }
+    // 运行期数组边界检查：无符号比较一次检查 < 0 与 >= dim
+    llvm::Function* fn = b.GetInsertBlock()->getParent();
+    for (size_t d = 0; d < type.dims.size(); ++d) {
+        llvm::Value* oob = b.CreateICmpUGE(indices[d], b.getInt64(static_cast<uint64_t>(type.dims[d])), "arr.oob");
+        auto* failBB = llvm::BasicBlock::Create(ctx.context, "arr.oob.fail", fn);
+        auto* okBB = llvm::BasicBlock::Create(ctx.context, "arr.oob.ok", fn);
+        b.CreateCondBr(oob, failBB, okBB);
+        b.SetInsertPoint(failBB);
+        std::string msg = sourceFileName(fileId) + ":" + std::to_string(lineno) + ":" + std::to_string(column) + ": 数组下标越界";
+        b.CreateCall(runtimeFn(ctx, "vlang_panic", b.getVoidTy(), { b.getPtrTy() }),
+                     { b.CreateGlobalString(msg, ".arr.oob") });
+        b.CreateUnreachable();
+        b.SetInsertPoint(okBB);
     }
     indices.insert(indices.begin(), b.getInt64(0));
     return b.CreateGEP(typeInfoToLLVMValueType(type, ctx.context), base, indices, "array_elem");
@@ -467,8 +494,7 @@ llvm::Value* MemberAccessExpr::codeGen(CodeGenContext& ctx) const
     llvm::Value* ptr = getPointer(ctx);
     if (!ptr) return nullptr;
     const TypeInfo type = evaluateExprType(this);
-    if (type.kind == SymbolKind::Array) return ptr; // 数组以地址传递
-    return ctx.builder.CreateLoad(typeInfoToLLVMType(type, ctx.context, true), ptr, member->ident);
+    return ctx.builder.CreateLoad(typeInfoToLLVMValueType(type, ctx.context), ptr, member->ident);
 }
 
 // ===== 方法调用 =====
@@ -630,6 +656,9 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
     if (fieldCallee) return emitValueCall(*this, fieldCallee.get(), args.get(), ctx);
 
     const TypeInfo type = evaluateExprType(target.get());
+    if (type.kind == SymbolKind::Array && method->ident == "len") {
+        return ctx.builder.getInt32(type.dims.empty() ? 0 : static_cast<uint32_t>(type.dims[0]));
+    }
     if (isContainerType(type)) return emitContainerMethod(*this, type, ctx);
     if (isStringType(type)) return emitStringMethod(*this, ctx);
 
@@ -699,6 +728,23 @@ llvm::Value* SuperCallExpr::codeGen(CodeGenContext& ctx) const
     std::vector<llvm::Value*> callArgs{ thisPtr };
     if (!emitArguments(*this, args.get(), memberParamTypes[impl], callArgs, ctx)) return nullptr;
     return finishCall(ctx.builder.CreateCall(callee, callArgs), returnType, ctx);
+}
+
+// ===== 编译期布局查询 =====
+LayoutQueryExpr::LayoutQueryExpr(Kind kind, TypeInfo queryType, std::string fieldName)
+    : kind(kind), queryType(std::move(queryType)), fieldName(std::move(fieldName)) {}
+
+void LayoutQueryExpr::print(int indent) const
+{
+    const char* tag = kind == Kind::SizeOf ? "SizeOf" : kind == Kind::AlignOf ? "AlignOf" : "OffsetOf";
+    std::cout << std::string(indent, ' ') << tag << "(" << describeType(queryType);
+    if (!fieldName.empty()) std::cout << ", " << fieldName;
+    std::cout << ") = " << resolvedValue << std::endl;
+}
+
+llvm::Value* LayoutQueryExpr::codeGen(CodeGenContext& ctx) const
+{
+    return ctx.builder.getInt64(resolvedValue);
 }
 
 // ===== 显式标量类型转换 =====
@@ -828,10 +874,6 @@ llvm::Value* IdentExpr::codeGen(CodeGenContext& ctx) const
 
     llvm::Value* addr = emitAddress(this, ctx);
     if (!addr) return nullptr;
-    if (info->kind == SymbolKind::Array) {
-        // 数组以地址传递；数组形参的槽位中保存的是指向数组的指针
-        return info->isFuncParam ? ctx.builder.CreateLoad(ctx.builder.getPtrTy(), addr, ident) : addr;
-    }
     llvm::Value* val = loadValue(addr, typeInfoFromSymbol(info), ctx);
     if (!val) reportError("不支持的标识符类型: " + ident);
     return val;

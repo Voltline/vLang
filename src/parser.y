@@ -233,7 +233,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %token <ident> IDENT
 
 %token FUNC EXTERN LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT CASE DEFAULT
-%token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE
+%token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE SIZEOF_KW ALIGNOF_KW OFFSETOF_KW
 %token VECTOR MAP DEQUE QUEUE CHANNEL SPAWN IN WEAK
 %token FSTR_BEGIN FSTR_OPEN FSTR_CLOSE FSTR_END
 %token ARROW
@@ -1227,6 +1227,22 @@ expr:
     }
 
     /* 内建函数 */
+    | SIZEOF_KW LPAREN type_info RPAREN
+    {
+        $$ = at(@$, new LayoutQueryExpr(LayoutQueryExpr::Kind::SizeOf, *$3));
+        delete $3;
+    }
+    | ALIGNOF_KW LPAREN type_info RPAREN
+    {
+        $$ = at(@$, new LayoutQueryExpr(LayoutQueryExpr::Kind::AlignOf, *$3));
+        delete $3;
+    }
+    | OFFSETOF_KW LPAREN type_info COMMA IDENT RPAREN
+    {
+        $$ = at(@$, new LayoutQueryExpr(LayoutQueryExpr::Kind::OffsetOf, *$3, *$5));
+        delete $3;
+        delete $5;
+    }
     | TYPENAME_KW LPAREN expr RPAREN  { $$ = at(@1, new TypenameExpr(std::unique_ptr<Expr>($3))); }
     | FIELDCOUNT LPAREN expr RPAREN   { $$ = at(@1, new FieldCountExpr(std::unique_ptr<Expr>($3))); }
     | METHODCOUNT LPAREN expr RPAREN  { $$ = at(@1, new MethodCountExpr(std::unique_ptr<Expr>($3))); }
@@ -1295,19 +1311,23 @@ type_info:
     |
     LBRACKET dim_list RBRACKET
     {
+        std::string dimsStr = "[";
+        for (size_t i = 0; i < $2->size(); ++i) dimsStr += (i ? ", " : "") + std::to_string((*$2)[i]);
+        dimsStr += "]";
+        reportErrorSpan("语法分析", @$.first_line, @$.first_column, @$.last_line, @$.last_column,
+                        "数组类型需要写明元素类型，请写作 " + dimsStr + "int", dimsStr + "int");
         $$ = new TypeInfo{ SymbolKind::Array, *$2, 0, false };
+        $$->typeParams.push_back(makeType(SymbolKind::Int, 32, false));
         delete $2;
     }
     |
-    LBRACKET dim_list RBRACKET base_type
+    LBRACKET dim_list RBRACKET type_info
     {
-        if ($4->kind != SymbolKind::Int && $4->kind != SymbolKind::Float) {
-            reportErrorAt("语法分析", @4.first_line, @4.first_column, "数组元素仅支持数值类型，请使用 vector");
-        }
         $$ = new TypeInfo{ SymbolKind::Array, *$2, 0, $4->isFloat };
         $$->intBits = $4->intBits;
         $$->isUnsigned = $4->isUnsigned;
         $$->floatBits = $4->floatBits;
+        $$->typeParams.push_back(*$4);
         delete $2;
         delete $4;
     }

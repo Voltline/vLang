@@ -1,5 +1,5 @@
 func fibs(n) {
-    let tmp:[3]; // 用于保存三个值
+    let tmp:[3]int; // 用于保存三个值
     tmp[0] = 0;
     tmp[1] = 1;
     tmp[2] = 1;

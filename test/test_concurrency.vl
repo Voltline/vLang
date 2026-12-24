@@ -22,7 +22,7 @@ func total(ch: channel<int>, n: int) -> int {
     return s;
 }
 
-func sumArray(a: [3]) -> int {
+func sumArray(a: [3]int) -> int {
     let done: channel<int>;
     spawn { done.send(a[0] + a[1] + a[2]); }
     return done.recv();
@@ -63,7 +63,7 @@ func main() -> int {
     let c: Counter = new Counter(100);
     c.start(10);
     println(total(c.out, 10));
-    let arr: [3];
+    let arr: [3]int;
     for (let i = 0; i < 3; i += 1) { arr[i] = i + 1; }
     println(sumArray(arr));
 

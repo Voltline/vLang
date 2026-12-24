@@ -83,6 +83,7 @@ llvm::FunctionCallee runtimeFn(CodeGenContext& ctx, const std::string& name,
                                llvm::Type* ret, llvm::ArrayRef<llvm::Type*> args);
 
 // ===== 类型分类 =====
+TypeInfo arrayElemType(const TypeInfo& type);
 bool isStringType(const TypeInfo& type);
 bool isContainerType(const TypeInfo& type);
 bool isClassValueType(const TypeInfo& type);   // 按值存放的元组

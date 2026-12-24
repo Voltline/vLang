@@ -1,0 +1,4 @@
+scalars: 1 2 4 8 4 8
+enum_ref: 1 1 8 8
+arr: 8 2 24
+offsetof: 0 4 8

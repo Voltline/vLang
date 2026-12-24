@@ -1,5 +1,5 @@
 func main() {
-    let a:[3, 3];
+    let a:[3, 3]int;
     let i = 0;
     while (i < 3) {
         a[i, i] = i * 123;

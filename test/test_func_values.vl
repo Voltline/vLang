@@ -116,7 +116,7 @@ func main() {
     addw("q");
     addw("r");
     println(words.len());
-    let arr: [3];
+    let arr: [3]int;
     arr[1] = 5;
     let ga = func() -> int {
         arr[1] += 1;

@@ -21,7 +21,7 @@ func search(limit: int) -> string {
     return prefix;
 }
 
-func outer(arr: [3]) -> int {
+func outer(arr: [3]int) -> int {
     let total = 0;
     let log = "";
     func add(n: int) -> int {
@@ -58,7 +58,7 @@ func main() -> int {
     }
     println(x);
 
-    let a: [3];
+    let a: [3]int;
     a[0] = 10; a[1] = 20; a[2] = 30;
     println(outer(a));
 

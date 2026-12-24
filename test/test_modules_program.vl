@@ -2,7 +2,7 @@
 import modules.utils;
 class K {
     let f: func(int) -> int;
-    let xs: [3];
+    let xs: [3]int;
     K(n: int) {
         this.f = func(x: int) -> int {
             return x * n + this.xs[0];

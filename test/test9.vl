@@ -1,4 +1,4 @@
-func processArray(arr: [2, 3]) {
+func processArray(arr: [2, 3]int) {
     func sumElements(a, b) {
         let res = a + b;
         return res;
@@ -17,7 +17,7 @@ func processArray(arr: [2, 3]) {
 }
 
 func main() {
-    let matrix: [2, 3];
+    let matrix: [2, 3]int;
     let i = 0;
     while (i < 2) {
         let j = 0;

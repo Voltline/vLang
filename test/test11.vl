@@ -1,4 +1,4 @@
-func f1(a, b: [2, 2]) {
+func f1(a, b: [2, 2]int) {
     func f2(a, b) {
         let res = (-a) + (+b) + a + b + (a - b) + a * b + a / b + a % b;
         return res;
@@ -31,7 +31,7 @@ func read_int() -> i64 {
 
 func main() {
     let a: int = 12;
-    let b: [2, 2];
+    let b: [2, 2]int;
     let i = 0;
     let j = 0;
     while (i < 2) {

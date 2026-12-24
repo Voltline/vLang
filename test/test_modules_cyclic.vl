@@ -51,7 +51,7 @@ func main() {
     let q = mm[5];
     let qp: Val2 = q;
     println(qp.g());
-    let arr: [2, 2];
+    let arr: [2, 2]int;
     let k = func(i: int) -> int {
         return i;
     };

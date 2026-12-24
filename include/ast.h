@@ -718,6 +718,22 @@ struct MethodCallExpr: public Expr
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
+// 编译期布局查询表达式: sizeof(T), alignof(T), offsetof(T, field)
+struct LayoutQueryExpr: public Expr
+{
+    enum class Kind { SizeOf, AlignOf, OffsetOf };
+    Kind kind;
+    TypeInfo queryType;
+    std::string fieldName;
+    uint64_t resolvedValue = 0;
+
+    LayoutQueryExpr(Kind kind, TypeInfo queryType, std::string fieldName = "");
+
+    void print(int indent = 0) const override;
+
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
 // 显式标量类型转换表达式: u64(x), f64(x), i8(x), ...
 struct CastExpr: public Expr
 {

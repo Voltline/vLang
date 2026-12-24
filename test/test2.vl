@@ -1,10 +1,10 @@
                                           
 func f1(a, b: int, c, d) {
-    let e: [30];
+    let e: [30]int;
     return a + b + d;
 }
 func f2(a, b, c: int) {
-    let d: [30, 40, 50];
+    let d: [30, 40, 50]int;
     func f3() {
         let e = 10;
         return 1;
@@ -12,7 +12,7 @@ func f2(a, b, c: int) {
     return a + b + f1(a, b, f3(), 4);
 }
 func main() {
-    let a: [30, 40, 50];
+    let a: [30, 40, 50]int;
     let b = f1(1, 2, 3, 4) + f2(1, 2, 3);
     let c: int = b;
     let d = a[3, 4, 5];

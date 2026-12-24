@@ -61,10 +61,6 @@ void AssignStmt::print(int indent) const
 llvm::Value* AssignStmt::codeGen(CodeGenContext& ctx) const
 {
     const TypeInfo type = evaluateExprType(name.get());
-    if (type.kind == SymbolKind::Array) {
-        reportError("不支持对数组整体赋值");
-        return nullptr;
-    }
     llvm::Value* rhs = expr->codeGen(ctx);
     if (!rhs) {
         reportError("赋值右侧表达式生成失败");
@@ -505,6 +501,9 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
     } else if (iterableType.kind == SymbolKind::Map) {
         key = b.CreateCall(runtimeFn(ctx, "vlang_map_next", b.getPtrTy(), { b.getPtrTy(), b.getPtrTy() }), { held, position }, "map.key");
         more = b.CreateIsNotNull(key);
+    } else if (iterableType.kind == SymbolKind::Array) {
+        llvm::Value* length = b.getInt64(iterableType.dims.empty() ? 0 : static_cast<uint64_t>(iterableType.dims[0]));
+        more = b.CreateICmpSLT(index, length);
     } else {
         // 每轮重新取长度：循环体可以增删元素
         llvm::Value* length = isStringType(iterableType)
@@ -522,9 +521,14 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
                 elem = loadValue(key, elemType, ctx);
             } else {
                 b.CreateStore(b.CreateAdd(index, b.getInt64(1)), position);
-                elem = isStringType(iterableType)
-                    ? b.CreateLoad(b.getInt8Ty(), b.CreateGEP(b.getInt8Ty(), stringData(held, ctx), index))
-                    : loadValue(emitElementPointer(held, iterableType, index, ctx), elemType, ctx);
+                if (iterableType.kind == SymbolKind::Array) {
+                    llvm::Value* elemPtr = b.CreateGEP(source->getAllocatedType(), source, { b.getInt64(0), index }, "arr.for.elem");
+                    elem = loadValue(elemPtr, elemType, ctx);
+                } else {
+                    elem = isStringType(iterableType)
+                        ? b.CreateLoad(b.getInt8Ty(), b.CreateGEP(b.getInt8Ty(), stringData(held, ctx), index))
+                        : loadValue(emitElementPointer(held, iterableType, index, ctx), elemType, ctx);
+                }
             }
             b.CreateStore(takeOwned(elem, elemType, ctx), val);
         }

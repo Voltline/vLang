@@ -32,7 +32,7 @@ class Box {
 }
 
 class Pt {
-    let a: [2, 3];
+    let a: [2, 3]int;
     let s: string;
     let v: vector<int>;
 }

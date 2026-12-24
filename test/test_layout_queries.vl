@@ -1,0 +1,25 @@
+// Phase 3 Step 2: sizeof / alignof / offsetof 编译期布局查询
+
+enum Small: u8 { A, B }
+
+class Record {
+    let tag: u8;
+    let count: i32;
+    let value: i64;
+}
+
+const S_U8 = sizeof(u8);
+const S_I32 = sizeof(i32);
+const S_F64 = sizeof(f64);
+const S_ARR = sizeof([4]u16);
+const A_ARR = alignof([4]u16);
+const OFF_TAG = offsetof(Record, tag);
+const OFF_COUNT = offsetof(Record, count);
+const OFF_VALUE = offsetof(Record, value);
+
+func main() {
+    println("scalars:", S_U8, sizeof(i16), S_I32, sizeof(i64), sizeof(f32), S_F64);
+    println("enum_ref:", sizeof(Small), alignof(Small), sizeof(string), sizeof(Record));
+    println("arr:", S_ARR, A_ARR, sizeof([2, 3]i32));
+    println("offsetof:", OFF_TAG, OFF_COUNT, OFF_VALUE);
+}

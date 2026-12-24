@@ -1,0 +1,7 @@
+// Phase 3 Step 2: 省略元素类型的数组报错与 Fix-It
+
+func main() {
+    let a: [10];
+    let b: [2, 3];
+    println(a[0], b[0, 0]);
+}
