@@ -143,8 +143,8 @@ Vitra 和系统组件需要的能力分散在各个阶段里，第六节专门�
 
 ## 五、Phase 3 到 Phase 9
 
-### Phase 3：值类型与视图
-> 方案：[value-types.md](value-types.md)（已通过，尚未开始实现）。
+### Phase 3：值类型与视图（已完成）
+> 方案：[value-types.md](value-types.md)（已完成）。
 
 - `struct`：值语义，按 C 布局，可以含受管字段（由编译器生成复制和销毁），支持 `@packed`、`@align(N)`。另有 `union`。
 - `sizeof`、`alignof`、`offsetof`，都是 `const usize`。
@@ -155,23 +155,11 @@ Vitra 和系统组件需要的能力分散在各个阶段里，第六节专门�
 - 带负载的 `enum` 和 `match`：解构绑定、穷举检查。`Option` 和 `Result` 风格的错误处理，在方案里评估是否引入。
 - 无负载的 `enum` 保持整数表示。
 
-### Phase 4：底层能力、FFI 与 freestanding
-- `unsafe { }` 块。块内可以用裸指针、指针运算、`uintptr` 互转、`volatile_load`/`volatile_store` 和内联 `asm`，块外不行。裸指针的写法在方案里定（例如 `rawptr<T>`），和受管引用严格分开。
-- C FFI：
-  - `struct` 可以按值或按指针传给 C；
-  - vLang 函数可以作为 C 回调；
-  - `export "C"` 导出符号；
-  - 支持可变参数声明；
-  - 段和别名属性；
-  - `string` 和切片与 C 的 `char*`、`(ptr, len)` 之间的转换规则。
-- **C 头文件导入工具**：例如 `vlangc bindgen`，从 vOS 的系统头文件生成绑定。
-- **freestanding 配置**（`--freestanding`）：
-  - 只链接 `libvlangrt-core`，不链接 libc，没有线程，没有环回收器；
-  - 分配器通过接口注入；
-  - 可以选择禁止所有隐式分配。
-
-  这是以后用 vLang 写 vOS 内核模块或引导程序的前提。
-- 分配器接口：默认 malloc，可以替换为 arena 或固定池。帧循环和驱动会用到。
+### Phase 4：底层能力、FFI 与 freestanding（已完成）
+- `unsafe { }` 块、`rawptr<T>` 裸指针（`.addr()`、`.offset(n)`、`.add_bytes(n)`、`.read()`/`.write(v)`、`.volatile_read()`/`.volatile_write(v)`、`.as_span(len)`、`span.raw_ptr()`）与内联汇编 `asm("template", "constraints", args...)`。
+- C FFI 增强：`export "C"` 导出未修饰 C 符号、`extern "C" func f(..., ...)` 可变参数、vLang 顶层函数作为 C 回调、`@section("...")` 与 `@link_name("...")` 属性。
+- `vlangc bindgen <header.h> [-o out.vl]` C 头文件绑定生成工具（`tools/vlang_bindgen.py`）。
+- `--freestanding` 与 `--no-alloc` 编译模式（独立链接 `libvlangrt-core.a`、无 libc/线程依赖、自定义 `VlangAllocator` 注入与编译期零堆分配校验）。
 
 ### Phase 5：并发
 - `atomic<T>`，带显式内存序；`Mutex`、`RwLock`、`CondVar`、`Once`，配合 `defer` 使用。
