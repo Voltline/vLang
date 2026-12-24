@@ -1,0 +1,2 @@
+// 应当报错：fill 按字节复制，不能用于字符串元素
+func main() { let v: vector<string> = ["a"]; v.span().fill("b"); }

@@ -6,7 +6,10 @@
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/DataLayout.h>
+#include <llvm/IR/MDBuilder.h>
 #include <algorithm>
+
+llvm::Value* emitSpanBulk(const MethodCallExpr& call, const TypeInfo& type, llvm::Value* sp, CodeGenContext& ctx);
 
 // ===== Bool表达式节点 =====
 // 比较运算构造函数
@@ -915,6 +918,10 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
         if (method->ident == "len") return b.CreateTrunc(spLen, b.getInt32Ty());
         if (method->ident == "empty") return b.CreateICmpEQ(spLen, b.getInt64(0));
         if (method->ident == "raw_ptr") return b.CreateExtractValue(sp, 0, "span.rawptr");
+        if (method->ident == "fill" || method->ident == "copy_from" || method->ident.starts_with("read_")
+            || method->ident.starts_with("write_")) {
+            return emitSpanBulk(*this, type, sp, ctx);
+        }
         if (method->ident == "span") {
             const size_t argCount = args ? args->args.size() : 0;
             llvm::Value* pos = argCount == 2 ? castValueToType(args->args[0]->codeGen(ctx), b.getInt64Ty(), ctx) : b.getInt64(0);
@@ -1049,6 +1056,91 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
         code = ctx.builder.CreateLoad(ptrTy, ctx.builder.CreateConstInBoundsGEP1_64(ptrTy, vtable, slot), "virtual");
     }
     return finishCall(ctx.builder.CreateCall(callee->getFunctionType(), code, callArgs), evaluateExprType(this), ctx);
+}
+
+// ===== span 的批量操作与字节编解码 =====
+static void spanPanicIf(llvm::Value* bad, const char* message, CodeGenContext& ctx)
+{
+    auto& b = ctx.builder;
+    llvm::Function* fn = b.GetInsertBlock()->getParent();
+    auto* failBB = llvm::BasicBlock::Create(ctx.context, "span.fail", fn);
+    auto* okBB = llvm::BasicBlock::Create(ctx.context, "span.ok", fn);
+    b.CreateCondBr(bad, failBB, okBB, llvm::MDBuilder(ctx.context).createBranchWeights(1, 1000));
+    b.SetInsertPoint(failBB);
+    b.CreateCall(runtimeFn(ctx, "vlang_panic", b.getVoidTy(), { b.getPtrTy() }), { b.CreateGlobalString(message, ".span.msg") });
+    b.CreateUnreachable();
+    b.SetInsertPoint(okBB);
+}
+
+llvm::Value* emitSpanBulk(const MethodCallExpr& call, const TypeInfo& type, llvm::Value* sp, CodeGenContext& ctx)
+{
+    auto& b = ctx.builder;
+    const std::string& m = call.method->ident;
+    const TypeInfo elem = spanElemType(type);
+    llvm::Type* elemTy = typeInfoToLLVMValueType(elem, ctx.context);
+    llvm::Value* ptr = b.CreateExtractValue(sp, 0, "span.ptr");
+    llvm::Value* len = b.CreateExtractValue(sp, 1, "span.len");
+    const auto& dl = ctx.module.getDataLayout();
+    if (m == "copy_from") {
+        // 源可以与目标重叠（memmove）；源比目标长时 panic，否则复制源的全部元素
+        llvm::Value* src = call.args->args[0]->codeGen(ctx);
+        if (!src) return nullptr;
+        llvm::Value* srcLen = b.CreateExtractValue(src, 1, "src.len");
+        spanPanicIf(b.CreateICmpUGT(srcLen, len), "span copy_from: source is longer than the destination", ctx);
+        llvm::Value* bytes = b.CreateMul(srcLen, b.getInt64(dl.getTypeAllocSize(elemTy)), "copy.bytes");
+        b.CreateMemMove(ptr, llvm::MaybeAlign(1), b.CreateExtractValue(src, 0, "src.ptr"), llvm::MaybeAlign(1), bytes);
+        return b.getInt32(0);
+    }
+    if (m == "fill") {
+        TypeInfo target = elem;
+        target.isReadonly = false;
+        llvm::Value* v = convertValue(call, call.args->args[0].get(), call.args->args[0]->codeGen(ctx), target, ctx);
+        if (!v) return nullptr;
+        if (dl.getTypeAllocSize(elemTy) == 1) {
+            b.CreateMemSet(ptr, b.CreateBitCast(v, b.getInt8Ty()), len, llvm::MaybeAlign(1));
+            return b.getInt32(0);
+        }
+        // 简单的计数循环，-O2 下会被向量化
+        llvm::Function* fn = b.GetInsertBlock()->getParent();
+        llvm::BasicBlock* entry = b.GetInsertBlock();
+        auto* loopBB = llvm::BasicBlock::Create(ctx.context, "fill.loop", fn);
+        auto* doneBB = llvm::BasicBlock::Create(ctx.context, "fill.done", fn);
+        b.CreateCondBr(b.CreateICmpEQ(len, b.getInt64(0)), doneBB, loopBB);
+        b.SetInsertPoint(loopBB);
+        auto* i = b.CreatePHI(b.getInt64Ty(), 2, "fill.i");
+        i->addIncoming(b.getInt64(0), entry);
+        b.CreateStore(v, b.CreateInBoundsGEP(elemTy, ptr, { i }));
+        llvm::Value* next = b.CreateAdd(i, b.getInt64(1), "fill.next", true, true);
+        i->addIncoming(next, loopBB);
+        b.CreateCondBr(b.CreateICmpEQ(next, len), doneBB, loopBB);
+        b.SetInsertPoint(doneBB);
+        return b.getInt32(0);
+    }
+    // read_u32(offset) / write_u32(offset, v)：小端，任意对齐
+    const bool isWrite = m.starts_with("write_");
+    const unsigned bits = static_cast<unsigned>(std::stoi(m.substr(isWrite ? 7 : 6)));
+    llvm::Type* intTy = b.getIntNTy(bits);
+    llvm::Value* off = castValueToType(call.args->args[0]->codeGen(ctx), b.getInt64Ty(), ctx);
+    const uint64_t size = bits / 8;
+    // off 当作无符号数：负数也会越界
+    llvm::Value* bad = b.CreateOr(b.CreateICmpULT(len, b.getInt64(size)),
+                                  b.CreateICmpUGT(off, b.CreateSub(len, b.getInt64(size))), "codec.oob");
+    spanPanicIf(bad, isWrite ? "span write out of bounds" : "span read out of bounds", ctx);
+    llvm::Value* at = b.CreateInBoundsGEP(b.getInt8Ty(), ptr, { off }, "codec.at");
+    if (isWrite) {
+        TypeInfo t{ SymbolKind::Int, {}, 0 };
+        t.intBits = static_cast<int>(bits);
+        t.isUnsigned = m[6] == 'u';
+        llvm::Value* v = convertValue(call, call.args->args[1].get(), call.args->args[1]->codeGen(ctx), t, ctx);
+        if (!v) return nullptr;
+        v = castValueToType(v, intTy, ctx);
+        if (dl.isBigEndian()) v = b.CreateUnaryIntrinsic(llvm::Intrinsic::bswap, v);
+        b.CreateAlignedStore(v, at, llvm::MaybeAlign(1));
+        return b.getInt32(0);
+    }
+    llvm::Value* v = b.CreateAlignedLoad(intTy, at, llvm::MaybeAlign(1), "codec.value");
+    if (dl.isBigEndian()) v = b.CreateUnaryIntrinsic(llvm::Intrinsic::bswap, v);
+    return v;
 }
 
 // ===== super 调用 =====

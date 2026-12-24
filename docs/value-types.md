@@ -132,6 +132,9 @@ func main() {
   - `len()`、`s[i]`（越界时 panic）、`s[i] = x`（只读的不行）、`for x in s`；
   - `s.span(pos, count)` 再取一段。
   - 不能增长。要增长，用 `vector<T>(s)` 复制出一个 `vector`。
+  - 批量写入（后来为 vOS 图形服务加的）：`s.fill(x)` 把每个元素设为 `x`；`s.copy_from(src)` 把 `src` 的全部元素复制到 `s` 的开头，两者可以重叠（memmove），`src` 比 `s` 长时 panic。元素按字节复制，所以只能用于不含字符串、对象等受管字段的类型。例如合成窗口：`screen.span(y * w + x, n).copy_from(win.span(y * n, n))`。
+  - 字节编解码：`span<byte>` 上的 `read_u16/i16/u32/i32/u64/i64(offset)` 和 `write_u16/.../i64(offset, v)`，一律小端、不要求对齐，越界时 panic。`vector<byte>` 先调用 `.span()`。
+  - 不检查边界的访问用 `unsafe { s.raw_ptr().offset(i).read() }`。
 - **字符串**：字符串不可变，所以 `s.bytes()` 返回 `span<readonly byte>`，不复制。`string(bytes)` 从字节复制出新字符串；取子串仍然用已有的 `substr`。
 - **只能借用**（和 C# 的 `Span<T>`、Swift 的 `Span` 相同）：
   - `span` 只能作函数参数和局部变量；

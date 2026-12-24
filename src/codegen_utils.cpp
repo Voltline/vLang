@@ -831,6 +831,14 @@ TypeInfo evaluateExprType(const Expr* expr)
             }
             TypeInfo res{ SymbolKind::Int, {}, 0 };
             if (mname == "empty") { res.intBits = 1; res.isUnsigned = true; }
+            if (mname == "fill" || mname == "copy_from" || mname.starts_with("write_")) {
+                res.kind = SymbolKind::Invalid;
+                res.isVoid = true;
+            }
+            if (mname.starts_with("read_") && mname.size() >= 7) {
+                res.isUnsigned = mname[5] == 'u';
+                res.intBits = std::stoi(mname.substr(6));
+            }
             return res;
         }
         if (isRawPtrType(targetType)) {

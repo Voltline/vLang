@@ -1,0 +1,29 @@
+// span 批量操作：fill、copy_from（可重叠），字节视图上的小端读写
+struct Px { let r: u8; let g: u8; let b: u8; let a: u8; }
+func main() {
+    let fb: vector<u32> = [];
+    fb.resize(1280 * 800, 0);
+    let screen = fb.span();
+    screen.fill(0xff202020);
+    let row: [16]u32;
+    row.span().fill(7);
+    for (let y = 0; y < 800; y += 1) { screen.span(y * 1280 + 100, 16).copy_from(row.span()); }
+    println(fb[0], fb[100], fb[115], fb[116], fb[799 * 1280 + 100]);
+    let s = screen.span(0, 8);
+    s.span(2, 4).fill(5);
+    s.copy_from(s.span(2, 4));
+    println(s[0], s[1], s[2], s[5], s[6]);
+    let px: vector<Px> = [];
+    px.resize(3, Px(r: 0, g: 0, b: 0, a: 0));
+    px.span().fill(Px(r: 1, g: 2, b: 3, a: 4));
+    println(px[2].b);
+    let buf: vector<byte> = [];
+    buf.resize(20, 0);
+    let m = buf.span();
+    m.write_u16(0, 0x1234);
+    m.write_u32(2, 0xdeadbeef);
+    m.write_i32(6, -2);
+    m.write_u64(10, 0x0102030405060708);
+    println(buf[0], buf[1], m.read_u16(0), m.read_u32(2), m.read_i32(6), m.read_u64(10), m.read_u16(1));
+    println(m.read_i16(6), m.read_i64(10));
+}

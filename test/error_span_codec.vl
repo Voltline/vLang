@@ -1,0 +1,2 @@
+// 应当报错：小端读写只能用于 span<byte>
+func main() { let v: vector<u32> = [1]; let x = v.span().read_u16(0); }

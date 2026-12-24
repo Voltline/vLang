@@ -2215,6 +2215,40 @@ void SemanticAnalyzer::analyzeArgs(const ASTNode& node, const ArgList* args, con
 }
 
 // addr_of(x)：x 必须是值类型的左值（变量、字段、定长数组元素），结果是指向它的 rawptr<T>
+// span 的批量写入与字节编解码：写入要求可写视图；fill / copy_from 的元素不能含受管字段（直接按字节复制）
+void SemanticAnalyzer::checkSpanBulk(MethodCallExpr& call, const TypeInfo& span, const std::string& name, size_t argCount)
+{
+    const bool bulk = name == "fill" || name == "copy_from";
+    const bool codec = name.starts_with("read_") || name.starts_with("write_");
+    if (!bulk && !codec) return;
+    const TypeInfo elem = spanElemType(span);
+    const bool writes = bulk || name.starts_with("write_");
+    if (writes && elem.isReadonly) {
+        reportError(call, "span<readonly " + describeType(elem) + "> 是只读视图，不能调用 ." + name + "()");
+    }
+    if (bulk && ownsResource(elem)) {
+        reportError(call, "." + name + "() 按字节复制元素，只能用于不含字符串、对象等受管字段的元素类型，"
+                          + describeType(elem) + " 不行；请逐个赋值");
+    }
+    if (codec && !(elem.kind == SymbolKind::Int && elem.intBits == 8 && elem.pointerLevel == 0)) {
+        reportError(call, "." + name + "() 只能用于字节视图 span<byte>，此处为 " + describeType(span));
+    }
+    if (name == "fill" && argCount == 1) {
+        TypeInfo target = elem;
+        target.isReadonly = false;
+        expectType(call, target, call.args->args[0].get());
+    }
+    if (name == "copy_from" && argCount == 1) {
+        TypeInfo src = evaluateExprType(call.args->args[0].get());
+        TypeInfo a = elem, b2 = isSpanType(src) ? spanElemType(src) : src;
+        a.isReadonly = b2.isReadonly = false;
+        if (!isSpanType(src) || describeType(a) != describeType(b2)) {
+            reportError(call, ".copy_from() 需要同样元素类型的 span，实际为 " + describeType(src)
+                              + "（vector 与数组可以先调用 .span()）");
+        }
+    }
+}
+
 void SemanticAnalyzer::analyzeAddrOf(FuncCallExpr& call)
 {
     call.addrOf = true;
@@ -2704,7 +2738,12 @@ static const std::map<std::string, std::pair<size_t, size_t>>* builtinMethods(Sy
         {"len", {0, 0}}, {"span", {0, 2}}
     };
     static const Methods spanMethods{
-        {"len", {0, 0}}, {"empty", {0, 0}}, {"span", {0, 2}}, {"raw_ptr", {0, 0}}
+        {"len", {0, 0}}, {"empty", {0, 0}}, {"span", {0, 2}}, {"raw_ptr", {0, 0}},
+        {"fill", {1, 1}}, {"copy_from", {1, 1}},
+        {"read_u16", {1, 1}}, {"read_i16", {1, 1}}, {"read_u32", {1, 1}}, {"read_i32", {1, 1}},
+        {"read_u64", {1, 1}}, {"read_i64", {1, 1}},
+        {"write_u16", {2, 2}}, {"write_i16", {2, 2}}, {"write_u32", {2, 2}}, {"write_i32", {2, 2}},
+        {"write_u64", {2, 2}}, {"write_i64", {2, 2}}
     };
     static const Methods rawPtrMethods{
         {"addr", {0, 0}}, {"offset", {1, 1}}, {"add_bytes", {1, 1}},
@@ -2890,6 +2929,7 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
             }
         }
         analyzeArgs(call, call.args.get(), nullptr);
+        if (isSpanType(targetType)) checkSpanBulk(call, targetType, name, argCount);
         const bool storesElement = name == "push" || name == "push_front" || name == "push_back"
             || name == "send" || name == "set" || name == "insert"
             || (name == "resize" && argCount == 2);
