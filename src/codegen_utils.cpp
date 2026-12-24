@@ -864,6 +864,14 @@ TypeInfo evaluateExprType(const Expr* expr)
         return TypeInfo{ SymbolKind::Int, {}, 0 };
     }
     if (auto funcCall = dynamic_cast<const FuncCallExpr*>(expr)) {
+        if (funcCall->addrOf) {
+            TypeInfo rp{ SymbolKind::RawPtr, {}, 0 };
+            TypeInfo elem = funcCall->args && funcCall->args->args.size() == 1 ? evaluateExprType(funcCall->args->args[0].get())
+                                                                                : TypeInfo{ SymbolKind::Int, {}, 0 };
+            elem.isConst = elem.isReadonly = false;
+            rp.typeParams.push_back(elem);
+            return rp;
+        }
         if (SymbolInfo* sym = identSymbol(funcCall->name.get())) {
             if (sym->kind == SymbolKind::Function) return sym->returnType;
             if (sym->kind == SymbolKind::Enum) return typeInfoFromSymbol(sym);

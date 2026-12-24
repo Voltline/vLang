@@ -2214,6 +2214,50 @@ void SemanticAnalyzer::analyzeArgs(const ASTNode& node, const ArgList* args, con
     }
 }
 
+// addr_of(x)：x 必须是值类型的左值（变量、字段、定长数组元素），结果是指向它的 rawptr<T>
+void SemanticAnalyzer::analyzeAddrOf(FuncCallExpr& call)
+{
+    call.addrOf = true;
+    analyzeArgs(call, call.args.get(), nullptr);
+    const size_t argCount = call.args ? call.args->args.size() : 0;
+    if (argCount != 1) {
+        reportError(call, "addr_of 需要 1 个参数，实际为 " + std::to_string(argCount) + " 个");
+        return;
+    }
+    if (unsafeDepth == 0) reportError(call, "addr_of 只能在 unsafe 块中使用");
+    Expr* arg = call.args->args[0].get();
+    bool lvalue = false;
+    if (auto* ident = dynamic_cast<IdentExpr*>(arg)) {
+        SymbolInfo* sym = ident->symbol;
+        const bool isTypeName = sym && ((classSymbols.count(sym->className) && classSymbols[sym->className] == sym)
+                                        || (enumSymbols.count(sym->className) && enumSymbols[sym->className] == sym));
+        lvalue = sym && sym->kind != SymbolKind::Function && !isTypeName && !sym->isConst;
+        if (lvalue) ident->symbol->isAssigned = true; // 参数也要有自己的栈槽，地址才有意义
+    } else if (auto* member = dynamic_cast<MemberAccessExpr*>(arg)) {
+        lvalue = !member->symbol;
+    } else if (auto* sub = dynamic_cast<ArraySubscriptExpr*>(arg)) {
+        lvalue = evaluateExprType(sub->array.get()).kind == SymbolKind::Array;
+    }
+    if (!lvalue) {
+        reportError(*arg, "addr_of 的参数必须是变量、字段或定长数组的元素");
+        return;
+    }
+    const TypeInfo type = evaluateExprType(arg);
+    const bool scalar = type.pointerLevel == 0
+                        && (type.kind == SymbolKind::Int || type.kind == SymbolKind::Float
+                            || type.isFloat || isRawPtrType(type)
+                            || (type.kind == SymbolKind::Enum && !isTaggedEnumType(type)));
+    const bool aggregate = type.pointerLevel == 0
+                           && ((type.kind == SymbolKind::Class && structTypeNames.count(type.className) && !isTupleType(type))
+                               || type.kind == SymbolKind::Array);
+    if (!scalar && !aggregate) {
+        std::string hint = isStringType(type) || isContainerType(type) || isSpanType(type)
+            ? "；需要数据的地址请用 .raw_ptr()（span）或 vlang 运行时函数"
+            : "；对象请直接把引用传给 C";
+        reportError(*arg, "addr_of 只能用于值类型（标量、struct、定长数组），" + describeType(type) + " 不是" + hint);
+    }
+}
+
 void SemanticAnalyzer::analyzeCall(FuncCallExpr& call)
 {
     const std::string& name = call.name->ident;
@@ -2226,6 +2270,10 @@ void SemanticAnalyzer::analyzeCall(FuncCallExpr& call)
     if (!call.typeArgs.empty()) {
         analyzeArgs(call, call.args.get(), nullptr);
         reportError(call, name + " 不是泛型函数，不能给出类型实参");
+        return;
+    }
+    if (!function && name == "addr_of") {
+        analyzeAddrOf(call);
         return;
     }
     if (function && function->kind == SymbolKind::Function) {

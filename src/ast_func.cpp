@@ -121,6 +121,7 @@ void FuncCallExpr::print(int indent) const
 
 llvm::Value* FuncCallExpr::codeGen(CodeGenContext& ctx) const
 {
+    if (addrOf) return emitAddress(args->args[0].get(), ctx);
     SymbolInfo* function = identSymbol(name.get());
     if (!function) {
         reportError("函数: " + name->ident + " 未定义");

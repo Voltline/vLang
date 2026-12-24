@@ -1,0 +1,2 @@
+// 应当报错：addr_of 只能在 unsafe 中使用
+func main() { let n = 1; let p = addr_of(n); }

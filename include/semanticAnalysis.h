@@ -56,6 +56,7 @@ private:
     };
     std::vector<ConstraintCheck> deferredConstraints; // 类型登记完成之前实例化的泛型类型
     bool checkConstraints(const ConstraintCheck& check);
+    void analyzeAddrOf(FuncCallExpr& call);
     std::unordered_map<std::string, SymbolInfo*> classSymbols; // 类的唯一名称 → 符号
     std::unordered_map<std::string, EnumDecl*> enumDecls; // 已注册的枚举声明
     std::unordered_map<std::string, SymbolInfo*> enumSymbols; // 枚举唯一名称 → 类型符号

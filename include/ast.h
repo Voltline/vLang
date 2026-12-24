@@ -924,6 +924,7 @@ struct FuncCallExpr: public Expr
     std::unique_ptr<IdentExpr> name;
     std::unique_ptr<ArgList> args; // Nullable
     std::vector<TypeInfo> typeArgs; // 显式给出的类型实参：max<i64>(a, b)
+    bool addrOf = false;            // 内置的 addr_of(x)：取值类型左值的地址，得到 rawptr<T>
 
     FuncCallExpr(std::unique_ptr<IdentExpr> name, std::unique_ptr<ArgList> args);
 

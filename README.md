@@ -231,6 +231,28 @@ extern "C" func labs(x: i64) -> i64;
 func main() { println(labs(-5)); }
 ```
 
+When C writes through an out parameter, pass the address of a local value with `addr_of(x)` inside `unsafe { }`. It returns `rawptr<T>`, where `T` is the type of `x`:
+
+```vlang
+struct Bit { let offset: u32; let length: u32; }
+struct FbVar { let xres: u32; let yres: u32; let red: Bit; let rest: [36]u32; }
+extern "C" func ioctl(fd: i32, request: u64, ...) -> i32;
+
+func screen(fd: i32) -> u32 {
+    let v: FbVar;
+    unsafe {
+        if (ioctl(fd, 0x4600, addr_of(v)) < 0) { return 0; }
+        addr_of(v.red.offset).write(16); // a field, or an element of a fixed array: addr_of(a[i])
+    }
+    return v.xres;
+}
+```
+
+- `x` must be a variable, a field (`v.red.offset`), a fixed array, or one of its elements (`a[i]`). Calls and other temporaries are refused.
+- Only value types qualify: scalars, plain enums, `rawptr`, structs and unions, and fixed arrays. For a `string`, a container, or a `span`, take the data pointer with `span.raw_ptr()`; pass an object as its reference.
+- The pointer is valid while `x` is in scope; nothing checks that it does not escape. A variable whose address is taken stays in memory, so reads and writes through the pointer are seen by later uses of `x`.
+- A struct may contain managed fields (strings, objects). Writing such a field through the pointer bypasses reference counting, so only let C write plain data.
+
 ## Memory and Concurrency Model
 
 Everything on the heap is reference counted and released as soon as its last reference goes away; destructors run at that moment, in a predictable order. The layout is frozen as [ABI v1](docs/abi.md); the design is in [docs/memory-model.md](docs/memory-model.md).

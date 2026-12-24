@@ -1,0 +1,38 @@
+// addr_of：取值类型左值的地址，传给 C 的出参或直接读写
+extern "C" func memcpy(dst: rawptr<u8>, src: rawptr<u8>, n: u64) -> rawptr<u8>;
+struct Bit { let offset: u32; let length: u32; }
+struct FbVar { let xres: u32; let yres: u32; let red: Bit; let rest: [36]u32; }
+func fill(p: rawptr<u32>, n: int) { unsafe { for (let i = 0; i < n; i += 1) { p.offset(i).write(u32(i * 10)); } } }
+func bump(x: int) -> int { unsafe { addr_of(x).write(x + 1); } return x; }
+func part1() {
+    let v: FbVar;
+    let n: i32 = 0;
+    let a: [4]u32;
+    unsafe {
+        let p = addr_of(v);
+        let copy = v;
+        copy.xres = 1280;
+        p.write(copy);
+        let q = addr_of(v.yres);
+        q.write(800);
+        addr_of(v.red.offset).write(16);
+        let r = addr_of(n);
+        r.write(7);
+        fill(addr_of(a[0]), 4);
+        addr_of(a).write(a);
+        addr_of(a[3]).write(99);
+    }
+    println(v.xres, v.yres, v.red.offset, n, a[1], a[3], bump(5));
+}
+struct Pair { let a: i32; let b: i32; }
+func part2() {
+    let src = Pair(a: 3, b: 4);
+    let dst: Pair;
+    unsafe {
+        let d = addr_of(dst);
+        let s = addr_of(src);
+        memcpy(rawptr<u8>(d.addr()), rawptr<u8>(s.addr()), 8);
+    }
+    println(dst.a, dst.b);
+}
+func main() { part1(); part2(); }
