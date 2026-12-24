@@ -140,6 +140,8 @@ void printHelp()
               << "  -O0 / -O1 / -O2 / -O3 / -Os  设置优化级别\n"
               << "  -g                      生成调试信息\n"
               << "  --target <triple>       指定目标平台 Triple（交叉编译）\n"
+              << "  --freestanding          独立/无宿主模式（仅链接 libvlangrt-core，无 libc/线程）\n"
+              << "  --no-alloc              编译期禁止一切隐式堆分配\n"
               << "  -o <file>               指定输出文件名\n"
               << "\n模块路径与链接:\n"
               << "  -I <dir>                添加 import 模块搜索目录\n"
@@ -235,6 +237,12 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
     for (size_t next = 0; next < queue.size(); ++next) {
         auto [program, directory] = queue[next];
         for (auto& import : program->imports) {
+            if (evalComptimeFlag("freestanding") && (import.path == "os" || import.path == "net")) {
+                currentFileId = program->fileId;
+                reportErrorAt("语义分析", import.lineno, import.column,
+                              "--freestanding 模式下不可导入宿主模块：" + import.path);
+                continue;
+            }
             if (import.path == "std" || import.path == "net") continue;
             if (import.path == "os") {
                 if (!osModule) {
@@ -309,6 +317,8 @@ int main(int argc, const char* argv[])
     bool verbose = false;
     bool staticLink = false;
     bool sharedLink = false;
+    bool freestanding = false;
+    bool noAlloc = false;
 
     std::vector<std::filesystem::path> includeDirs;
     std::vector<std::string> libDirs;
@@ -357,6 +367,8 @@ int main(int argc, const char* argv[])
         else if (arg == "-v" || arg == "--verbose") verbose = true;
         else if (arg == "-static") staticLink = true;
         else if (arg == "-shared") sharedLink = true;
+        else if (arg == "--freestanding") freestanding = true;
+        else if (arg == "--no-alloc") noAlloc = true;
         else if (arg == "-Werror") setWarningsAsErrors(true);
         else if (arg == "-w") setSuppressWarnings(true);
         else if (arg == "-O0" || arg == "-O1" || arg == "-O2" || arg == "-O3" || arg == "-Os" || arg == "-Oz") {
@@ -452,6 +464,8 @@ int main(int argc, const char* argv[])
     resetComptimeEnv();
     setComptimeTargetTriple(targetTriple.empty() ? llvm::sys::getDefaultTargetTriple() : targetTriple);
     setComptimeFlag("debug", debugInfo);
+    setComptimeFlag("freestanding", freestanding);
+    setComptimeFlag("no_alloc", noAlloc);
     for (const auto& [k, v] : comptimeDefines) {
         setComptimeDefine(k, v);
     }
@@ -590,8 +604,8 @@ int main(int argc, const char* argv[])
         for (const auto& wf : wlFlags) {
             if (wf.size() > 4) lldArgs.push_back(wf.substr(4));
         }
-        lldArgs.push_back("/usr/lib/libvlangrt.a");
-        lldArgs.push_back("/usr/lib/libc.a");
+        lldArgs.push_back(freestanding ? "/usr/lib/libvlangrt-core.a" : "/usr/lib/libvlangrt.a");
+        if (!freestanding) lldArgs.push_back("/usr/lib/libc.a");
         lldArgs.push_back("/usr/lib/libclang_rt.builtins.a");
         if (!sharedLink) lldArgs.push_back("/usr/lib/crtn.o");
         lldArgs.push_back("-o");
@@ -636,11 +650,12 @@ int main(int argc, const char* argv[])
         for (const auto& extra : extraInputs) cmd.push_back(extra);
 
         // 搜索运行时库：与 vlangc 同目录，或当前目录
+        const std::string rtFileName = freestanding ? "libvlangrt-core.a" : "libvlangrt.a";
         std::string runtimeLib;
         std::filesystem::path exePath = llvm::sys::fs::getMainExecutable(
             argv[0], reinterpret_cast<void*>(&findTool));
         std::filesystem::path exeDir = exePath.parent_path();
-        for (const auto& candidate : { exeDir / "libvlangrt.a", std::filesystem::path("libvlangrt.a") }) {
+        for (const auto& candidate : { exeDir / rtFileName, std::filesystem::path(rtFileName) }) {
             if (std::filesystem::exists(candidate)) {
                 runtimeLib = candidate.string();
                 break;
@@ -655,8 +670,10 @@ int main(int argc, const char* argv[])
         for (const auto& wf : wlFlags) cmd.push_back(wf);
         cmd.push_back("-o");
         cmd.push_back(outputFile);
-        cmd.push_back("-lm");
-        cmd.push_back("-lpthread");
+        if (!freestanding) {
+            cmd.push_back("-lm");
+            cmd.push_back("-lpthread");
+        }
     }
 
     int ret = runProcess(cmd, verbose);

@@ -1,0 +1,33 @@
+// Phase 4 Step 3: freestanding + no-alloc 模块测试（无 main、无 libc、无堆分配）
+
+struct RingStat {
+    let head: u32;
+    let tail: u32;
+    let sum: i64;
+}
+
+export "C" func vlang_kernel_sum(ptr: rawptr<i32>, count: usize) -> i64 {
+    let total: i64 = 0;
+    let i: usize = 0;
+    unsafe {
+        while (i < count) {
+            total = total + ptr.offset(i64(i)).read();
+            i = i + 1;
+        }
+    }
+    return total;
+}
+
+export "C" func vlang_is_freestanding() -> i32 {
+    @if(freestanding) {
+        return 1;
+    }
+    return 0;
+}
+
+export "C" func vlang_no_alloc_flag() -> i32 {
+    @if(no_alloc) {
+        return 1;
+    }
+    return 0;
+}

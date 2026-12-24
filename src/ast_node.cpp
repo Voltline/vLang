@@ -1,5 +1,6 @@
 #include "ast.h"
 #include "codegen_utils.h"
+#include "comptime.h"
 #include "errorReporter.h"
 #include <llvm/IR/Type.h>
 #include <llvm/IR/DerivedTypes.h>
@@ -147,66 +148,72 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
 
     // C 入口 main(int argc, char** argv)
     auto* i32Ty = llvm::Type::getInt32Ty(ctx.context);
-    auto* i8PtrPtrTy = llvm::PointerType::getUnqual(ctx.context);
-    llvm::FunctionType* funcType = llvm::FunctionType::get(i32Ty, {i32Ty, i8PtrPtrTy}, false);
-    llvm::Function* mainFunc = llvm::Function::Create(funcType, llvm::Function::ExternalLinkage, "main", ctx.module);
-
-    // 入口基本块
-    llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx.context, "entry", mainFunc);
-    ctx.builder.SetInsertPoint(entry);
-
-    // 注入命令行参数 (argc, argv)
-    {
-        auto argIt = mainFunc->arg_begin();
-        llvm::Value* argcArg = &*argIt;
-        argcArg->setName("argc");
-        llvm::Value* argvArg = &*(argIt + 1);
-        argvArg->setName("argv");
-        ctx.builder.CreateCall(ctx.module.getFunction("vlang_os_init_args"), {argcArg, argvArg});
-    }
-
-    // 运行时初始化（分配器、panic 输出、环回收）。引用 __vlang_abi_v1：运行时的 ABI 版本不符时链接失败
-    {
-        auto* abi = new llvm::GlobalVariable(ctx.module, i32Ty, true, llvm::GlobalValue::ExternalLinkage,
-                                             nullptr, "__vlang_abi_v1");
-        ctx.builder.CreateLoad(i32Ty, abi, true, "abi");
-        ctx.builder.CreateCall(ctx.module.getFunction("vlang_runtime_init"), {});
-    }
-
-    // 线程池初始化
-    {
-        auto* voidTy = llvm::Type::getVoidTy(ctx.context);
-        if (!ctx.module.getFunction("vlang_thread_pool_init"))
-            ctx.module.getOrInsertFunction("vlang_thread_pool_init",
-                llvm::FunctionType::get(voidTy, {}, false));
-        if (!ctx.module.getFunction("vlang_thread_pool_shutdown"))
-            ctx.module.getOrInsertFunction("vlang_thread_pool_shutdown",
-                llvm::FunctionType::get(voidTy, {}, false));
-        ctx.builder.CreateCall(ctx.module.getFunction("vlang_thread_pool_init"), {});
-    }
-
-    // 调用用户定义的 func main()
-    ctx.pushCleanupScope();
-    llvm::Value* exitCode = llvm::ConstantInt::get(i32Ty, 0);
+    const bool freestanding = evalComptimeFlag("freestanding");
     llvm::Function* userMain = ctx.module.getFunction("__vlang_user_main");
-    if (userMain) {
-        if (userMain->getReturnType()->isVoidTy()) {
-            ctx.builder.CreateCall(userMain, {});
-        } else {
-            llvm::Value* r = ctx.builder.CreateCall(userMain, {}, "user_main_ret");
-            exitCode = castValueToType(r, i32Ty, ctx);
+    llvm::Value* resultVal = llvm::ConstantInt::get(i32Ty, 0);
+
+    if (!freestanding || userMain) {
+        auto* i8PtrPtrTy = llvm::PointerType::getUnqual(ctx.context);
+        llvm::FunctionType* funcType = llvm::FunctionType::get(i32Ty, {i32Ty, i8PtrPtrTy}, false);
+        llvm::Function* mainFunc = llvm::Function::Create(funcType, llvm::Function::ExternalLinkage, "main", ctx.module);
+
+        // 入口基本块
+        llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx.context, "entry", mainFunc);
+        ctx.builder.SetInsertPoint(entry);
+
+        if (!freestanding) {
+            // 注入命令行参数 (argc, argv)
+            auto argIt = mainFunc->arg_begin();
+            llvm::Value* argcArg = &*argIt;
+            argcArg->setName("argc");
+            llvm::Value* argvArg = &*(argIt + 1);
+            argvArg->setName("argv");
+            ctx.builder.CreateCall(ctx.module.getFunction("vlang_os_init_args"), {argcArg, argvArg});
+
+            // 运行时初始化（分配器、panic 输出、环回收）。引用 __vlang_abi_v1：运行时的 ABI 版本不符时链接失败
+            auto* abi = new llvm::GlobalVariable(ctx.module, i32Ty, true, llvm::GlobalValue::ExternalLinkage,
+                                                 nullptr, "__vlang_abi_v1");
+            ctx.builder.CreateLoad(i32Ty, abi, true, "abi");
+            ctx.builder.CreateCall(ctx.module.getFunction("vlang_runtime_init"), {});
+
+            // 线程池初始化
+            auto* voidTy = llvm::Type::getVoidTy(ctx.context);
+            if (!ctx.module.getFunction("vlang_thread_pool_init"))
+                ctx.module.getOrInsertFunction("vlang_thread_pool_init",
+                    llvm::FunctionType::get(voidTy, {}, false));
+            if (!ctx.module.getFunction("vlang_thread_pool_shutdown"))
+                ctx.module.getOrInsertFunction("vlang_thread_pool_shutdown",
+                    llvm::FunctionType::get(voidTy, {}, false));
+            ctx.builder.CreateCall(ctx.module.getFunction("vlang_thread_pool_init"), {});
         }
+
+        // 调用用户定义的 func main()
+        ctx.pushCleanupScope();
+        llvm::Value* exitCode = llvm::ConstantInt::get(i32Ty, 0);
+        if (userMain) {
+            if (userMain->getReturnType()->isVoidTy()) {
+                ctx.builder.CreateCall(userMain, {});
+            } else {
+                llvm::Value* r = ctx.builder.CreateCall(userMain, {}, "user_main_ret");
+                exitCode = castValueToType(r, i32Ty, ctx);
+            }
+        }
+
+        if (!freestanding) {
+            // 线程池关闭（等待所有 spawn 完成）
+            ctx.builder.CreateCall(ctx.module.getFunction("vlang_thread_pool_shutdown"), {});
+        }
+        emitScopeCleanup(ctx);
+
+        if (!freestanding) {
+            // 运行时关闭（最终的环回收）
+            ctx.builder.CreateCall(ctx.module.getFunction("vlang_runtime_shutdown"), {});
+        }
+
+        // 返回退出码
+        ctx.builder.CreateRet(exitCode);
+        resultVal = mainFunc;
     }
-
-    // 线程池关闭（等待所有 spawn 完成）
-    ctx.builder.CreateCall(ctx.module.getFunction("vlang_thread_pool_shutdown"), {});
-    emitScopeCleanup(ctx);
-
-    // 运行时关闭（最终的环回收）
-    ctx.builder.CreateCall(ctx.module.getFunction("vlang_runtime_shutdown"), {});
-
-    // 返回退出码
-    ctx.builder.CreateRet(exitCode);
 
     // C ABI：窄整数参数与返回值需要声明扩展方式（RV64 等目标上被调方依赖于此）
     for (auto& function : ctx.module) {
@@ -220,7 +227,7 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
             if (isNarrow(arg.getType())) arg.addAttr(extension(arg.getType()));
         }
     }
-    return mainFunc;
+    return resultVal;
 }
 
 // ===== 语句列表节点 =====

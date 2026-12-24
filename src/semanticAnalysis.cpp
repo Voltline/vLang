@@ -1,4 +1,5 @@
 #include "semanticAnalysis.h"
+#include "comptime.h"
 #include "codegen_utils.h"
 #include "errorReporter.h"
 #include <algorithm>
@@ -1121,6 +1122,11 @@ void SemanticAnalyzer::analyzeFunc(Func& func)
 
 void SemanticAnalyzer::analyzeSpawn(SpawnStmt& spawn)
 {
+    if (evalComptimeFlag("freestanding")) {
+        reportError(spawn, "--freestanding 模式下不可使用 spawn（无线程运行时）");
+    } else if (evalComptimeFlag("no_alloc")) {
+        reportError(spawn, "--no-alloc 模式下禁止使用 spawn");
+    }
     analyzeBody(spawn.bodyScope, spawn.captures, false, nullptr, spawn.body.get(), ReturnKind::Plain, voidType);
 }
 
@@ -1267,9 +1273,20 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
             type.isConst = wantConst;
             type.isReadonly = wantReadonly;
             expectType(*decl, type, decl->expr.get());
+            if (evalComptimeFlag("no_alloc")) {
+                if (auto* list = dynamic_cast<ListExpr*>(decl->expr.get()); list && list->type.kind == SymbolKind::Vector) {
+                    reportError(*decl, "--no-alloc 模式下禁止隐式分配 vector：" + decl->name->ident);
+                }
+            }
         } else {
             if (wantConst) reportError(*decl, "const 常量声明必须初始化：" + decl->name->ident);
             else if (wantReadonly) reportError(*decl, "readonly 只读变量声明必须初始化：" + decl->name->ident);
+            if (evalComptimeFlag("no_alloc") && isContainerType(type)) {
+                reportError(*decl, "--no-alloc 模式下禁止隐式分配堆容器：" + decl->name->ident);
+            }
+        }
+        if (evalComptimeFlag("freestanding") && type.kind == SymbolKind::Channel) {
+            reportError(*decl, "--freestanding 模式下不可使用 channel");
         }
         declareVariable(*decl, decl->name->ident, type);
         if (isSpanType(type) && decl->expr) {
@@ -1663,6 +1680,9 @@ void SemanticAnalyzer::analyzeMatch(MatchStmt& match)
 
 void SemanticAnalyzer::analyzeSelect(SelectStmt& select)
 {
+    if (evalComptimeFlag("freestanding")) {
+        reportError(select, "--freestanding 模式下不可使用 select（无通道运行时）");
+    }
     bool hasDefault = false;
     for (auto& c : select.cases) {
         if (c->kind == SelectCaseKind::Default) {
@@ -2098,6 +2118,9 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         }
         tuple->type = makeTupleType(std::move(types));
     } else if (auto format = dynamic_cast<FormatExpr*>(&expr)) {
+        if (evalComptimeFlag("no_alloc")) {
+            reportError(*format, "--no-alloc 模式下禁止使用格式化字符串（会触发堆分配）");
+        }
         for (auto& part : format->parts) {
             if (!part.value) continue;
             if (!parseFormatSpec(part.specText, part.spec)) {
@@ -2111,6 +2134,12 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         analyzeList(*list);
     } else if (auto cinit = dynamic_cast<ContainerInitExpr*>(&expr)) {
         resolveType(*cinit, cinit->type);
+        if (evalComptimeFlag("freestanding") && cinit->type.kind == SymbolKind::Channel) {
+            reportError(*cinit, "--freestanding 模式下不可使用 channel");
+        }
+        if (evalComptimeFlag("no_alloc")) {
+            reportError(*cinit, "--no-alloc 模式下禁止分配堆容器：" + describeType(cinit->type));
+        }
         const size_t argCount = cinit->args ? cinit->args->args.size() : 0;
         if (cinit->type.kind == SymbolKind::Vector || cinit->type.kind == SymbolKind::Deque) {
             if (argCount == 1 && cinit->type.kind == SymbolKind::Vector) {
@@ -2157,6 +2186,11 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
     } else if (auto binary = dynamic_cast<const BinaryExpr*>(&expr)) {
         analyzeExpr(*binary->lhs);
         analyzeExpr(*binary->rhs);
+        if (evalComptimeFlag("no_alloc") && binary->op == '+') {
+            if (isStringType(evaluateExprType(binary->lhs.get())) || isStringType(evaluateExprType(binary->rhs.get()))) {
+                reportError(*binary, "--no-alloc 模式下禁止字符串拼接（会触发堆分配）");
+            }
+        }
     } else if (auto unary = dynamic_cast<const UnaryExpr*>(&expr)) {
         analyzeExpr(*unary->rhs);
     } else if (auto funcCallExpr = dynamic_cast<FuncCallExpr*>(&expr)) {
@@ -2500,6 +2534,9 @@ void SemanticAnalyzer::analyzeMemberAccess(MemberAccessExpr& member)
 
 void SemanticAnalyzer::analyzeNew(NewExpr& expr)
 {
+    if (evalComptimeFlag("no_alloc")) {
+        reportError(expr, "--no-alloc 模式下禁止使用 new 进行堆分配");
+    }
     const size_t argCount = expr.args ? expr.args->args.size() : 0;
     SymbolInfo* cls = resolveClass(expr.className->ident);
     if (!cls) {
