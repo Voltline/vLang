@@ -349,3 +349,12 @@ void vlang_select_idle(int32_t round) {
     nanosleep(&ts, NULL);
     VLANG_BLOCK_END();
 }
+
+int64_t vlang_channel_cap(void* ptr) {
+    Channel* ch = (Channel*)ptr;
+    return ch->capacity;
+}
+
+int32_t vlang_channel_empty(void* ptr) {
+    return vlang_channel_len(ptr) == 0 ? 1 : 0;
+}

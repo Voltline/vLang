@@ -1,6 +1,6 @@
 %option noyymore noinput nounput
 %option yylineno
-%x FSTRING FSPEC
+%x FSTRING FSPEC COMMENT
 %{
 #include "ast.h"
 #include "errorReporter.h"
@@ -40,6 +40,8 @@ bool usesPrelude = false;
 // 括号嵌套深度；f 字符串的 {} 内是普通词法，栈中记录进入时的深度，以识别与之配对的 }
 static int bracketDepth = 0;
 static std::vector<int> interpolations;
+static int commentStartLine = 1;
+static int commentStartCol = 1;
 
 int lexerDepth() { return bracketDepth; }
 
@@ -109,12 +111,26 @@ ident {letter}({letter}|[0-9])*
 "true"      { updateLocationAndColumn(); return TRUE_KW; }
 "false"     { updateLocationAndColumn(); return FALSE_KW; }
 "int"       { updateLocationAndColumn(); return INTSIGN; }
+"i8"        { updateLocationAndColumn(); return I8SIGN; }
+"i16"       { updateLocationAndColumn(); return I16SIGN; }
+"i32"       { updateLocationAndColumn(); return I32SIGN; }
 "i64"       { updateLocationAndColumn(); return I64SIGN; }
+"isize"     { updateLocationAndColumn(); return ISIZESIGN; }
+"u8"        { updateLocationAndColumn(); return U8SIGN; }
+"u16"       { updateLocationAndColumn(); return U16SIGN; }
+"u32"       { updateLocationAndColumn(); return U32SIGN; }
+"u64"       { updateLocationAndColumn(); return U64SIGN; }
+"usize"     { updateLocationAndColumn(); return USIZESIGN; }
 "bool"      { updateLocationAndColumn(); return BOOLSIGN; }
 "byte"      { updateLocationAndColumn(); return BYTESIGN; }
 "void"      { updateLocationAndColumn(); return VOIDSIGN; }
 "float"     { updateLocationAndColumn(); return FLOATSIGN; }
+"f32"       { updateLocationAndColumn(); return F32SIGN; }
+"f64"       { updateLocationAndColumn(); return F64SIGN; }
 "string"    { updateLocationAndColumn(); return STRINGSIGN; }
+"const"     { updateLocationAndColumn(); return CONST_KW; }
+"readonly"  { updateLocationAndColumn(); return READONLY_KW; }
+"@if"       { updateLocationAndColumn(); return AT_IF; }
 "typename"  { updateLocationAndColumn(); return TYPENAME_KW; }
 "fieldcount" { updateLocationAndColumn(); return FIELDCOUNT; }
 "methodcount" { updateLocationAndColumn(); return METHODCOUNT; }
@@ -133,21 +149,94 @@ ident {letter}({letter}|[0-9])*
 "super"     { updateLocationAndColumn(); return SUPER; }
 "in"        { updateLocationAndColumn(); return IN; }
 
+0[xX][0-9a-fA-F][0-9a-fA-F_]* {
+                updateLocationAndColumn();
+                std::string s;
+                for (int i = 2; i < yyleng; ++i) if (yytext[i] != '_') s += yytext[i];
+                yylval.num = static_cast<long long>(std::strtoull(s.c_str(), nullptr, 16));
+                return NUMBER;
+            }
+0[bB][01][01_]* {
+                updateLocationAndColumn();
+                std::string s;
+                for (int i = 2; i < yyleng; ++i) if (yytext[i] != '_') s += yytext[i];
+                yylval.num = static_cast<long long>(std::strtoull(s.c_str(), nullptr, 2));
+                return NUMBER;
+            }
+0[oO][0-7][0-7_]* {
+                updateLocationAndColumn();
+                std::string s;
+                for (int i = 2; i < yyleng; ++i) if (yytext[i] != '_') s += yytext[i];
+                yylval.num = static_cast<long long>(std::strtoull(s.c_str(), nullptr, 8));
+                return NUMBER;
+            }
 {floatnumber} { updateLocationAndColumn(); yylval.fnum = atof(yytext); return FLOATNUMBER; }
-{number}    { updateLocationAndColumn(); yylval.num = atoll(yytext); return NUMBER; }
+[0-9][0-9_]*[a-zA-Z][a-zA-Z0-9_]* {
+                updateLocationAndColumn();
+                reportErrorSpan("词法分析", yylloc.first_line, yylloc.first_column, yylloc.last_line, yylloc.last_column,
+                                std::string("非法的数字字面量 '") + yytext + "'");
+                yylval.num = 0;
+                return NUMBER;
+            }
+[0-9][0-9_]* {
+                updateLocationAndColumn();
+                std::string s;
+                for (int i = 0; i < yyleng; ++i) if (yytext[i] != '_') s += yytext[i];
+                yylval.num = static_cast<long long>(std::strtoull(s.c_str(), nullptr, 10));
+                return NUMBER;
+            }
 
-\"([^\"\\]|\\.)*\"  {
+\"([^\"\\\n]|\\.)*\"  {
                 updateLocationAndColumn();
                 yylval.strval = new std::string(unescape(yytext + 1, yyleng - 2, false));
                 return STRING_LITERAL;
+            }
+\"([^\"\\\n]|\\.)*\r?\n {
+                int startCol = yycolumn;
+                int line = yylineno - 1; // yylineno 已因匹配末尾 \n 递增
+                reportErrorSpan("词法分析", line, startCol, line, startCol + yyleng - 2,
+                                "字符串字面量未闭合（缺少结束引号 \"）", "\"");
+                yylloc.first_line = yylloc.last_line = line;
+                yylloc.first_column = startCol;
+                yylloc.last_column = startCol + yyleng - 2;
+                yycolumn = 1;
+                yylval.strval = new std::string("");
+                return STRING_LITERAL;
+            }
+\"([^\"\\\n]|\\.)* {
+                updateLocationAndColumn();
+                reportErrorSpan("词法分析", yylloc.first_line, yylloc.first_column, yylloc.last_line, yylloc.last_column,
+                                "字符串字面量到达文件末尾仍未闭合（缺少结束引号 \"）", "\"");
+                yylval.strval = new std::string("");
+                return STRING_LITERAL;
+            }
+''          {
+                updateLocationAndColumn();
+                reportErrorSpan("词法分析", yylloc.first_line, yylloc.first_column, yylloc.last_line, yylloc.last_column,
+                                "字符字面量不能为空");
+                yylval.num = 0;
+                return CHAR_LITERAL;
             }
 '([^'\\\n]|\\.|\\x[0-9a-fA-F]*)[\x80-\xBF]*'  {
                 updateLocationAndColumn();
                 const std::string value = unescape(yytext + 1, yyleng - 2, false);
                 if (value.size() > 1) {
-                    reportErrorAt("词法分析", yylloc.first_line, yylloc.first_column, "字符字面量只能是一个字节，其他字符请使用字符串");
+                    reportErrorSpan("词法分析", yylloc.first_line, yylloc.first_column, yylloc.last_line, yylloc.last_column,
+                                    "字符字面量只能是一个字节，其他字符请使用字符串");
                 }
-                yylval.num = static_cast<unsigned char>(value[0]);
+                yylval.num = value.empty() ? 0 : static_cast<unsigned char>(value[0]);
+                return CHAR_LITERAL;
+            }
+'([^'\\\n]|\\.)*\r?\n {
+                int startCol = yycolumn;
+                int line = yylineno - 1;
+                reportErrorSpan("词法分析", line, startCol, line, startCol + yyleng - 2,
+                                "字符字面量未闭合（缺少结束单引号 '）", "'");
+                yylloc.first_line = yylloc.last_line = line;
+                yylloc.first_column = startCol;
+                yylloc.last_column = startCol + yyleng - 2;
+                yycolumn = 1;
+                yylval.num = 0;
                 return CHAR_LITERAL;
             }
 
@@ -242,18 +331,27 @@ f\"         { updateLocationAndColumn(); BEGIN(FSTRING); return FSTR_BEGIN; }
 [ \t]+      { yycolumn += yyleng; }       // 空格和 Tab 只更新列号
 \r?\n       { yycolumn = 1; }             // 换行时更新行号，重置列号
 "//".*      { /* 单行注释（兼容文件末尾无换行） */ }
-"/*"([^*]|\*+[^*/])*\*+"/" {
-                for (int i = 0; i < yyleng; ++i) {
-                    if (yytext[i] == '\n') yycolumn = 1;
-                    else yycolumn++;
-                }
+"/*"        {
+                commentStartLine = yylineno;
+                commentStartCol = yycolumn;
+                yycolumn += 2;
+                BEGIN(COMMENT);
+            }
+<COMMENT>"*/" { yycolumn += 2; BEGIN(INITIAL); }
+<COMMENT>\r?\n { yycolumn = 1; }
+<COMMENT>.  { yycolumn += 1; }
+<COMMENT><<EOF>> {
+                reportErrorSpan("词法分析", commentStartLine, commentStartCol, commentStartLine, commentStartCol + 1,
+                                "多行注释未闭合（缺少结束标记 */）");
+                BEGIN(INITIAL);
+                return 0;
             }
 
 .           {
                 std::string msg = std::string{"未知字符 '"} + yytext + "'";
-                reportErrorAt("词法分析", yylineno, yycolumn, msg);
+                reportErrorSpan("词法分析", yylineno, yycolumn, yylineno, yycolumn, msg);
                 yycolumn += yyleng;
-                return yytext[0];
+                // 跳过未知字符继续扫描，避免向语法分析器吐出无效单字节触发级联报错
           }
 
 %%

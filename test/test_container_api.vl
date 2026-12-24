@@ -1,0 +1,61 @@
+func main() {
+    // 1. 1,000,000-element vector construction (zero & fill)
+    let big = vector<int>(1000000, 7);
+    println("big:", big.len(), big[0], big[999999], big.front(), big.back(), big.empty());
+
+    let zeros = vector<int>(1000000);
+    println("zeros:", zeros.len(), zeros[0], zeros[999999]);
+
+    // 2. vector reserve / resize / insert / erase / clear / cap
+    let v = vector<int>();
+    v.reserve(64);
+    println("vec_cap_ge_64:", v.cap() >= 64, v.empty());
+    v.resize(4, 10);
+    v.insert(2, 99);
+    v.erase(0);
+    println("vec_ops:", v.len(), v[0], v[1], v[2], v[3]);
+    v.resize(2);
+    println("vec_shrink:", v.len(), v.back());
+    v.clear();
+    println("vec_clear:", v.len(), v.empty());
+
+    // 3. vector<string> fill & resize ownership safety
+    let sv = vector<string>(3, "hi");
+    sv.resize(5, "yo");
+    sv.resize(2);
+    println("sv:", sv.len(), sv[0], sv[1]);
+
+    // 4. deque C++ ctor + reserve / resize / clear / empty
+    let d = deque<int>(5, 3);
+    d.reserve(32);
+    d.push_front(1);
+    d.resize(3);
+    println("deq:", d.len(), d.front(), d.back(), d.cap() >= 32, d.empty());
+    d.clear();
+    println("deq_clear:", d.len(), d.empty());
+
+    // 5. queue ctor + reserve / clear / cap / empty
+    let q = queue<int>();
+    q.reserve(16);
+    q.push(42);
+    q.push(43);
+    println("que:", q.len(), q.front(), q.back(), q.cap() >= 16, q.empty());
+    q.clear();
+    println("que_clear:", q.len(), q.empty());
+
+    // 6. map ctor + reserve / keys / clear / empty
+    let m = map<string, int>();
+    m.reserve(32);
+    m["a"] = 1;
+    m["b"] = 2;
+    let ks = m.keys();
+    println("map:", m.len(), ks.len(), m.empty());
+    m.clear();
+    println("map_clear:", m.len(), m.empty());
+
+    // 7. channel ctor + cap / empty
+    let ch = channel<int>(4);
+    println("ch_init:", ch.cap(), ch.empty());
+    ch.send(123);
+    println("ch_sent:", ch.len(), ch.empty(), ch.recv());
+}

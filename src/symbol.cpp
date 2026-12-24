@@ -17,6 +17,10 @@ SymbolInfo::SymbolInfo(const std::string& name, const TypeInfo& type)
     pointerLevel = type.pointerLevel;
     isFloat = type.isFloat;
     intBits = type.intBits;
+    isUnsigned = type.isUnsigned;
+    floatBits = type.floatBits;
+    isConst = type.isConst;
+    isReadonly = type.isReadonly;
     className = type.className;
     if (kind == SymbolKind::Array) {
         dimensions = type.dims; // 保存维度信息
@@ -78,6 +82,16 @@ Scope* Scope::createChild()
 Scope* Scope::getParent() const
 {
     return parent;
+}
+
+std::vector<std::string> Scope::visibleNames() const
+{
+    std::vector<std::string> names;
+    for (const Scope* s = this; s; s = s->parent) {
+        for (const auto& pair : s->table) names.push_back(pair.first);
+        for (const auto& pair : s->aliases) names.push_back(pair.first);
+    }
+    return names;
 }
 
 void Scope::print(int depth) const 

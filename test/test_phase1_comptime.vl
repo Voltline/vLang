@@ -1,0 +1,28 @@
+// Phase 1: 条件编译 @if 测试
+
+@if (os == "vos") {
+    func platform_tag() -> string { return "vos"; }
+} else @if (os == "macos" || os == "linux") {
+    func platform_tag() -> string { return "unix"; }
+} else {
+    func platform_tag() -> string { return "other"; }
+}
+
+@if (false) {
+    import nonexistent.module.that.must.not.be.loaded;
+    func broken() -> UnknownType { return 0; }
+}
+
+func main() {
+    let mode = "default";
+    @if (arch == "aarch64" || arch == "x86_64" || arch == "riscv64") {
+        mode = "supported-64bit";
+    }
+    let flag_val = 0;
+    @if (CUSTOM_FLAG) {
+        flag_val = 99;
+    } else {
+        flag_val = 7;
+    }
+    println(platform_tag(), mode, flag_val);
+}

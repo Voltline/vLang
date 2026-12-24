@@ -29,6 +29,10 @@ llvm::Value* DeclareStmt::codeGen(CodeGenContext& ctx) const
         reportError("无法为变量: " + name->ident + " 分配空间");
         return nullptr;
     }
+    // 编译期常量直接内联为常量值，不占用运行期栈空间
+    if (symbol->isConst && symbol->hasConstValue) {
+        return nullptr;
+    }
 
     llvm::Value* init = nullptr;
     if (expr) {
@@ -72,7 +76,8 @@ llvm::Value* AssignStmt::codeGen(CodeGenContext& ctx) const
     auto newValue = [&](llvm::Value* addr) -> llvm::Value* {
         llvm::Value* val = rhs;
         if (!compoundOp.empty()) {
-            val = emitArithmetic(*this, compoundOp[0], loadValue(addr, type, ctx), rhs, ctx);
+            val = emitArithmetic(*this, compoundOp[0], loadValue(addr, type, ctx), rhs,
+                                 type, evaluateExprType(expr.get()), ctx);
             if (!val) return nullptr;
         }
         val = convertValue(*this, compoundOp.empty() ? expr.get() : nullptr, val, type, ctx);

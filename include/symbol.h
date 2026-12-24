@@ -40,7 +40,11 @@ struct TypeInfo
     std::string className; // 类名（仅用于类/类指针类型）
     std::vector<TypeInfo> typeParams; // 泛型参数（vector<int> → [Int], map<string,int> → [String, Int]）
     int channelCapacity = 0; // channel 缓冲区容量（0 = 无缓冲，同步 rendezvous）
-    int intBits = 32;        // 整数位宽：1=bool, 8=byte/char, 32=int, 64=i64
+    int intBits = 32;        // 整数位宽：1=bool, 8=i8/u8/byte, 16=i16/u16, 32=i32/u32/int, 64=i64/u64/isize/usize
+    bool isUnsigned = false; // 是否为无符号整数（bool, byte/u8, u16, u32, u64, usize）
+    int floatBits = 32;      // 浮点位宽：32=float/f32, 64=f64
+    bool isConst = false;    // 编译期常量修饰（const）
+    bool isReadonly = false; // 运行期只读修饰（readonly）
     bool isVoid = false;     // 是否为 void 返回类型
     bool isInferred = false; // 是否由 let x = expr 省略类型待推断
 
@@ -64,6 +68,8 @@ struct SymbolInfo
     int pointerLevel = 0;               // 指针层级
     bool isFloat = false;               // 浮点标识
     int intBits = 32;                   // 整数位宽（同 TypeInfo::intBits）
+    bool isUnsigned = false;            // 无符号整数标识
+    int floatBits = 32;                 // 浮点位宽（32 / 64）
     std::string className;              // 类名（用于类及类指针类型）
     TypeInfo returnType;                // 函数/方法返回类型
     bool hasDestructor = false;         // 类是否定义析构函数
@@ -76,8 +82,16 @@ struct SymbolInfo
     std::unordered_map<std::string, TypeInfo> methodReturnTypes; // 方法返回类型
     bool isBuiltin = false;              // 是否为内置函数（skip arg count check for variadic builtins）
     bool isExtern = false;               // 是否为 extern C FFI 函数声明
-    bool isConst = false;                 // 是否为编译期常量（enum 值）
-    int constIntValue = 0;               // 编译期常量值
+    bool isConst = false;                 // 是否为编译期常量（const / enum 值）
+    bool isReadonly = false;              // 是否为运行期只读变量（readonly）
+    bool hasConstValue = false;           // 是否已求得编译期常量值
+    int64_t constIntValue = 0;            // 编译期整数/布尔常量值
+    double constFloatValue = 0.0;         // 编译期浮点常量值
+    std::string constStrValue;            // 编译期字符串常量值
+    int declFileId = -1;                 // 声明位置（用于 note: 先前声明在此）
+    int declLine = 0;
+    int declCol = 0;
+    int declEndCol = 0;
     
     SymbolInfo(SymbolKind kind, const std::string& name);
     SymbolInfo(const std::string& name, const TypeInfo& type);
@@ -101,6 +115,7 @@ public:
     Scope* getParent() const;
 
     void remove(const std::string& name);
+    std::vector<std::string> visibleNames() const;
 
     void print(int depth = 0) const;
 private:

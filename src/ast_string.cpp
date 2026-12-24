@@ -96,18 +96,26 @@ static void emitFormatValue(llvm::Value* buffer, llvm::Value* val, const TypeInf
                      { buffer, stringData(val, ctx), stringLen(val, ctx), align, width, precision });
     } else if (val->getType()->isPointerTy()) {
         b.CreateCall(runtimeFn(ctx, "vlang_fmt_ptr", b.getVoidTy(), { ptr, ptr, i32, i32 }), { buffer, val, align, width });
-    } else if (val->getType()->isFloatTy() || spec.type == 'f' || spec.type == 'e') {
-        llvm::Value* wide = val->getType()->isFloatTy() ? b.CreateFPExt(val, b.getDoubleTy())
-            : val->getType()->getIntegerBitWidth() < 32 ? b.CreateUIToFP(val, b.getDoubleTy()) : b.CreateSIToFP(val, b.getDoubleTy());
+    } else if (val->getType()->isFloatingPointTy() || spec.type == 'f' || spec.type == 'e') {
+        llvm::Value* wide = val->getType()->isDoubleTy() ? val
+            : val->getType()->isFloatTy() ? b.CreateFPExt(val, b.getDoubleTy())
+            : (type.isUnsigned || val->getType()->getIntegerBitWidth() < 32)
+                ? b.CreateUIToFP(val, b.getDoubleTy()) : b.CreateSIToFP(val, b.getDoubleTy());
         b.CreateCall(runtimeFn(ctx, "vlang_fmt_float", b.getVoidTy(), { ptr, b.getDoubleTy(), i32, i32, i32, i32, i32 }),
                      { buffer, wide, kind, align, zero, width, precision });
     } else if (val->getType()->isIntegerTy(1) || (type.kind == SymbolKind::Int && type.intBits == 1)) {
         b.CreateCall(runtimeFn(ctx, "vlang_fmt_bool", b.getVoidTy(), { ptr, i32, i32, i32 }),
                      { buffer, castValueToType(val, i32, ctx), align, width });
+    } else if (type.isUnsigned) {
+        const uint32_t bits = val->getType()->getIntegerBitWidth();
+        llvm::Value* wide = b.CreateIntCast(val, b.getInt64Ty(), false, "zext64");
+        b.CreateCall(runtimeFn(ctx, "vlang_fmt_uint", b.getVoidTy(), { ptr, b.getInt64Ty(), i32, i32, i32, i32, i32 }),
+                     { buffer, wide, b.getInt32(bits), kind, align, zero, width });
     } else {
         const uint32_t bits = val->getType()->getIntegerBitWidth();
+        llvm::Value* wide = b.CreateIntCast(val, b.getInt64Ty(), true, "sext64");
         b.CreateCall(runtimeFn(ctx, "vlang_fmt_int", b.getVoidTy(), { ptr, b.getInt64Ty(), i32, i32, i32, i32, i32 }),
-                     { buffer, castValueToType(val, b.getInt64Ty(), ctx), b.getInt32(bits), kind, align, zero, width });
+                     { buffer, wide, b.getInt32(bits), kind, align, zero, width });
     }
 }
 

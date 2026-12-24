@@ -164,6 +164,8 @@ struct ASTNode
     Scope* scope = nullptr;
     int lineno = 0;
     int column = 0;
+    int endLine = 0;
+    int endColumn = 0;
     int fileId = currentFileId;
 
     void reportError(const std::string& msg) const;
@@ -214,13 +216,15 @@ struct Program: public ASTNode
     std::vector<std::unique_ptr<EnumDecl>> enums;
     std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs;
     std::vector<std::unique_ptr<Func>> functions;
+    std::vector<std::unique_ptr<DeclareStmt>> constDecls;
 
     Program(std::unique_ptr<IdentExpr> name,
             std::vector<ImportDecl> imports,
             std::vector<std::unique_ptr<ClassDecl>> classes,
             std::vector<std::unique_ptr<EnumDecl>> enums,
             std::vector<std::unique_ptr<Func>> functions,
-            std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs = {});
+            std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs = {},
+            std::vector<std::unique_ptr<DeclareStmt>> constDecls = {});
 
     void print(int indent = 0) const override;
 
@@ -708,6 +712,19 @@ struct MethodCallExpr: public Expr
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
+// 显式标量类型转换表达式: u64(x), f64(x), i8(x), ...
+struct CastExpr: public Expr
+{
+    TypeInfo targetType;
+    std::unique_ptr<Expr> value;
+
+    CastExpr(TypeInfo targetType, std::unique_ptr<Expr> value);
+
+    void print(int indent = 0) const override;
+
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
 // new 表达式
 struct NewExpr: public Expr
 {
@@ -917,6 +934,16 @@ struct ListExpr: public Expr
     std::vector<std::unique_ptr<Expr>> elements;
     TypeInfo type; // 由语义分析确定
     explicit ListExpr(std::vector<std::unique_ptr<Expr>> elements);
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+// C++ 风格容器构造：vector<T>(n, val), deque<T>(n, val), map<K,V>(), queue<T>(), channel<T>(cap)
+struct ContainerInitExpr: public Expr
+{
+    TypeInfo type;
+    std::unique_ptr<ArgList> args;
+    ContainerInitExpr(TypeInfo type, std::unique_ptr<ArgList> args);
     void print(int indent = 0) const override;
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };

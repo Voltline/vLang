@@ -1,0 +1,10 @@
+func main() {
+    let count = 123abc;
+    let bad = "unterminated string
+    let count = 2;
+    let x = cnt + 1;
+    let v = vector<int>(10);
+    v.pus(1);
+    let y = 1 + ;
+    let z = 2 + ;
+}

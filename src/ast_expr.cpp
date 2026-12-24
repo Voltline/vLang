@@ -135,9 +135,13 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
         return nullptr;
     }
 
+    const TypeInfo lhsType = evaluateExprType(lhs.get());
+    const TypeInfo rhsType = evaluateExprType(rhs.get());
     if (lhsTy->isFloatingPointTy() || rhsTy->isFloatingPointTy()) {
-        lhsVal = castValueToType(lhsVal, b.getFloatTy(), ctx);
-        rhsVal = castValueToType(rhsVal, b.getFloatTy(), ctx);
+        TypeInfo ftype{ SymbolKind::Float, {}, 0, true };
+        ftype.floatBits = (lhsTy->isDoubleTy() || rhsTy->isDoubleTy()) ? 64 : 32;
+        lhsVal = castTypedValue(lhsVal, lhsType, ftype, ctx);
+        rhsVal = castTypedValue(rhsVal, rhsType, ftype, ctx);
         if (isEq) return b.CreateFCmpOEQ(lhsVal, rhsVal, "fcmp_eq");
         if (isNe) return b.CreateFCmpUNE(lhsVal, rhsVal, "fcmp_ne");
         if (symbol == "<")  return b.CreateFCmpOLT(lhsVal, rhsVal, "fcmp_lt");
@@ -153,15 +157,35 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
         reportError("指针仅支持==和!=比较");
         return nullptr;
     }
-    llvm::Type* commonTy = usePointer ? llvm::PointerType::get(ctx.context, 0) : promotedIntType(lhsVal, rhsVal, ctx);
-    lhsVal = castValueToType(lhsVal, commonTy, ctx);
-    rhsVal = castValueToType(rhsVal, commonTy, ctx);
+    bool isUnsignedCmp = false;
+    if (usePointer) {
+        llvm::Type* commonTy = llvm::PointerType::get(ctx.context, 0);
+        lhsVal = castValueToType(lhsVal, commonTy, ctx);
+        rhsVal = castValueToType(rhsVal, commonTy, ctx);
+    } else {
+        llvm::Type* commonTy = promotedIntType(lhsVal, rhsVal, ctx);
+        TypeInfo dstInt{ SymbolKind::Int, {}, 0 };
+        dstInt.intBits = static_cast<int>(commonTy->getIntegerBitWidth());
+        bool lu = lhsType.isUnsigned && lhsType.intBits >= 32;
+        bool ru = rhsType.isUnsigned && rhsType.intBits >= 32;
+        isUnsignedCmp = (lu && ru) || (lu && lhsType.intBits >= rhsType.intBits) || (ru && rhsType.intBits >= lhsType.intBits);
+        dstInt.isUnsigned = isUnsignedCmp;
+        lhsVal = castTypedValue(lhsVal, lhsType, dstInt, ctx);
+        rhsVal = castTypedValue(rhsVal, rhsType, dstInt, ctx);
+    }
     if (isEq) return b.CreateICmpEQ(lhsVal, rhsVal, "cmpeq");
     if (isNe) return b.CreateICmpNE(lhsVal, rhsVal, "cmpne");
-    if (symbol == "<")  return b.CreateICmpSLT(lhsVal, rhsVal, "cmplt");
-    if (symbol == "<=") return b.CreateICmpSLE(lhsVal, rhsVal, "cmple");
-    if (symbol == ">")  return b.CreateICmpSGT(lhsVal, rhsVal, "cmpgt");
-    if (symbol == ">=") return b.CreateICmpSGE(lhsVal, rhsVal, "cmpge");
+    if (isUnsignedCmp) {
+        if (symbol == "<")  return b.CreateICmpULT(lhsVal, rhsVal, "cmpult");
+        if (symbol == "<=") return b.CreateICmpULE(lhsVal, rhsVal, "cmpule");
+        if (symbol == ">")  return b.CreateICmpUGT(lhsVal, rhsVal, "cmpugt");
+        if (symbol == ">=") return b.CreateICmpUGE(lhsVal, rhsVal, "cmpuge");
+    } else {
+        if (symbol == "<")  return b.CreateICmpSLT(lhsVal, rhsVal, "cmplt");
+        if (symbol == "<=") return b.CreateICmpSLE(lhsVal, rhsVal, "cmple");
+        if (symbol == ">")  return b.CreateICmpSGT(lhsVal, rhsVal, "cmpgt");
+        if (symbol == ">=") return b.CreateICmpSGE(lhsVal, rhsVal, "cmpge");
+    }
     reportError("不支持的布尔操作符");
     return nullptr;
 }
@@ -225,7 +249,14 @@ llvm::Value* UnaryExpr::codeGen(CodeGenContext& ctx) const
         reportError("一元运算仅支持数值类型");
         return nullptr;
     }
-    if (val->getType()->isIntegerTy()) val = castValueToType(val, promotedIntType(val, val, ctx), ctx);
+    const TypeInfo rhsType = evaluateExprType(rhs.get());
+    if (val->getType()->isIntegerTy()) {
+        llvm::Type* ty = promotedIntType(val, val, ctx);
+        TypeInfo dst{ SymbolKind::Int, {}, 0 };
+        dst.intBits = static_cast<int>(ty->getIntegerBitWidth());
+        dst.isUnsigned = rhsType.isUnsigned && rhsType.intBits >= 32;
+        val = castTypedValue(val, rhsType, dst, ctx);
+    }
     if (op == '+') return val;
     if (op == '~') {
         if (val->getType()->isIntegerTy()) return ctx.builder.CreateNot(val, "not");
@@ -304,11 +335,13 @@ llvm::Value* BinaryExpr::codeGen(CodeGenContext& ctx) const
         reportError("二元运算的子表达式生成失败");
         return nullptr;
     }
-    if (isFuncValueType(evaluateExprType(lhs.get())) || isFuncValueType(evaluateExprType(rhs.get()))) {
+    const TypeInfo lhsType = evaluateExprType(lhs.get());
+    const TypeInfo rhsType = evaluateExprType(rhs.get());
+    if (isFuncValueType(lhsType) || isFuncValueType(rhsType)) {
         reportError("函数值不支持算术运算");
         return nullptr;
     }
-    return emitArithmetic(*this, op, lhsVal, rhsVal, ctx);
+    return emitArithmetic(*this, op, lhsVal, rhsVal, lhsType, rhsType, ctx);
 }
 
 // ===== 数组下标访问运算节点 =====
@@ -411,11 +444,26 @@ llvm::Value* MemberAccessExpr::getPointer(CodeGenContext& ctx, llvm::Value** own
     return ctx.builder.CreateStructGEP(structTy, base, static_cast<unsigned>(field - layout.begin()), member->ident + ".ptr");
 }
 
+static llvm::Value* emitConstSymbolValue(const SymbolInfo* symbol, CodeGenContext& ctx)
+{
+    if (symbol->kind == SymbolKind::String) {
+        auto& b = ctx.builder;
+        llvm::Value* data = b.CreateGlobalString(symbol->constStrValue, ".cstr");
+        return buildString(b.getInt32(static_cast<uint32_t>(symbol->constStrValue.size())), data, ctx);
+    }
+    if (symbol->kind == SymbolKind::Float || symbol->isFloat) {
+        llvm::Type* fty = symbol->floatBits == 64 ? llvm::Type::getDoubleTy(ctx.context) : llvm::Type::getFloatTy(ctx.context);
+        return llvm::ConstantFP::get(fty, symbol->constFloatValue);
+    }
+    return llvm::ConstantInt::get(llvm::Type::getIntNTy(ctx.context, static_cast<unsigned>(symbol->intBits)),
+                                  static_cast<uint64_t>(symbol->constIntValue), !symbol->isUnsigned);
+}
+
 llvm::Value* MemberAccessExpr::codeGen(CodeGenContext& ctx) const
 {
     if (symbol) {
-        // 模块中的枚举值或函数
-        if (symbol->isConst) return ctx.builder.getInt32(static_cast<uint32_t>(symbol->constIntValue));
+        // 模块中的枚举值、const 常量或函数
+        if (symbol->isConst) return emitConstSymbolValue(symbol, ctx);
         return emitFunctionValue(*this, symbol, ctx);
     }
     llvm::Value* ptr = getPointer(ctx);
@@ -487,6 +535,33 @@ static llvm::Value* emitContainerMethod(const MethodCallExpr& call, const TypeIn
         return trackOwned(loadValue(out, elem, ctx), elem, ctx);
     }
     if (name == "front" || name == "back") return loadValue(b.CreateCall(fn, { container }), elem, ctx);
+    if (name == "reserve") {
+        llvm::Value* cap = castValueToType(arg(0)->codeGen(ctx), b.getInt64Ty(), ctx);
+        b.CreateCall(fn, { container, cap });
+        return b.getInt32(0);
+    }
+    if (name == "resize") {
+        llvm::Value* count = castValueToType(arg(0)->codeGen(ctx), b.getInt64Ty(), ctx);
+        llvm::Value* fillPtr = llvm::ConstantPointerNull::get(b.getPtrTy());
+        if (argCount == 2) {
+            llvm::Value* val = convertValue(call, arg(1), arg(1)->codeGen(ctx), elem, ctx);
+            if (!val) return nullptr;
+            fillPtr = spill(val);
+        }
+        b.CreateCall(fn, { container, count, fillPtr });
+        return b.getInt32(0);
+    }
+    if (name == "insert") {
+        llvm::Value* index = castValueToType(arg(0)->codeGen(ctx), b.getInt64Ty(), ctx);
+        llvm::Value* val = ownedElement(1);
+        if (!val) return nullptr;
+        b.CreateCall(fn, { container, index, spill(val) });
+        return b.getInt32(0);
+    }
+    if (name == "keys") {
+        llvm::Value* vec = b.CreateCall(fn, { container }, "map.keys");
+        return trackOwned(vec, evaluateExprType(&call), ctx);
+    }
     if (name == "get" || name == "set" || name == "contains" || name == "erase") {
         llvm::Value* index = emitIndex(arg(0), type, ctx);
         if (!index) return nullptr;
@@ -498,12 +573,16 @@ static llvm::Value* emitContainerMethod(const MethodCallExpr& call, const TypeIn
             emitElementStore(container, type, index, val, ctx);
             return b.getInt32(0);
         }
+        if (name == "erase" && type.kind == SymbolKind::Vector) {
+            b.CreateCall(fn, { container, index });
+            return b.getInt32(0);
+        }
         llvm::Value* result = b.CreateCall(fn, { container, spill(index) });
         return result->getType()->isVoidTy() ? b.getInt32(0) : castValueToType(result, b.getInt1Ty(), ctx);
     }
-    // len / close / closed
+    // len / cap / empty / clear / close / closed
     llvm::Value* result = b.CreateCall(fn, { container });
-    if (name == "closed") return castValueToType(result, b.getInt1Ty(), ctx);
+    if (name == "closed" || name == "empty") return castValueToType(result, b.getInt1Ty(), ctx);
     return result->getType()->isVoidTy() ? b.getInt32(0) : castValueToType(result, b.getInt32Ty(), ctx);
 }
 
@@ -624,6 +703,30 @@ llvm::Value* SuperCallExpr::codeGen(CodeGenContext& ctx) const
     return finishCall(ctx.builder.CreateCall(callee, callArgs), returnType, ctx);
 }
 
+// ===== 显式标量类型转换 =====
+CastExpr::CastExpr(TypeInfo targetType, std::unique_ptr<Expr> value)
+    : targetType(std::move(targetType)), value(std::move(value)) {}
+
+void CastExpr::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "Cast(" << describeType(targetType) << ")" << std::endl;
+    if (value) value->print(indent + 2);
+}
+
+llvm::Value* CastExpr::codeGen(CodeGenContext& ctx) const
+{
+    if (!value) return nullptr;
+    // f64(3.141592653589793) 直接以完整 double 精度生成
+    if (auto* fnum = dynamic_cast<const FloatNumberExpr*>(value.get())) {
+        if ((targetType.kind == SymbolKind::Float || targetType.isFloat) && targetType.pointerLevel == 0 && targetType.floatBits == 64) {
+            return llvm::ConstantFP::get(llvm::Type::getDoubleTy(ctx.context), fnum->value);
+        }
+    }
+    llvm::Value* src = value->codeGen(ctx);
+    if (!src) return nullptr;
+    return castTypedValue(src, evaluateExprType(value.get()), targetType, ctx);
+}
+
 // ===== new 表达式 =====
 NewExpr::NewExpr(std::unique_ptr<IdentExpr> className, std::unique_ptr<ArgList> args)
     : className(std::move(className))
@@ -730,7 +833,7 @@ llvm::Value* IdentExpr::codeGen(CodeGenContext& ctx) const
         reportError("标识符: " + ident + " 不存在");
         return nullptr;
     }
-    if (info->isConst) return ctx.builder.getInt32(static_cast<uint32_t>(info->constIntValue));
+    if (info->isConst) return emitConstSymbolValue(info, ctx);
     if (info->kind == SymbolKind::Function) return emitFunctionValue(*this, info, ctx);
     if (info->kind == SymbolKind::Program || (info->kind == SymbolKind::Class && !info->addr)) {
         reportError("不能作为值使用的标识符: " + ident);
@@ -746,4 +849,63 @@ llvm::Value* IdentExpr::codeGen(CodeGenContext& ctx) const
     llvm::Value* val = loadValue(addr, typeInfoFromSymbol(info), ctx);
     if (!val) reportError("不支持的标识符类型: " + ident);
     return val;
+}
+
+// ===== C++ 风格容器构造表达式 =====
+ContainerInitExpr::ContainerInitExpr(TypeInfo type, std::unique_ptr<ArgList> args)
+    : type(std::move(type)), args(std::move(args)) {}
+
+void ContainerInitExpr::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "ContainerInit(" << describeType(type) << ")" << std::endl;
+    if (args) args->print(indent + 2);
+}
+
+llvm::Value* ContainerInitExpr::codeGen(CodeGenContext& ctx) const
+{
+    ensureContainerRuntimeDeclared(ctx);
+    auto& b = ctx.builder;
+    const size_t argCount = args ? args->args.size() : 0;
+    const TypeInfo elem = containerElemType(type);
+    const int32_t elemKind = isStringType(elem) ? 1 : elem.pointerLevel > 0 ? 2 : isContainerType(elem) ? 3 : 0;
+
+    if (argCount == 0) {
+        return trackOwned(createContainer(type, ctx), type, ctx);
+    }
+
+    if (type.kind == SymbolKind::Vector || type.kind == SymbolKind::Deque) {
+        const std::string prefix = type.kind == SymbolKind::Vector ? "vlang_vector_" : "vlang_deque_";
+        llvm::Value* count = castValueToType(args->args[0]->codeGen(ctx), b.getInt64Ty(), ctx);
+        if (!count) return nullptr;
+        llvm::Value* elemSize = b.getInt64(getTypeAllocSize(elem, ctx));
+        llvm::Value* kindVal = b.getInt32(elemKind);
+        llvm::Value* container = nullptr;
+        if (argCount == 1) {
+            container = b.CreateCall(ctx.module.getFunction(prefix + "create_n"),
+                                     { elemSize, count, kindVal }, "container.new");
+        } else {
+            llvm::Value* fillVal = convertValue(*this, args->args[1].get(), args->args[1]->codeGen(ctx), elem, ctx);
+            if (!fillVal) return nullptr;
+            llvm::AllocaInst* tmp = createEntryAlloca(ctx, fillVal->getType(), "fill.tmp");
+            b.CreateStore(fillVal, tmp);
+            container = b.CreateCall(ctx.module.getFunction(prefix + "create_fill"),
+                                     { elemSize, count, tmp, kindVal }, "container.new");
+        }
+        return trackOwned(container, type, ctx);
+    }
+
+    if (type.kind == SymbolKind::Channel) {
+        llvm::Value* cap = castValueToType(args->args[0]->codeGen(ctx), b.getInt64Ty(), ctx);
+        if (!cap) return nullptr;
+        llvm::Value* elemSize = b.getInt64(getTypeAllocSize(elem, ctx));
+        llvm::Value* ch = b.CreateCall(ctx.module.getFunction("vlang_channel_create"),
+                                       { elemSize, cap }, "channel.new");
+        if (elemKind != 0) {
+            b.CreateCall(runtimeFn(ctx, "vlang_channel_set_kind", b.getVoidTy(), { b.getPtrTy(), b.getInt32Ty() }),
+                         { ch, b.getInt32(elemKind) });
+        }
+        return trackOwned(ch, type, ctx);
+    }
+
+    return trackOwned(createContainer(type, ctx), type, ctx);
 }

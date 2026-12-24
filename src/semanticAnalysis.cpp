@@ -299,9 +299,22 @@ void SemanticAnalyzer::declareModule(Program& module)
             if (isTaken(*enumDecl, name, "枚举值")) continue;
             SymbolInfo info(SymbolKind::Int, name);
             info.isConst = true;
-            info.constIntValue = static_cast<int>(i);
+            info.hasConstValue = true;
+            info.constIntValue = static_cast<int64_t>(i);
             declareSymbol(name, info);
         }
+    }
+    for (auto& cd : module.constDecls) {
+        cd->scope = currentScope;
+        const std::string& name = cd->name->ident;
+        if (isTaken(*cd, name, "常量")) continue;
+        SymbolInfo info{ name, cd->name->type };
+        info.isConst = true;
+        info.declFileId = cd->fileId;
+        info.declLine = cd->lineno;
+        info.declCol = cd->column;
+        info.declEndCol = cd->endColumn > 0 ? cd->endColumn : cd->column;
+        declareSymbol(name, info);
     }
     for (auto& cls : module.classes) {
         const std::string shortName = cls->name->ident;
@@ -359,6 +372,7 @@ void SemanticAnalyzer::linkImports(Program& module)
         for (const auto& enumDecl : import.module->enums) {
             for (const auto& value : enumDecl->values) expose(value);
         }
+        for (const auto& cd : import.module->constDecls) expose(cd->name->ident);
     }
 }
 
@@ -558,9 +572,220 @@ void SemanticAnalyzer::resolveSignatures(Program& module)
     }
 }
 
+// 编译期常量表达式求值
+struct ConstEvalValue {
+    enum class Kind { Int, Float, String } kind = Kind::Int;
+    int64_t intVal = 0;
+    double floatVal = 0.0;
+    std::string strVal;
+};
+
+static bool tryEvalConstExpr(const Expr* expr, ConstEvalValue& out)
+{
+    if (!expr) return false;
+    if (auto* num = dynamic_cast<const NumberExpr*>(expr)) {
+        out.kind = ConstEvalValue::Kind::Int;
+        out.intVal = num->value;
+        return true;
+    }
+    if (auto* fnum = dynamic_cast<const FloatNumberExpr*>(expr)) {
+        out.kind = ConstEvalValue::Kind::Float;
+        out.floatVal = fnum->value;
+        return true;
+    }
+    if (auto* str = dynamic_cast<const StringLiteralExpr*>(expr)) {
+        out.kind = ConstEvalValue::Kind::String;
+        out.strVal = str->value;
+        return true;
+    }
+    if (auto* ident = dynamic_cast<const IdentExpr*>(expr)) {
+        const SymbolInfo* sym = ident->symbol;
+        if (!sym || !sym->isConst || !sym->hasConstValue) return false;
+        if (sym->kind == SymbolKind::String) {
+            out.kind = ConstEvalValue::Kind::String;
+            out.strVal = sym->constStrValue;
+        } else if (sym->kind == SymbolKind::Float || sym->isFloat) {
+            out.kind = ConstEvalValue::Kind::Float;
+            out.floatVal = sym->constFloatValue;
+        } else {
+            out.kind = ConstEvalValue::Kind::Int;
+            out.intVal = sym->constIntValue;
+        }
+        return true;
+    }
+    if (auto* member = dynamic_cast<const MemberAccessExpr*>(expr)) {
+        const SymbolInfo* sym = member->symbol;
+        if (!sym || !sym->isConst || !sym->hasConstValue) return false;
+        if (sym->kind == SymbolKind::String) {
+            out.kind = ConstEvalValue::Kind::String;
+            out.strVal = sym->constStrValue;
+        } else if (sym->kind == SymbolKind::Float || sym->isFloat) {
+            out.kind = ConstEvalValue::Kind::Float;
+            out.floatVal = sym->constFloatValue;
+        } else {
+            out.kind = ConstEvalValue::Kind::Int;
+            out.intVal = sym->constIntValue;
+        }
+        return true;
+    }
+    if (auto* unary = dynamic_cast<const UnaryExpr*>(expr)) {
+        ConstEvalValue v;
+        if (!tryEvalConstExpr(unary->rhs.get(), v)) return false;
+        if (v.kind == ConstEvalValue::Kind::Float) {
+            if (unary->op == '+') { out = v; return true; }
+            if (unary->op == '-') { out.kind = ConstEvalValue::Kind::Float; out.floatVal = -v.floatVal; return true; }
+            return false;
+        }
+        if (v.kind == ConstEvalValue::Kind::Int) {
+            out.kind = ConstEvalValue::Kind::Int;
+            if (unary->op == '+') out.intVal = v.intVal;
+            else if (unary->op == '-') out.intVal = -v.intVal;
+            else if (unary->op == '~') out.intVal = ~v.intVal;
+            else return false;
+            return true;
+        }
+        return false;
+    }
+    if (auto* cast = dynamic_cast<const CastExpr*>(expr)) {
+        ConstEvalValue v;
+        if (!tryEvalConstExpr(cast->value.get(), v)) return false;
+        if (cast->targetType.kind == SymbolKind::Float || cast->targetType.isFloat) {
+            out.kind = ConstEvalValue::Kind::Float;
+            out.floatVal = (v.kind == ConstEvalValue::Kind::Float) ? v.floatVal : static_cast<double>(v.intVal);
+            if (cast->targetType.floatBits == 32) out.floatVal = static_cast<float>(out.floatVal);
+            return true;
+        }
+        if (cast->targetType.kind == SymbolKind::Int) {
+            out.kind = ConstEvalValue::Kind::Int;
+            int64_t raw = (v.kind == ConstEvalValue::Kind::Float) ? static_cast<int64_t>(v.floatVal) : v.intVal;
+            if (cast->targetType.intBits == 1) out.intVal = raw != 0 ? 1 : 0;
+            else if (cast->targetType.intBits == 8) out.intVal = cast->targetType.isUnsigned ? static_cast<uint8_t>(raw) : static_cast<int8_t>(raw);
+            else if (cast->targetType.intBits == 16) out.intVal = cast->targetType.isUnsigned ? static_cast<uint16_t>(raw) : static_cast<int16_t>(raw);
+            else if (cast->targetType.intBits == 32) out.intVal = cast->targetType.isUnsigned ? static_cast<uint32_t>(raw) : static_cast<int32_t>(raw);
+            else out.intVal = raw;
+            return true;
+        }
+        return false;
+    }
+    if (auto* bin = dynamic_cast<const BinaryExpr*>(expr)) {
+        ConstEvalValue l, r;
+        if (!tryEvalConstExpr(bin->lhs.get(), l) || !tryEvalConstExpr(bin->rhs.get(), r)) return false;
+        if (l.kind == ConstEvalValue::Kind::String && r.kind == ConstEvalValue::Kind::String && bin->op == '+') {
+            out.kind = ConstEvalValue::Kind::String;
+            out.strVal = l.strVal + r.strVal;
+            return true;
+        }
+        if (l.kind == ConstEvalValue::Kind::Float || r.kind == ConstEvalValue::Kind::Float) {
+            double lv = l.kind == ConstEvalValue::Kind::Float ? l.floatVal : static_cast<double>(l.intVal);
+            double rv = r.kind == ConstEvalValue::Kind::Float ? r.floatVal : static_cast<double>(r.intVal);
+            out.kind = ConstEvalValue::Kind::Float;
+            if (bin->op == '+') out.floatVal = lv + rv;
+            else if (bin->op == '-') out.floatVal = lv - rv;
+            else if (bin->op == '*') out.floatVal = lv * rv;
+            else if (bin->op == '/') { if (rv == 0.0) return false; out.floatVal = lv / rv; }
+            else return false;
+            return true;
+        }
+        if (l.kind == ConstEvalValue::Kind::Int && r.kind == ConstEvalValue::Kind::Int) {
+            out.kind = ConstEvalValue::Kind::Int;
+            switch (bin->op) {
+            case '+': out.intVal = l.intVal + r.intVal; return true;
+            case '-': out.intVal = l.intVal - r.intVal; return true;
+            case '*': out.intVal = l.intVal * r.intVal; return true;
+            case '/': if (r.intVal == 0) return false; out.intVal = l.intVal / r.intVal; return true;
+            case '%': if (r.intVal == 0) return false; out.intVal = l.intVal % r.intVal; return true;
+            case '&': out.intVal = l.intVal & r.intVal; return true;
+            case '|': out.intVal = l.intVal | r.intVal; return true;
+            case '^': out.intVal = l.intVal ^ r.intVal; return true;
+            case 'l': out.intVal = l.intVal << (r.intVal & 63); return true;
+            case 'r': out.intVal = l.intVal >> (r.intVal & 63); return true;
+            default: return false;
+            }
+        }
+        return false;
+    }
+    if (auto* b = dynamic_cast<const BoolExpr*>(expr)) {
+        ConstEvalValue l;
+        if (!tryEvalConstExpr(b->lhs.get(), l)) return false;
+        if (b->symbol == "!") {
+            out.kind = ConstEvalValue::Kind::Int;
+            out.intVal = (l.kind == ConstEvalValue::Kind::Float ? l.floatVal == 0.0 : l.intVal == 0) ? 1 : 0;
+            return true;
+        }
+        ConstEvalValue r;
+        if (!tryEvalConstExpr(b->rhs.get(), r)) return false;
+        out.kind = ConstEvalValue::Kind::Int;
+        if (b->symbol == "&&") { out.intVal = (l.intVal != 0 && r.intVal != 0) ? 1 : 0; return true; }
+        if (b->symbol == "||") { out.intVal = (l.intVal != 0 || r.intVal != 0) ? 1 : 0; return true; }
+        if (l.kind == ConstEvalValue::Kind::Float || r.kind == ConstEvalValue::Kind::Float) {
+            double lv = l.kind == ConstEvalValue::Kind::Float ? l.floatVal : static_cast<double>(l.intVal);
+            double rv = r.kind == ConstEvalValue::Kind::Float ? r.floatVal : static_cast<double>(r.intVal);
+            if (b->symbol == "==") out.intVal = lv == rv;
+            else if (b->symbol == "!=") out.intVal = lv != rv;
+            else if (b->symbol == "<") out.intVal = lv < rv;
+            else if (b->symbol == "<=") out.intVal = lv <= rv;
+            else if (b->symbol == ">") out.intVal = lv > rv;
+            else if (b->symbol == ">=") out.intVal = lv >= rv;
+            else return false;
+            return true;
+        }
+        if (b->symbol == "==") out.intVal = l.intVal == r.intVal;
+        else if (b->symbol == "!=") out.intVal = l.intVal != r.intVal;
+        else if (b->symbol == "<") out.intVal = l.intVal < r.intVal;
+        else if (b->symbol == "<=") out.intVal = l.intVal <= r.intVal;
+        else if (b->symbol == ">") out.intVal = l.intVal > r.intVal;
+        else if (b->symbol == ">=") out.intVal = l.intVal >= r.intVal;
+        else return false;
+        return true;
+    }
+    return false;
+}
+
+static void storeConstValue(SymbolInfo& sym, const TypeInfo& type, const ConstEvalValue& val)
+{
+    sym.hasConstValue = true;
+    if (type.kind == SymbolKind::String) {
+        sym.constStrValue = val.strVal;
+    } else if (type.kind == SymbolKind::Float || type.isFloat) {
+        sym.constFloatValue = (val.kind == ConstEvalValue::Kind::Float) ? val.floatVal : static_cast<double>(val.intVal);
+    } else {
+        sym.constIntValue = (val.kind == ConstEvalValue::Kind::Float) ? static_cast<int64_t>(val.floatVal) : val.intVal;
+    }
+}
+
 void SemanticAnalyzer::analyzeModule(Program& module)
 {
     enterModule(module);
+    for (auto& cd : module.constDecls) {
+        TypeInfo& type = cd->name->type;
+        if (!type.isInferred) resolveType(*cd, type);
+        if (cd->expr) {
+            analyzeExpr(*cd->expr);
+            if (type.isInferred) {
+                TypeInfo inferred = evaluateExprType(cd->expr.get());
+                if (inferred.kind != SymbolKind::Invalid) type = inferred;
+                type.isInferred = false;
+                type.isConst = true;
+            }
+            expectType(*cd, type, cd->expr.get());
+            ConstEvalValue cval;
+            if (!tryEvalConstExpr(cd->expr.get(), cval)) {
+                reportError(*cd, "const 常量必须使用编译期常量表达式初始化：" + cd->name->ident);
+            } else if (SymbolInfo* sym = currentScope->lookupLocal(cd->name->ident)) {
+                sym->kind = type.kind;
+                sym->pointerLevel = type.pointerLevel;
+                sym->isFloat = type.isFloat;
+                sym->intBits = type.intBits;
+                sym->isUnsigned = type.isUnsigned;
+                sym->floatBits = type.floatBits;
+                sym->className = type.className;
+                sym->isConst = true;
+                storeConstValue(*sym, type, cval);
+            }
+        } else {
+            reportError(*cd, "const 常量声明必须初始化：" + cd->name->ident);
+        }
+    }
     for (auto& cls : module.classes) {
         auto known = classDecls.find(cls->name->ident);
         if (known != classDecls.end() && known->second == cls.get()) analyzeClass(*cls);
@@ -604,11 +829,20 @@ void SemanticAnalyzer::analyzeStmts(const StmtList* list)
 
 void SemanticAnalyzer::declareVariable(const ASTNode& node, const std::string& name, const TypeInfo& type)
 {
-    if (checkSameScopeSymbolExists(name)) {
+    if (SymbolInfo* existing = currentScope->lookupLocal(name)) {
         reportError(node, "变量重定义：" + name);
+        if (existing->declLine > 0) {
+            reportNoteAt(existing->declFileId, existing->declLine, existing->declCol,
+                         existing->declLine, existing->declEndCol, "'" + name + "' 先前声明在此");
+        }
         return;
     }
-    declareSymbol(name, SymbolInfo{ name, type });
+    SymbolInfo info{ name, type };
+    info.declFileId = node.fileId;
+    info.declLine = node.lineno;
+    info.declCol = node.column;
+    info.declEndCol = node.endColumn > 0 ? node.endColumn : node.column;
+    declareSymbol(name, info);
 }
 
 void SemanticAnalyzer::declareParams(const ParamList* params)
@@ -738,6 +972,7 @@ void SemanticAnalyzer::analyzeTarget(Expr& target, const std::string& message)
     if (auto* ident = dynamic_cast<IdentExpr*>(&target)) {
         if (!ident->symbol) return;
         if (ident->symbol->isConst) reportError(target, "不能修改常量：" + ident->ident);
+        else if (ident->symbol->isReadonly) reportError(target, "不能修改只读变量：" + ident->ident);
         ident->symbol->isAssigned = true;
     }
 }
@@ -761,6 +996,8 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
     if (auto decl = dynamic_cast<DeclareStmt*>(&stmt)) {
         // 先分析初值再声明：初值中的同名变量指向外层
         TypeInfo& type = decl->name->type;
+        const bool wantConst = type.isConst;
+        const bool wantReadonly = type.isReadonly;
         if (!type.isInferred) resolveType(*decl, type);
         if (decl->expr) {
             analyzeExpr(*decl->expr);
@@ -776,9 +1013,22 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
                 }
                 type.isInferred = false;
             }
+            type.isConst = wantConst;
+            type.isReadonly = wantReadonly;
             expectType(*decl, type, decl->expr.get());
+        } else {
+            if (wantConst) reportError(*decl, "const 常量声明必须初始化：" + decl->name->ident);
+            else if (wantReadonly) reportError(*decl, "readonly 只读变量声明必须初始化：" + decl->name->ident);
         }
         declareVariable(*decl, decl->name->ident, type);
+        if (wantConst && decl->expr) {
+            ConstEvalValue cval;
+            if (!tryEvalConstExpr(decl->expr.get(), cval)) {
+                reportError(*decl, "const 常量必须使用编译期常量表达式初始化：" + decl->name->ident);
+            } else if (SymbolInfo* sym = currentScope->lookupLocal(decl->name->ident)) {
+                storeConstValue(*sym, type, cval);
+            }
+        }
     } else if (auto assign = dynamic_cast<AssignStmt*>(&stmt)) {
         analyzeTarget(*assign->name, "赋值目标必须是变量、元素或成员");
         analyzeExpr(*assign->expr);
@@ -1071,11 +1321,42 @@ void SemanticAnalyzer::resolveIndirectCaptures()
     }
 }
 
+static std::string bestSuggestion(const std::string& target, const std::vector<std::string>& candidates)
+{
+    if (target.size() < 2) return "";
+    std::string best;
+    int bestDist = 3; // 仅推荐编辑距离 <= 2 的候选
+    for (const auto& cand : candidates) {
+        if (cand.empty() || cand.rfind("__", 0) == 0 || cand.find('.') != std::string::npos) continue;
+        int d = editDistance(target, cand);
+        if (d > 0 && d < bestDist && d < static_cast<int>(target.size())) {
+            bestDist = d;
+            best = cand;
+        }
+    }
+    return best;
+}
+
 void SemanticAnalyzer::analyzeIdent(IdentExpr& ident)
 {
     ident.symbol = currentScope->lookup(ident.ident);
     if (!ident.symbol) {
-        reportError(ident, ident.ident.empty() ? "变量名为空" : "变量未声明：" + ident.ident + replacementHint(ident.ident));
+        if (ident.ident.empty()) {
+            reportError(ident, "变量名为空");
+            return;
+        }
+        std::string hint = replacementHint(ident.ident);
+        if (!hint.empty()) {
+            reportError(ident, "变量未声明：" + ident.ident + hint);
+            return;
+        }
+        std::string sug = bestSuggestion(ident.ident, currentScope->visibleNames());
+        if (!sug.empty()) {
+            reportErrorWithFixIt(ident, "语义分析",
+                                 "变量未声明：" + ident.ident + "（您是否想写 '" + sug + "'？）", sug);
+        } else {
+            reportError(ident, "变量未声明：" + ident.ident);
+        }
         return;
     }
     Scope* declScope = findSymbolScope(ident.ident);
@@ -1181,18 +1462,36 @@ bool SemanticAnalyzer::reportUnknownMember(const ASTNode& node, const Expr* targ
     return true;
 }
 
-// 内置类型的方法与参数数量
-static const std::map<std::string, size_t>* builtinMethods(SymbolKind kind, std::string& typeName)
+// 内置类型的方法与允许的参数数量范围 [min, max]
+static const std::map<std::string, std::pair<size_t, size_t>>* builtinMethods(SymbolKind kind, std::string& typeName)
 {
-    using Methods = std::map<std::string, size_t>;
-    static const Methods vectorMethods{ {"push", 1}, {"pop", 0}, {"get", 1}, {"set", 2}, {"len", 0} };
-    static const Methods mapMethods{ {"set", 2}, {"get", 1}, {"contains", 1}, {"erase", 1}, {"len", 0} };
-    static const Methods dequeMethods{ {"push_front", 1}, {"push_back", 1}, {"pop_front", 0}, {"pop_back", 0},
-                                       {"get", 1}, {"set", 2}, {"front", 0}, {"back", 0}, {"len", 0} };
-    static const Methods queueMethods{ {"push", 1}, {"pop", 0}, {"front", 0}, {"back", 0}, {"len", 0} };
-    static const Methods channelMethods{ {"send", 1}, {"recv", 0}, {"len", 0}, {"close", 0}, {"closed", 0} };
-    static const Methods stringMethods{ {"substr", 2}, {"find", 1}, {"char_at", 1}, {"to_upper", 0}, {"to_lower", 0},
-                                        {"replace", 2}, {"contains", 1}, {"len", 0}, {"trim", 0}, {"split", 1} };
+    using Methods = std::map<std::string, std::pair<size_t, size_t>>;
+    static const Methods vectorMethods{
+        {"push", {1, 1}}, {"pop", {0, 0}}, {"get", {1, 1}}, {"set", {2, 2}}, {"len", {0, 0}},
+        {"cap", {0, 0}}, {"empty", {0, 0}}, {"reserve", {1, 1}}, {"resize", {1, 2}}, {"clear", {0, 0}},
+        {"front", {0, 0}}, {"back", {0, 0}}, {"insert", {2, 2}}, {"erase", {1, 1}}
+    };
+    static const Methods mapMethods{
+        {"set", {2, 2}}, {"get", {1, 1}}, {"contains", {1, 1}}, {"erase", {1, 1}}, {"len", {0, 0}},
+        {"empty", {0, 0}}, {"reserve", {1, 1}}, {"clear", {0, 0}}, {"keys", {0, 0}}
+    };
+    static const Methods dequeMethods{
+        {"push_front", {1, 1}}, {"push_back", {1, 1}}, {"pop_front", {0, 0}}, {"pop_back", {0, 0}},
+        {"get", {1, 1}}, {"set", {2, 2}}, {"front", {0, 0}}, {"back", {0, 0}}, {"len", {0, 0}},
+        {"cap", {0, 0}}, {"empty", {0, 0}}, {"reserve", {1, 1}}, {"resize", {1, 2}}, {"clear", {0, 0}}
+    };
+    static const Methods queueMethods{
+        {"push", {1, 1}}, {"pop", {0, 0}}, {"front", {0, 0}}, {"back", {0, 0}}, {"len", {0, 0}},
+        {"cap", {0, 0}}, {"empty", {0, 0}}, {"reserve", {1, 1}}, {"clear", {0, 0}}
+    };
+    static const Methods channelMethods{
+        {"send", {1, 1}}, {"recv", {0, 0}}, {"len", {0, 0}}, {"cap", {0, 0}}, {"empty", {0, 0}},
+        {"close", {0, 0}}, {"closed", {0, 0}}
+    };
+    static const Methods stringMethods{
+        {"substr", {2, 2}}, {"find", {1, 1}}, {"char_at", {1, 1}}, {"to_upper", {0, 0}}, {"to_lower", {0, 0}},
+        {"replace", {2, 2}}, {"contains", {1, 1}}, {"len", {0, 0}}, {"trim", {0, 0}}, {"split", {1, 1}}
+    };
     switch (kind) {
     case SymbolKind::Vector:  typeName = "vector";  return &vectorMethods;
     case SymbolKind::Map:     typeName = "map";     return &mapMethods;
@@ -1226,13 +1525,28 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
     std::string typeName;
     if (const auto* methods = targetType.pointerLevel == 0 ? builtinMethods(targetType.kind, typeName) : nullptr) {
         analyzeArgs(call, call.args.get(), nullptr);
-        const bool storesElement = name == "push" || name == "push_front" || name == "push_back" || name == "send" || name == "set";
+        const bool storesElement = name == "push" || name == "push_front" || name == "push_back"
+            || name == "send" || name == "set" || name == "insert"
+            || (name == "resize" && argCount == 2);
         if (storesElement && argCount > 0 && isContainerType(targetType)) {
             expectType(call, containerElemType(targetType), call.args->args.back().get());
         }
         auto it = methods->find(name);
-        if (it == methods->end() || it->second != argCount) {
-            reportError(call, typeName + " 不存在方法或参数数量不匹配：" + name);
+        if (it == methods->end()) {
+            std::vector<std::string> mnames;
+            for (const auto& kv : *methods) mnames.push_back(kv.first);
+            std::string sug = bestSuggestion(name, mnames);
+            if (!sug.empty()) {
+                reportErrorWithFixIt(*call.method, "语义分析",
+                                     typeName + " 不存在方法：" + name + "（您是否想写 '" + sug + "'？）", sug);
+            } else {
+                reportError(*call.method, typeName + " 不存在方法：" + name);
+            }
+        } else if (argCount < it->second.first || argCount > it->second.second) {
+            std::string expectStr = it->second.first == it->second.second
+                ? std::to_string(it->second.first)
+                : std::to_string(it->second.first) + " 到 " + std::to_string(it->second.second);
+            reportError(call, typeName + "." + name + " 参数数量不匹配：期望 " + expectStr + " 个，实际为 " + std::to_string(argCount) + " 个");
         }
         return;
     }
@@ -1261,7 +1575,15 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
     } else if (!cls || cls->kind != SymbolKind::Class) {
         reportError(call, "未知的类：" + targetType.className);
     } else if (!found) {
-        reportError(call, "方法不存在：" + name);
+        std::vector<std::string> mnames;
+        for (const auto& kv : cls->methodParamTypes) mnames.push_back(kv.first);
+        std::string sug = bestSuggestion(name, mnames);
+        if (!sug.empty()) {
+            reportErrorWithFixIt(*call.method, "语义分析",
+                                 "方法不存在：" + name + "（您是否想写 '" + sug + "'？）", sug);
+        } else {
+            reportError(*call.method, "方法不存在：" + name);
+        }
     } else if (argCount != method->second.size()) {
         reportError(call, "方法参数数量不匹配");
     }
@@ -1296,6 +1618,34 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         for (auto& value : printExpr->values) analyzePrintable(value, {});
     } else if (auto list = dynamic_cast<ListExpr*>(&expr)) {
         analyzeList(*list);
+    } else if (auto cinit = dynamic_cast<ContainerInitExpr*>(&expr)) {
+        resolveType(*cinit, cinit->type);
+        const size_t argCount = cinit->args ? cinit->args->args.size() : 0;
+        if (cinit->type.kind == SymbolKind::Vector || cinit->type.kind == SymbolKind::Deque) {
+            if (argCount > 2) {
+                analyzeArgs(*cinit, cinit->args.get(), nullptr);
+                reportError(*cinit, describeType(cinit->type) + " 构造函数最多接受 2 个参数 (count, fill_value)");
+            } else {
+                std::vector<TypeInfo> expected;
+                if (argCount >= 1) expected.push_back(i64Type);
+                if (argCount == 2) expected.push_back(containerElemType(cinit->type));
+                analyzeArgs(*cinit, cinit->args.get(), &expected);
+            }
+        } else if (cinit->type.kind == SymbolKind::Channel) {
+            if (argCount > 1) {
+                analyzeArgs(*cinit, cinit->args.get(), nullptr);
+                reportError(*cinit, "channel 构造函数最多接受 1 个容量参数");
+            } else {
+                std::vector<TypeInfo> expected;
+                if (argCount == 1) expected.push_back(i64Type);
+                analyzeArgs(*cinit, cinit->args.get(), &expected);
+            }
+        } else {
+            analyzeArgs(*cinit, cinit->args.get(), nullptr);
+            if (argCount > 0) {
+                reportError(*cinit, describeType(cinit->type) + " 构造函数不接受参数");
+            }
+        }
     } else if (auto tryExpr = dynamic_cast<TryExpr*>(&expr)) {
         analyzeTry(*tryExpr);
     } else if (auto lambda = dynamic_cast<LambdaExpr*>(&expr)) {
@@ -1333,9 +1683,17 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         } else if (subscript->subscript.size() != 1) {
             reportError(*subscript, "容器或指针的下标访问只允许一个索引");
         }
+    } else if (auto castExpr = dynamic_cast<CastExpr*>(&expr)) {
+        resolveType(*castExpr, castExpr->targetType);
+        if (castExpr->value) analyzeExpr(*castExpr->value);
     } else if (auto addrExpr = dynamic_cast<const AddressOfExpr*>(&expr)) {
         analyzeExpr(*addrExpr->target);
         if (auto* target = dynamic_cast<IdentExpr*>(addrExpr->target.get()); target && target->symbol) {
+            if (target->symbol->isConst) {
+                reportError(*addrExpr, "不能对编译期常量取地址：" + target->ident);
+            } else if (target->symbol->isReadonly) {
+                reportError(*addrExpr, "不能对只读变量取地址：" + target->ident);
+            }
             target->symbol->escapes = true;
         }
     } else if (auto derefExpr = dynamic_cast<const DereferenceExpr*>(&expr)) {

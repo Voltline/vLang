@@ -93,13 +93,15 @@ Program::Program(std::unique_ptr<IdentExpr> name,
                  std::vector<std::unique_ptr<ClassDecl>> classes,
                  std::vector<std::unique_ptr<EnumDecl>> enums,
                  std::vector<std::unique_ptr<Func>> functions,
-                 std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs)
+                 std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs,
+                 std::vector<std::unique_ptr<DeclareStmt>> constDecls)
     : name(std::move(name))
     , imports(std::move(imports))
     , classes(std::move(classes))
     , enums(std::move(enums))
     , externFuncs(std::move(externFuncs))
-    , functions(std::move(functions)) {}
+    , functions(std::move(functions))
+    , constDecls(std::move(constDecls)) {}
 
 void Program::print(int indent) const
 {

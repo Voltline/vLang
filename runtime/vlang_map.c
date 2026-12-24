@@ -275,6 +275,85 @@ int64_t vlang_map_len(void* map) {
     return m->size;
 }
 
+int32_t vlang_map_empty(void* map) {
+    VlangMap* m = (VlangMap*)map;
+    return m->size == 0 ? 1 : 0;
+}
+
+void vlang_map_reserve(void* map, int64_t expected_entries) {
+    VlangMap* m = (VlangMap*)map;
+    if (expected_entries <= 0) return;
+    int64_t needed = (expected_entries * MAP_LOAD_DEN + MAP_LOAD_NUM - 1) / MAP_LOAD_NUM;
+    int64_t new_cap = m->capacity;
+    while (new_cap < needed) new_cap *= 2;
+    if (new_cap <= m->capacity) return;
+
+    int32_t gk = map_gc_kind(m);
+    elem_lock(gk);
+    int64_t  old_cap    = m->capacity;
+    void*    old_keys   = m->keys;
+    void*    old_vals   = m->vals;
+    uint8_t* old_states = m->states;
+
+    m->capacity = new_cap;
+    m->size     = 0;
+    m->used     = 0;
+    m->keys     = calloc((size_t)new_cap, (size_t)m->key_size);
+    m->vals     = calloc((size_t)new_cap, (size_t)m->val_size);
+    m->states   = (uint8_t*)calloc((size_t)new_cap, 1);
+
+    for (int64_t i = 0; i < old_cap; ++i) {
+        if (old_states[i] == SLOT_USED) {
+            int found;
+            int64_t pos = probe(m, (char*)old_keys + i * m->key_size, &found);
+            memcpy(key_at(m, pos), (char*)old_keys + i * m->key_size, (size_t)m->key_size);
+            memcpy(val_at(m, pos), (char*)old_vals + i * m->val_size, (size_t)m->val_size);
+            m->states[pos] = SLOT_USED;
+            m->size++;
+            m->used++;
+        }
+    }
+    free(old_keys);
+    free(old_vals);
+    free(old_states);
+    elem_unlock(gk);
+}
+
+void vlang_map_clear(void* map) {
+    VlangMap* m = (VlangMap*)map;
+    int32_t gk = map_gc_kind(m);
+    elem_lock(gk);
+    for (int64_t i = 0; i < m->capacity; ++i) {
+        if (m->states[i] == SLOT_USED) drop_entry(m, i);
+        m->states[i] = SLOT_EMPTY;
+    }
+    m->size = 0;
+    m->used = 0;
+    elem_unlock(gk);
+}
+
+void* vlang_map_keys(void* map) {
+    VlangMap* m = (VlangMap*)map;
+    int32_t elem_kind = m->key_type == VLANG_KEY_STRING ? VLANG_ELEM_STRING
+                      : m->key_type == VLANG_KEY_PTR    ? VLANG_ELEM_GCPTR
+                      : VLANG_ELEM_PLAIN;
+    void* vec = vlang_vector_create_n(m->key_size, 0, elem_kind);
+    vlang_vector_reserve(vec, m->size);
+    for (int64_t i = 0; i < m->capacity; ++i) {
+        if (m->states[i] != SLOT_USED) continue;
+        if (m->key_type == VLANG_KEY_STRING) {
+            const VlangStr* ks = (const VlangStr*)key_at(m, i);
+            VlangStr copy;
+            copy.len = ks->len;
+            copy.data = vlang_string_dup(ks->data ? ks->data : "", ks->len);
+            vlang_vector_push(vec, &copy);
+        } else {
+            vlang_vector_push(vec, key_at(m, i));
+        }
+    }
+    return vec;
+}
+
 void* vlang_map_next(void* map, int64_t* position) {
     VlangMap* m = (VlangMap*)map;
     while (*position < m->capacity) {

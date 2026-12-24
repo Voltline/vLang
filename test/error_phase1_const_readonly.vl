@@ -1,0 +1,18 @@
+// Phase 1: const 与 readonly 语义约束报错测试
+
+func runtime_val() -> i64 {
+    return 42;
+}
+
+func main() {
+    let a: const i64 = 10;
+    a = 20;
+
+    let b: i64 readonly = runtime_val();
+    b = 30;
+
+    let bad_const: const i64 = runtime_val();
+    let uninit_ro: readonly i64;
+    let p = &b;
+    println(a, b, bad_const, uninit_ro, p);
+}

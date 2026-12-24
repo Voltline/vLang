@@ -129,9 +129,52 @@ void* vlang_queue_back(void* que) {
     return (char*)q->data + last * q->elem_size;
 }
 
-/* ---------- length ---------- */
+/* ---------- length & capacity ---------- */
 
 int64_t vlang_queue_len(void* que) {
     VlangQueue* q = (VlangQueue*)que;
     return q->size;
+}
+
+int64_t vlang_queue_cap(void* que) {
+    VlangQueue* q = (VlangQueue*)que;
+    return q->capacity;
+}
+
+int32_t vlang_queue_empty(void* que) {
+    VlangQueue* q = (VlangQueue*)que;
+    return q->size == 0 ? 1 : 0;
+}
+
+void vlang_queue_reserve(void* que, int64_t new_cap) {
+    VlangQueue* q = (VlangQueue*)que;
+    if (new_cap <= q->capacity) return;
+    elem_lock(q->kind);
+    void* new_data = calloc((size_t)new_cap, (size_t)q->elem_size);
+    for (int64_t i = 0; i < q->size; i++) {
+        int64_t phys = (q->head + i) % q->capacity;
+        memcpy((char*)new_data + i * q->elem_size,
+               (char*)q->data + phys * q->elem_size,
+               (size_t)q->elem_size);
+    }
+    free(q->data);
+    q->data     = new_data;
+    q->head     = 0;
+    q->tail     = q->size % new_cap;
+    q->capacity = new_cap;
+    elem_unlock(q->kind);
+}
+
+void vlang_queue_clear(void* que) {
+    VlangQueue* q = (VlangQueue*)que;
+    elem_lock(q->kind);
+    if (q->kind == VLANG_ELEM_STRING || q->kind == VLANG_ELEM_CONTAINER) {
+        for (int64_t i = 0; i < q->size; i++) {
+            elem_drop(q->kind, (char*)q->data + ((q->head + i) % q->capacity) * q->elem_size);
+        }
+    }
+    q->head = 0;
+    q->tail = 0;
+    q->size = 0;
+    elem_unlock(q->kind);
 }

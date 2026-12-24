@@ -234,6 +234,23 @@ void vlang_fmt_int(void* fmt, int64_t value, int32_t bits, int32_t type, int32_t
     fmt_pad((VlangFmt*)fmt, p, (size_t)(buf + sizeof(buf) - p), align != '<', zero, width);
 }
 
+void vlang_fmt_uint(void* fmt, uint64_t value, int32_t bits, int32_t type, int32_t align, int32_t zero, int32_t width)
+{
+    char buf[72];
+    if (type == 'c') {
+        buf[0] = (char)value;
+        fmt_pad((VlangFmt*)fmt, buf, 1, align == '>', 0, width);
+        return;
+    }
+    uint64_t rest = value;
+    if (bits < 64) rest &= ((uint64_t)1 << bits) - 1;
+    unsigned base = type == 'x' || type == 'X' ? 16 : type == 'o' ? 8 : type == 'b' ? 2 : 10;
+    const char* digits = type == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+    char* p = buf + sizeof(buf);
+    do { *--p = digits[rest % base]; rest /= base; } while (rest);
+    fmt_pad((VlangFmt*)fmt, p, (size_t)(buf + sizeof(buf) - p), align != '<', zero, width);
+}
+
 void vlang_fmt_float(void* fmt, double value, int32_t type, int32_t align, int32_t zero, int32_t width, int32_t precision)
 {
     char small[64];

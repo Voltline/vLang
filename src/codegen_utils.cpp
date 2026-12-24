@@ -146,7 +146,9 @@ llvm::Type* buildArrayType(llvm::Type* elementType, const std::vector<int>& dims
 
 static llvm::Type* scalarLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx)
 {
-    if (typeInfo.kind == SymbolKind::Float || typeInfo.isFloat) return llvm::Type::getFloatTy(ctx);
+    if (typeInfo.kind == SymbolKind::Float || typeInfo.isFloat) {
+        return typeInfo.floatBits == 64 ? llvm::Type::getDoubleTy(ctx) : llvm::Type::getFloatTy(ctx);
+    }
     return llvm::Type::getIntNTy(ctx, typeInfo.intBits);
 }
 
@@ -229,21 +231,21 @@ llvm::Value* castValueToType(llvm::Value* value, llvm::Type* targetType, CodeGen
     llvm::Type* srcType = value->getType();
     if (srcType == targetType) return value;
 
-    if (targetType->isFloatTy()) {
+    if (targetType->isFloatingPointTy()) {
         if (srcType->isIntegerTy()) {
-            // bool / byte 为无符号，int / i64 为有符号
+            // bool / byte 默认按无符号，其余按有符号（有类型信息时优先走 castTypedValue）
             return srcType->getIntegerBitWidth() < 32
                 ? ctx.builder.CreateUIToFP(value, targetType, "uitofp")
                 : ctx.builder.CreateSIToFP(value, targetType, "sitofp");
         }
-        if (srcType->isFloatTy()) {
+        if (srcType->isFloatingPointTy()) {
             return ctx.builder.CreateFPCast(value, targetType, "fpc");
         }
     }
 
     if (targetType->isIntegerTy(1)) {
         // 转为 bool：非零即真
-        if (srcType->isFloatTy()) {
+        if (srcType->isFloatingPointTy()) {
             return ctx.builder.CreateFCmpUNE(value, llvm::ConstantFP::get(srcType, 0.0), "tobool");
         }
         if (srcType->isIntegerTy() || srcType->isPointerTy()) {
@@ -252,7 +254,7 @@ llvm::Value* castValueToType(llvm::Value* value, llvm::Type* targetType, CodeGen
     }
 
     if (targetType->isIntegerTy()) {
-        if (srcType->isFloatTy()) {
+        if (srcType->isFloatingPointTy()) {
             return ctx.builder.CreateFPToSI(value, targetType, "fptosi");
         }
         if (srcType->isIntegerTy()) {
@@ -325,7 +327,61 @@ TypeInfo typeInfoFromSymbol(const SymbolInfo* symbol)
     TypeInfo ti{ symbol->kind, symbol->dimensions, symbol->pointerLevel, symbol->isFloat, symbol->className };
     ti.typeParams = symbol->typeParams;
     ti.intBits = symbol->intBits;
+    ti.isUnsigned = symbol->isUnsigned;
+    ti.floatBits = symbol->floatBits;
+    ti.isConst = symbol->isConst;
+    ti.isReadonly = symbol->isReadonly;
     return ti;
+}
+
+llvm::Value* castTypedValue(llvm::Value* value, const TypeInfo& srcType, const TypeInfo& dstType, CodeGenContext& ctx)
+{
+    llvm::Type* targetType = typeInfoToLLVMValueType(dstType, ctx.context);
+    if (!value || !targetType) return value;
+    llvm::Type* srcTy = value->getType();
+    if (srcTy == targetType) return value;
+
+    const bool srcKnown = srcType.kind != SymbolKind::Invalid;
+    const bool srcUnsigned = srcKnown ? (srcType.isUnsigned || srcType.intBits == 1) : (srcTy->isIntegerTy() && srcTy->getIntegerBitWidth() < 32);
+
+    if (targetType->isFloatingPointTy()) {
+        if (srcTy->isIntegerTy()) {
+            return srcUnsigned
+                ? ctx.builder.CreateUIToFP(value, targetType, "uitofp")
+                : ctx.builder.CreateSIToFP(value, targetType, "sitofp");
+        }
+        if (srcTy->isFloatingPointTy()) {
+            return ctx.builder.CreateFPCast(value, targetType, "fpc");
+        }
+    }
+    if (targetType->isIntegerTy(1)) {
+        if (srcTy->isFloatingPointTy()) {
+            return ctx.builder.CreateFCmpUNE(value, llvm::ConstantFP::get(srcTy, 0.0), "tobool");
+        }
+        if (srcTy->isIntegerTy() || srcTy->isPointerTy()) {
+            return ctx.builder.CreateICmpNE(value, llvm::Constant::getNullValue(srcTy), "tobool");
+        }
+    }
+    if (targetType->isIntegerTy()) {
+        if (srcTy->isFloatingPointTy()) {
+            return dstType.isUnsigned
+                ? ctx.builder.CreateFPToUI(value, targetType, "fptoui")
+                : ctx.builder.CreateFPToSI(value, targetType, "fptosi");
+        }
+        if (srcTy->isIntegerTy()) {
+            return ctx.builder.CreateIntCast(value, targetType, !srcUnsigned, "intcast");
+        }
+        if (srcTy->isPointerTy()) {
+            unsigned ptrBits = ctx.module.getDataLayout().getPointerSizeInBits();
+            llvm::IntegerType* ptrIntTy = llvm::IntegerType::get(ctx.context, ptrBits ? ptrBits : 64);
+            llvm::Value* casted = ctx.builder.CreatePtrToInt(value, ptrIntTy, "ptrtoint");
+            if (ptrIntTy != targetType) {
+                casted = ctx.builder.CreateIntCast(casted, targetType, !dstType.isUnsigned, "intcast");
+            }
+            return casted;
+        }
+    }
+    return castValueToType(value, targetType, ctx);
 }
 
 TypeInfo evaluateExprType(const Expr* expr)
@@ -333,7 +389,10 @@ TypeInfo evaluateExprType(const Expr* expr)
     if (!expr) return TypeInfo{ SymbolKind::Invalid, {}, 0 };
     if (auto num = dynamic_cast<const NumberExpr*>(expr)) {
         TypeInfo type{ SymbolKind::Int, {}, 0, false, "" };
-        if (num->intBits) type.intBits = num->intBits;
+        if (num->intBits) {
+            type.intBits = num->intBits;
+            if (num->intBits == 1 || num->intBits == 8) type.isUnsigned = true;
+        }
         else if (num->value != static_cast<int32_t>(num->value)) type.intBits = 64;
         return type;
     }
@@ -353,6 +412,8 @@ TypeInfo evaluateExprType(const Expr* expr)
         return type;
     }
     if (auto* list = dynamic_cast<const ListExpr*>(expr)) return list->type;
+    if (auto* cinit = dynamic_cast<const ContainerInitExpr*>(expr)) return cinit->type;
+    if (auto* castExpr = dynamic_cast<const CastExpr*>(expr)) return castExpr->targetType;
     if (dynamic_cast<const ReadlnExpr*>(expr)) {
         return TypeInfo{ SymbolKind::String, {}, 0, false };
     }
@@ -436,20 +497,38 @@ TypeInfo evaluateExprType(const Expr* expr)
         }
         bool isFloatResult = lhsType.isFloat || rhsType.isFloat || lhsType.kind == SymbolKind::Float || rhsType.kind == SymbolKind::Float;
         if (isFloatResult) {
-            return TypeInfo{ SymbolKind::Float, {}, 0, true };
+            TypeInfo result{ SymbolKind::Float, {}, 0, true };
+            int lfb = (lhsType.isFloat || lhsType.kind == SymbolKind::Float) ? lhsType.floatBits : 32;
+            int rfb = (rhsType.isFloat || rhsType.kind == SymbolKind::Float) ? rhsType.floatBits : 32;
+            result.floatBits = std::max(lfb, rfb);
+            return result;
         }
         TypeInfo result{ SymbolKind::Int, {}, 0 };
         const bool isShift = binary->op == 'l' || binary->op == 'r'; // 移位的结果类型只取决于左侧
         result.intBits = std::max({ 32, lhsType.intBits, isShift ? 0 : rhsType.intBits });
+        if (isShift) {
+            result.isUnsigned = lhsType.isUnsigned && lhsType.intBits >= 32;
+        } else {
+            bool lu = lhsType.isUnsigned && lhsType.intBits >= 32;
+            bool ru = rhsType.isUnsigned && rhsType.intBits >= 32;
+            if (lu && ru) result.isUnsigned = true;
+            else if (lu && lhsType.intBits >= rhsType.intBits) result.isUnsigned = true;
+            else if (ru && rhsType.intBits >= lhsType.intBits) result.isUnsigned = true;
+        }
         return result;
     }
     if (auto unary = dynamic_cast<const UnaryExpr*>(expr)) {
         TypeInfo rhsType = evaluateExprType(unary->rhs.get());
         if (rhsType.isFloat || rhsType.kind == SymbolKind::Float) {
-            return TypeInfo{ SymbolKind::Float, {}, rhsType.pointerLevel, true };
+            TypeInfo result{ SymbolKind::Float, {}, rhsType.pointerLevel, true };
+            result.floatBits = rhsType.floatBits;
+            return result;
         }
         TypeInfo result{ SymbolKind::Int, {}, rhsType.pointerLevel };
         result.intBits = std::max(32, rhsType.intBits);
+        if (unary->op != '-' && rhsType.isUnsigned && rhsType.intBits >= 32) {
+            result.isUnsigned = true;
+        }
         return result;
     }
     if (auto member = dynamic_cast<const MemberAccessExpr*>(expr)) {
@@ -474,14 +553,19 @@ TypeInfo evaluateExprType(const Expr* expr)
         if (methodCall->function) return methodCall->function->returnType;
         if (methodCall->fieldCallee) return evaluateExprType(methodCall->fieldCallee.get()).typeParams[0];
         TypeInfo targetType = evaluateExprType(methodCall->target.get());
-        // 容器方法返回类型：取元素的方法返回元素类型，其余（len / contains / push …）为 int
+        // 容器方法返回类型：取元素的方法返回元素类型，keys 返回 vector<K>，其余为 int / bool
         if (isContainerType(targetType)) {
             static const std::set<std::string> elemMethods{
                 "get", "pop", "front", "back", "pop_front", "pop_back", "recv" };
             const std::string& mname = methodCall->method->ident;
             if (elemMethods.count(mname)) return containerElemType(targetType);
+            if (mname == "keys" && targetType.kind == SymbolKind::Map && !targetType.typeParams.empty()) {
+                TypeInfo vec{ SymbolKind::Vector, {}, 0 };
+                vec.typeParams.push_back(targetType.typeParams[0]);
+                return vec;
+            }
             TypeInfo result{ SymbolKind::Int, {}, 0 };
-            if (mname == "contains" || mname == "closed") result.intBits = 1;
+            if (mname == "contains" || mname == "closed" || mname == "empty") result.intBits = 1;
             return result;
         }
         if (targetType.kind == SymbolKind::String) {
@@ -552,6 +636,50 @@ void ensureContainerRuntimeDeclared(CodeGenContext& ctx)
         ctx.module.getOrInsertFunction("vlang_vector_len",
             llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
     }
+    if (!ctx.module.getFunction("vlang_vector_create_n")) {
+        ctx.module.getOrInsertFunction("vlang_vector_create_n",
+            llvm::FunctionType::get(i8PtrTy, {i64Ty, i64Ty, i32Ty}, false));
+    }
+    if (!ctx.module.getFunction("vlang_vector_create_fill")) {
+        ctx.module.getOrInsertFunction("vlang_vector_create_fill",
+            llvm::FunctionType::get(i8PtrTy, {i64Ty, i64Ty, i8PtrTy, i32Ty}, false));
+    }
+    if (!ctx.module.getFunction("vlang_vector_cap")) {
+        ctx.module.getOrInsertFunction("vlang_vector_cap",
+            llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_vector_empty")) {
+        ctx.module.getOrInsertFunction("vlang_vector_empty",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_vector_reserve")) {
+        ctx.module.getOrInsertFunction("vlang_vector_reserve",
+            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty}, false));
+    }
+    if (!ctx.module.getFunction("vlang_vector_resize")) {
+        ctx.module.getOrInsertFunction("vlang_vector_resize",
+            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty, i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_vector_clear")) {
+        ctx.module.getOrInsertFunction("vlang_vector_clear",
+            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_vector_front")) {
+        ctx.module.getOrInsertFunction("vlang_vector_front",
+            llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_vector_back")) {
+        ctx.module.getOrInsertFunction("vlang_vector_back",
+            llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_vector_insert")) {
+        ctx.module.getOrInsertFunction("vlang_vector_insert",
+            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty, i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_vector_erase")) {
+        ctx.module.getOrInsertFunction("vlang_vector_erase",
+            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty}, false));
+    }
 
     // Map API
     if (!ctx.module.getFunction("vlang_map_create")) {
@@ -581,6 +709,22 @@ void ensureContainerRuntimeDeclared(CodeGenContext& ctx)
     if (!ctx.module.getFunction("vlang_map_len")) {
         ctx.module.getOrInsertFunction("vlang_map_len",
             llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_map_empty")) {
+        ctx.module.getOrInsertFunction("vlang_map_empty",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_map_reserve")) {
+        ctx.module.getOrInsertFunction("vlang_map_reserve",
+            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty}, false));
+    }
+    if (!ctx.module.getFunction("vlang_map_clear")) {
+        ctx.module.getOrInsertFunction("vlang_map_clear",
+            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_map_keys")) {
+        ctx.module.getOrInsertFunction("vlang_map_keys",
+            llvm::FunctionType::get(i8PtrTy, {i8PtrTy}, false));
     }
 
     // Deque API
@@ -628,6 +772,34 @@ void ensureContainerRuntimeDeclared(CodeGenContext& ctx)
         ctx.module.getOrInsertFunction("vlang_deque_len",
             llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
     }
+    if (!ctx.module.getFunction("vlang_deque_create_n")) {
+        ctx.module.getOrInsertFunction("vlang_deque_create_n",
+            llvm::FunctionType::get(i8PtrTy, {i64Ty, i64Ty, i32Ty}, false));
+    }
+    if (!ctx.module.getFunction("vlang_deque_create_fill")) {
+        ctx.module.getOrInsertFunction("vlang_deque_create_fill",
+            llvm::FunctionType::get(i8PtrTy, {i64Ty, i64Ty, i8PtrTy, i32Ty}, false));
+    }
+    if (!ctx.module.getFunction("vlang_deque_cap")) {
+        ctx.module.getOrInsertFunction("vlang_deque_cap",
+            llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_deque_empty")) {
+        ctx.module.getOrInsertFunction("vlang_deque_empty",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_deque_reserve")) {
+        ctx.module.getOrInsertFunction("vlang_deque_reserve",
+            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty}, false));
+    }
+    if (!ctx.module.getFunction("vlang_deque_resize")) {
+        ctx.module.getOrInsertFunction("vlang_deque_resize",
+            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty, i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_deque_clear")) {
+        ctx.module.getOrInsertFunction("vlang_deque_clear",
+            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
+    }
 
     // Queue API
     if (!ctx.module.getFunction("vlang_queue_create")) {
@@ -658,6 +830,22 @@ void ensureContainerRuntimeDeclared(CodeGenContext& ctx)
         ctx.module.getOrInsertFunction("vlang_queue_len",
             llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
     }
+    if (!ctx.module.getFunction("vlang_queue_cap")) {
+        ctx.module.getOrInsertFunction("vlang_queue_cap",
+            llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_queue_empty")) {
+        ctx.module.getOrInsertFunction("vlang_queue_empty",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_queue_reserve")) {
+        ctx.module.getOrInsertFunction("vlang_queue_reserve",
+            llvm::FunctionType::get(voidTy, {i8PtrTy, i64Ty}, false));
+    }
+    if (!ctx.module.getFunction("vlang_queue_clear")) {
+        ctx.module.getOrInsertFunction("vlang_queue_clear",
+            llvm::FunctionType::get(voidTy, {i8PtrTy}, false));
+    }
 
     // Channel API
     if (!ctx.module.getFunction("vlang_channel_create")) {
@@ -679,6 +867,14 @@ void ensureContainerRuntimeDeclared(CodeGenContext& ctx)
     if (!ctx.module.getFunction("vlang_channel_len")) {
         ctx.module.getOrInsertFunction("vlang_channel_len",
             llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_channel_cap")) {
+        ctx.module.getOrInsertFunction("vlang_channel_cap",
+            llvm::FunctionType::get(i64Ty, {i8PtrTy}, false));
+    }
+    if (!ctx.module.getFunction("vlang_channel_empty")) {
+        ctx.module.getOrInsertFunction("vlang_channel_empty",
+            llvm::FunctionType::get(i32Ty, {i8PtrTy}, false));
     }
     if (!ctx.module.getFunction("vlang_channel_close")) {
         ctx.module.getOrInsertFunction("vlang_channel_close",
@@ -736,10 +932,13 @@ TypeInfo subscriptElemType(const TypeInfo& base)
     if (isStringType(base)) {
         TypeInfo byte{ SymbolKind::Int, {}, 0 };
         byte.intBits = 8;
+        byte.isUnsigned = true;
         return byte;
     }
     TypeInfo elem{ base.isFloat ? SymbolKind::Float : SymbolKind::Int, {}, 0, base.isFloat };
     elem.intBits = base.intBits;
+    elem.isUnsigned = base.isUnsigned;
+    elem.floatBits = base.floatBits;
     if (base.kind == SymbolKind::Pointer && base.pointerLevel > 1) {
         elem.kind = SymbolKind::Pointer;
         elem.pointerLevel = base.pointerLevel - 1;
@@ -1588,6 +1787,8 @@ std::string describeType(const TypeInfo& type)
         for (size_t i = 0; i < type.dims.size(); ++i) name += (i ? ", " : "[") + std::to_string(type.dims[i]);
         TypeInfo elem{ type.isFloat ? SymbolKind::Float : SymbolKind::Int, {}, 0, type.isFloat };
         elem.intBits = type.intBits;
+        elem.isUnsigned = type.isUnsigned;
+        elem.floatBits = type.floatBits;
         return name + "]" + describeType(elem);
     }
     if (type.kind == SymbolKind::Class) {
@@ -1595,9 +1796,21 @@ std::string describeType(const TypeInfo& type)
         const bool isReference = type.pointerLevel > 0 && (type.className == "error" || type.className.starts_with("func("));
         return (isReference ? name.substr(1) : name) + type.className;
     }
-    if (type.isFloat || type.kind == SymbolKind::Float) return name + "float";
+    if (type.isFloat || type.kind == SymbolKind::Float) return name + (type.floatBits == 64 ? "f64" : "float");
     if (type.kind == SymbolKind::Int || type.kind == SymbolKind::Pointer) {
-        return name + (type.intBits == 64 ? "i64" : type.intBits == 8 ? "byte" : type.intBits == 1 ? "bool" : "int");
+        if (type.intBits == 1) return name + "bool";
+        if (type.isUnsigned) {
+            if (type.intBits == 8) return name + "u8";
+            if (type.intBits == 16) return name + "u16";
+            if (type.intBits == 32) return name + "u32";
+            if (type.intBits == 64) return name + "u64";
+        } else {
+            if (type.intBits == 8) return name + "i8";
+            if (type.intBits == 16) return name + "i16";
+            if (type.intBits == 32) return name + "int";
+            if (type.intBits == 64) return name + "i64";
+        }
+        return name + "int";
     }
     std::string base = SymbolName[static_cast<int>(type.kind)];
     std::transform(base.begin(), base.end(), base.begin(), ::tolower);
@@ -1665,7 +1878,8 @@ static bool isFloatType(const TypeInfo& type)
 static bool sameType(const TypeInfo& a, const TypeInfo& b)
 {
     if (a.pointerLevel != b.pointerLevel || a.className != b.className || isFloatType(a) != isFloatType(b)) return false;
-    if (!isFloatType(a) && (a.kind != b.kind || a.intBits != b.intBits)) return false;
+    if (isFloatType(a) && a.floatBits != b.floatBits) return false;
+    if (!isFloatType(a) && (a.kind != b.kind || a.intBits != b.intBits || a.isUnsigned != b.isUnsigned)) return false;
     return std::equal(a.typeParams.begin(), a.typeParams.end(), b.typeParams.begin(), b.typeParams.end(), sameType);
 }
 
@@ -1703,11 +1917,17 @@ static llvm::Value* convertChecked(const ASTNode& node, const TypeInfo& source, 
         node.reportError(message);
         return nullptr;
     }
-    return castValueToType(val, target, ctx);
+    return castTypedValue(val, source, type, ctx);
 }
 
 llvm::Value* convertValue(const ASTNode& node, const Expr* expr, llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx)
 {
+    // 浮点字面量赋给 f64 时直接以完整 double 精度生成，避免经 f32 截断
+    if (auto* fnum = dynamic_cast<const FloatNumberExpr*>(expr)) {
+        if ((type.kind == SymbolKind::Float || type.isFloat) && type.pointerLevel == 0 && type.floatBits == 64) {
+            return llvm::ConstantFP::get(llvm::Type::getDoubleTy(ctx.context), fnum->value);
+        }
+    }
     return convertChecked(node, expr ? evaluateExprType(expr) : TypeInfo{}, dynamic_cast<const NilExpr*>(expr),
                           expr != nullptr, val, type, ctx);
 }
@@ -1864,8 +2084,9 @@ llvm::Value* emitArithmetic(const ASTNode& node, char op, llvm::Value* lhs, llvm
 
     const std::string opName = op == 'l' ? "<<" : op == 'r' ? ">>" : std::string(1, op);
     if (lhs->getType()->isFloatingPointTy() || rhs->getType()->isFloatingPointTy()) {
-        lhs = castValueToType(lhs, b.getFloatTy(), ctx);
-        rhs = castValueToType(rhs, b.getFloatTy(), ctx);
+        llvm::Type* fty = (lhs->getType()->isDoubleTy() || rhs->getType()->isDoubleTy()) ? b.getDoubleTy() : b.getFloatTy();
+        lhs = castValueToType(lhs, fty, ctx);
+        rhs = castValueToType(rhs, fty, ctx);
         switch (op) {
         case '+': return b.CreateFAdd(lhs, rhs, "fadd");
         case '-': return b.CreateFSub(lhs, rhs, "fsub");
@@ -1893,6 +2114,67 @@ llvm::Value* emitArithmetic(const ASTNode& node, char op, llvm::Value* lhs, llvm
     case '*': return b.CreateMul(lhs, rhs, "mul");
     case '/': return b.CreateSDiv(lhs, rhs, "div");
     case '%': return b.CreateSRem(lhs, rhs, "rem");
+    }
+    node.reportError("不支持的二元运算符: " + opName);
+    return nullptr;
+}
+
+llvm::Value* emitArithmetic(const ASTNode& node, char op, llvm::Value* lhs, llvm::Value* rhs,
+                            const TypeInfo& lhsType, const TypeInfo& rhsType, CodeGenContext& ctx)
+{
+    auto& b = ctx.builder;
+    if (!lhs || !rhs) return nullptr;
+    if (lhs->getType() == getVlangStringType(ctx.context) || rhs->getType() == getVlangStringType(ctx.context)) {
+        return emitArithmetic(node, op, lhs, rhs, ctx);
+    }
+    if (lhs->getType()->isAggregateType() || rhs->getType()->isAggregateType()) {
+        node.reportError("类实例不支持算术运算");
+        return nullptr;
+    }
+
+    const std::string opName = op == 'l' ? "<<" : op == 'r' ? ">>" : std::string(1, op);
+    if (lhs->getType()->isFloatingPointTy() || rhs->getType()->isFloatingPointTy()) {
+        TypeInfo ftype{ SymbolKind::Float, {}, 0, true };
+        ftype.floatBits = (lhs->getType()->isDoubleTy() || rhs->getType()->isDoubleTy()) ? 64 : 32;
+        lhs = castTypedValue(lhs, lhsType, ftype, ctx);
+        rhs = castTypedValue(rhs, rhsType, ftype, ctx);
+        switch (op) {
+        case '+': return b.CreateFAdd(lhs, rhs, "fadd");
+        case '-': return b.CreateFSub(lhs, rhs, "fsub");
+        case '*': return b.CreateFMul(lhs, rhs, "fmul");
+        case '/': return b.CreateFDiv(lhs, rhs, "fdiv");
+        }
+        node.reportError("浮点数不支持运算符 " + opName);
+        return nullptr;
+    }
+
+    const bool isShift = op == 'l' || op == 'r';
+    llvm::Type* ty = promotedIntType(lhs, isShift ? lhs : rhs, ctx);
+    TypeInfo dstInt{ SymbolKind::Int, {}, 0 };
+    dstInt.intBits = static_cast<int>(ty->getIntegerBitWidth());
+    bool isUnsignedOp = false;
+    if (isShift) {
+        isUnsignedOp = lhsType.isUnsigned && lhsType.intBits >= 32;
+    } else {
+        bool lu = lhsType.isUnsigned && lhsType.intBits >= 32;
+        bool ru = rhsType.isUnsigned && rhsType.intBits >= 32;
+        isUnsignedOp = (lu && ru) || (lu && lhsType.intBits >= rhsType.intBits) || (ru && rhsType.intBits >= lhsType.intBits);
+    }
+    dstInt.isUnsigned = isUnsignedOp;
+    lhs = castTypedValue(lhs, lhsType, dstInt, ctx);
+    rhs = castTypedValue(rhs, rhsType, dstInt, ctx);
+    if (isShift) rhs = b.CreateAnd(rhs, llvm::ConstantInt::get(ty, ty->getIntegerBitWidth() - 1));
+    switch (op) {
+    case '&': return b.CreateAnd(lhs, rhs, "and");
+    case '|': return b.CreateOr(lhs, rhs, "or");
+    case '^': return b.CreateXor(lhs, rhs, "xor");
+    case 'l': return b.CreateShl(lhs, rhs, "shl");
+    case 'r': return isUnsignedOp ? b.CreateLShr(lhs, rhs, "lshr") : b.CreateAShr(lhs, rhs, "ashr");
+    case '+': return b.CreateAdd(lhs, rhs, "add");
+    case '-': return b.CreateSub(lhs, rhs, "sub");
+    case '*': return b.CreateMul(lhs, rhs, "mul");
+    case '/': return isUnsignedOp ? b.CreateUDiv(lhs, rhs, "udiv") : b.CreateSDiv(lhs, rhs, "sdiv");
+    case '%': return isUnsignedOp ? b.CreateURem(lhs, rhs, "urem") : b.CreateSRem(lhs, rhs, "srem");
     }
     node.reportError("不支持的二元运算符: " + opName);
     return nullptr;

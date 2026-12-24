@@ -1,14 +1,17 @@
-#include <iostream>
-#include <fstream>
-#include <string>
-#include <vector>
-#include <filesystem>
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <set>
-#if defined(VOS_NATIVE_DRIVER) && defined(__riscv)
+#include <string>
+#include <vector>
 #include <unistd.h>
+#if !defined(_WIN32) && !(defined(VOS_NATIVE_DRIVER) && defined(__riscv))
+#include <sys/wait.h>
 #endif
 
 #include <llvm/IR/Function.h>
@@ -19,14 +22,18 @@
 #include <llvm/TargetParser/Triple.h>
 #include <llvm/Config/llvm-config.h>
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/Program.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 
 #include "ast.h"
+#include "comptime.h"
 #include "errorReporter.h"
 #include "os_module.h"
 #include "semanticAnalysis.h"
 #include "parser.tab.hpp"
+
+#define VLANGC_VERSION "0.4.0"
 
 extern int yyparse();
 extern void scanFile(FILE* file);      // 从头扫描一个源文件
@@ -35,16 +42,33 @@ extern bool usesPrelude;               // 源码中用到了内建源码提供�
 Program* rootProgram = nullptr;
 bool hasError = false;
 
-#if defined(VOS_NATIVE_DRIVER) && defined(__riscv)
-static int vosSpawnAndWait(const char* path, const char* const* argv)
+namespace {
+
+void printCommand(const std::vector<std::string>& args)
 {
-    register long a0 __asm__("a0") = reinterpret_cast<long>(path);
-    register long a1 __asm__("a1") = reinterpret_cast<long>(argv);
+    std::cerr << "[vlangc] exec:";
+    for (const auto& a : args) {
+        std::cerr << ' ' << a;
+    }
+    std::cerr << '\n';
+}
+
+#if defined(VOS_NATIVE_DRIVER) && defined(__riscv)
+int runProcess(const std::vector<std::string>& args, bool verbose)
+{
+    if (args.empty()) return -1;
+    if (verbose) printCommand(args);
+    std::vector<const char*> cargv;
+    cargv.reserve(args.size() + 1);
+    for (const auto& a : args) cargv.push_back(a.c_str());
+    cargv.push_back(nullptr);
+
+    register long a0 __asm__("a0") = reinterpret_cast<long>(cargv[0]);
+    register long a1 __asm__("a1") = reinterpret_cast<long>(cargv.data());
     register long a7 __asm__("a7") = 400; // SYS_vos_spawn
     __asm__ __volatile__("ecall" : "+r"(a0) : "r"(a1), "r"(a7) : "memory");
-    if (a0 <= 0) {
-        return -1;
-    }
+    if (a0 <= 0) return -1;
+
     int wstatus = 0;
     register long w0 __asm__("a0") = a0;
     register long w1 __asm__("a1") = reinterpret_cast<long>(&wstatus);
@@ -52,26 +76,97 @@ static int vosSpawnAndWait(const char* path, const char* const* argv)
     register long w3 __asm__("a3") = 0;
     register long w7 __asm__("a7") = 260; // SYS_wait4
     __asm__ __volatile__("ecall" : "+r"(w0) : "r"(w1), "r"(w2), "r"(w3), "r"(w7) : "memory");
-    if (w0 < 0) {
-        return -1;
-    }
+    if (w0 < 0) return -1;
     return (wstatus >> 8) & 0xff;
+}
+#else
+int runProcess(const std::vector<std::string>& args, bool verbose)
+{
+    if (args.empty()) return -1;
+    if (verbose) printCommand(args);
+    std::vector<char*> cargv;
+    cargv.reserve(args.size() + 1);
+    for (const auto& a : args) cargv.push_back(const_cast<char*>(a.c_str()));
+    cargv.push_back(nullptr);
+
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        execvp(cargv[0], cargv.data());
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
 }
 #endif
 
-std::string findCommand(const std::vector<std::string>& candidates)
+std::string findTool(const std::vector<std::string>& candidates)
 {
-    for (const auto& name: candidates) {
-        std::string check = "command -v " + name + " >/dev/null 2>&1";
-        if (std::system(check.c_str()) == 0) {
-            return name;
+    for (const auto& name : candidates) {
+        if (auto found = llvm::sys::findProgramByName(name)) {
+            return *found;
         }
     }
     return {};
 }
 
+std::filesystem::path makeTempPath(const std::string& tag, const std::string& ext)
+{
+    static int counter = 0;
+    std::error_code ec;
+    auto dir = std::filesystem::temp_directory_path(ec);
+    if (ec || dir.empty()) dir = "/tmp";
+    std::string filename = "vlangc_" + std::to_string(static_cast<long>(getpid()))
+                         + "_" + std::to_string(++counter) + "_" + tag + ext;
+    return dir / filename;
+}
+
+void printHelp()
+{
+    std::cout << "用法: vlangc [run] <source.vl> [options] [-- run-args...]\n"
+              << "\n编译模式:\n"
+              << "  --check, -fsyntax-only  仅执行词法/语法/语义检查，不生成代码\n"
+              << "  --run, run              编译到临时文件并立即运行，结束后自动清理\n"
+              << "  -c                      仅编译为目标文件 (.o)\n"
+              << "  -S                      输出目标汇编 (.s)\n"
+              << "  -emit-ir                输出 LLVM IR (.ll)\n"
+              << "  -emit-bc                输出 LLVM Bitcode (.bc)\n"
+              << "  -emit-ast               输出 AST\n"
+              << "  -emit-scope             输出作用域信息\n"
+              << "\n优化与代码生成:\n"
+              << "  -O0 / -O1 / -O2 / -O3 / -Os  设置优化级别\n"
+              << "  -g                      生成调试信息\n"
+              << "  --target <triple>       指定目标平台 Triple（交叉编译）\n"
+              << "  -o <file>               指定输出文件名\n"
+              << "\n模块路径与链接:\n"
+              << "  -I <dir>                添加 import 模块搜索目录\n"
+              << "  -D <name>[=<val>]       定义条件编译标志（用于 @if）\n"
+              << "  -L <dir>                添加链接库搜索目录\n"
+              << "  -l <lib>                链接额外库（如 -lm、-lz）\n"
+              << "  -Wl,<arg>               透传参数给链接器\n"
+              << "  -static / -shared       静态链接 / 生成共享库\n"
+              << "  <extra.o | extra.a>     额外参与链接的目标文件或静态库\n"
+              << "\n诊断与信息:\n"
+              << "  -Werror                 将所有警告视为错误\n"
+              << "  -w                      抑制所有警告\n"
+              << "  -ferror-limit=<N>       最多报告的错误数（默认 20，0 表示不限制）\n"
+              << "  --color=auto|always|never  控制彩色诊断输出\n"
+              << "  -v, --verbose           输出执行的后端命令与阶段耗时\n"
+              << "  -V, --version           显示版本与默认目标信息\n"
+              << "  -h, --help              显示此帮助信息\n";
+}
+
+void printVersion()
+{
+    std::cout << "vlangc " VLANGC_VERSION " (LLVM " LLVM_VERSION_STRING ")\n"
+              << "Target: " << llvm::sys::getDefaultTargetTriple() << "\n";
+}
+
 // 解析一个源文件，失败时返回空指针（错误已报告）
-static std::unique_ptr<Program> parseFile(const std::string& path)
+std::unique_ptr<Program> parseFile(const std::string& path)
 {
     FILE* input = fopen(path.c_str(), "r");
     if (!input) {
@@ -92,7 +187,7 @@ static std::unique_ptr<Program> parseFile(const std::string& path)
     return program;
 }
 
-static std::unique_ptr<Program> parseText(const std::string& name, const char* text)
+std::unique_ptr<Program> parseText(const std::string& name, const char* text)
 {
     addBuiltinSource(name);
     rootProgram = nullptr;
@@ -104,7 +199,7 @@ static std::unique_ptr<Program> parseText(const std::string& name, const char* t
 }
 
 // 内建的 error 类型（可以继承以携带更多信息）与返回 error 的内置函数
-static std::unique_ptr<Program> parsePrelude()
+std::unique_ptr<Program> parsePrelude()
 {
     return parseText("error",
              "class error {\n"
@@ -128,38 +223,45 @@ static std::unique_ptr<Program> parsePrelude()
              "}\n");
 }
 
-// 加载 import 的全部文件（含间接导入）。import a.b; 依次在导入方与主程序所在目录查找 a/b.vl
-static void loadModules(Program& main, const std::string& mainFile)
+// 加载 import 的全部文件（含间接导入）。import a.b; 依次在导入方、主程序所在目录及 -I 目录查找 a/b.vl、a/b.l25
+void loadModules(Program& main, const std::string& mainFile, const std::vector<std::filesystem::path>& includeDirs)
 {
     namespace fs = std::filesystem;
     std::map<std::string, Program*> loaded{ { fs::weakly_canonical(mainFile).string(), &main } };
     std::set<std::string> names{ "error", "os" };
     std::vector<std::pair<Program*, fs::path>> queue{ { &main, fs::path(mainFile).parent_path() } };
     const fs::path mainDir = fs::path(mainFile).parent_path();
+    Program* osModule = nullptr;
     for (size_t next = 0; next < queue.size(); ++next) {
         auto [program, directory] = queue[next];
         for (auto& import : program->imports) {
             if (import.path == "std" || import.path == "net") continue;
             if (import.path == "os") {
-                Program*& module = loaded["<os>"];
-                if (!module) {
-                    std::unique_ptr<Program> source = parseText("os", osModuleSource);
-                    module = source.get();
-                    if (source) main.modules.push_back(std::move(source));
+                if (!osModule) {
+                    if (auto module = parseText("os", osModuleSource)) {
+                        osModule = module.get();
+                        main.modules.push_back(std::move(module));
+                    }
                 }
-                import.module = module;
+                import.module = osModule;
                 continue;
             }
             std::string relative = import.path;
             std::replace(relative.begin(), relative.end(), '.', '/');
             fs::path file;
-            for (const auto& base : { directory, mainDir }) {
-                if (file.empty() && fs::is_regular_file(base / (relative + ".vl"))) file = base / (relative + ".vl");
+            std::vector<fs::path> searchRoots{ directory, mainDir };
+            for (const auto& inc : includeDirs) searchRoots.push_back(inc);
+            for (const auto& base : searchRoots) {
+                for (const char* extension : { ".vl", ".l25" }) {
+                    if (file.empty() && fs::is_regular_file(base / (relative + extension))) {
+                        file = base / (relative + extension);
+                    }
+                }
             }
             currentFileId = program->fileId;
             if (file.empty()) {
                 reportErrorAt("语义分析", import.lineno, import.column,
-                              "未知的模块：" + import.path + "（可用：std、net、os，或同目录下的 " + relative + ".vl）");
+                              "未知的模块：" + import.path + "（可用：std、net、os，或同目录 / -I 目录下的 " + relative + ".vl）");
                 continue;
             }
             const std::string key = fs::weakly_canonical(file).string();
@@ -174,9 +276,10 @@ static void loadModules(Program& main, const std::string& mainFile)
             }
             std::unique_ptr<Program> module = parseFile(file.string());
             if (!module) continue;
-            // 不同目录下的同名模块以后缀区分
             module->moduleName = import.path;
-            for (int i = 2; !names.insert(module->moduleName).second; ++i) module->moduleName = import.path + "_" + std::to_string(i);
+            for (int i = 2; !names.insert(module->moduleName).second; ++i) {
+                module->moduleName = import.path + "_" + std::to_string(i);
+            }
             import.module = loaded[key] = module.get();
             queue.emplace_back(module.get(), file.parent_path());
             main.modules.push_back(std::move(module));
@@ -184,46 +287,138 @@ static void loadModules(Program& main, const std::string& mainFile)
     }
 }
 
-int main(int argc, const char* argv[]) 
+} // namespace
+
+int main(int argc, const char* argv[])
 {
+    auto startTime = std::chrono::steady_clock::now();
+
     std::string inputFile;
-    std::string outputFile = "a.out";
+    std::string outputFile;
     std::string targetTriple;
+    std::string optLevel;
     bool emitAST = false;
     bool emitScope = false;
     bool emitIR = false;
     bool emitBC = false;
+    bool emitObj = false;
+    bool emitAsm = false;
+    bool checkOnly = false;
+    bool runMode = false;
+    bool debugInfo = false;
+    bool verbose = false;
+    bool staticLink = false;
+    bool sharedLink = false;
 
-    // 先扫描是否要显示帮助
+    std::vector<std::filesystem::path> includeDirs;
+    std::vector<std::string> libDirs;
+    std::vector<std::string> libs;
+    std::vector<std::string> wlFlags;
+    std::vector<std::string> extraInputs;
+    std::vector<std::string> runArgs;
+    std::vector<std::pair<std::string, std::string>> comptimeDefines;
+
+    // 扫描 --help / --version
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == "-help" || arg == "--help") {
-            std::cout << "用法: vlangc <source.vl> [options]\n"
-                      << "选项:\n"
-                      << "  -emit-ast      输出 AST\n"
-                      << "  -emit-scope    输出作用域信息\n"
-                      << "  -emit-ir       输出 LLVM IR (.ll)\n"
-                      << "  -emit-bc       输出 LLVM Bitcode (.bc)\n"
-                      << "  --target <t>   指定目标平台 Triple（用于交叉编译）\n"
-                      << "  -o <file>      指定输出文件名\n"
-                      << "  -help          显示此帮助信息\n";
+        if (arg == "--") break;
+        if (arg == "-h" || arg == "-help" || arg == "--help") {
+            printHelp();
+            return 0;
+        }
+        if (arg == "-V" || arg == "--version") {
+            printVersion();
             return 0;
         }
     }
 
     // 参数解析
-    for (int i = 1; i < argc; ++i) {
-        std::string arg = argv[i];
+    int i = 1;
+    if (i < argc && std::string(argv[i]) == "run") {
+        runMode = true;
+        ++i;
+    }
 
+    for (; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--") {
+            for (++i; i < argc; ++i) runArgs.push_back(argv[i]);
+            break;
+        }
         if (arg == "-emit-ast") emitAST = true;
         else if (arg == "-emit-scope") emitScope = true;
         else if (arg == "-emit-ir") emitIR = true;
         else if (arg == "-emit-bc") emitBC = true;
+        else if (arg == "-c") emitObj = true;
+        else if (arg == "-S") emitAsm = true;
+        else if (arg == "--check" || arg == "-fsyntax-only") checkOnly = true;
+        else if (arg == "--run" || (arg == "run" && !runMode && inputFile.empty() && !std::filesystem::exists(arg))) runMode = true;
+        else if (arg == "-g") debugInfo = true;
+        else if (arg == "-v" || arg == "--verbose") verbose = true;
+        else if (arg == "-static") staticLink = true;
+        else if (arg == "-shared") sharedLink = true;
+        else if (arg == "-Werror") setWarningsAsErrors(true);
+        else if (arg == "-w") setSuppressWarnings(true);
+        else if (arg == "-O0" || arg == "-O1" || arg == "-O2" || arg == "-O3" || arg == "-Os" || arg == "-Oz") {
+            optLevel = arg;
+        }
         else if (arg == "-o" && i + 1 < argc) {
             outputFile = argv[++i];
         }
         else if ((arg == "--target" || arg == "-target") && i + 1 < argc) {
             targetTriple = argv[++i];
+        }
+        else if (arg.rfind("--target=", 0) == 0) {
+            targetTriple = arg.substr(9);
+        }
+        else if (arg == "-I" && i + 1 < argc) {
+            includeDirs.push_back(argv[++i]);
+        }
+        else if (arg.rfind("-I", 0) == 0 && arg.size() > 2) {
+            includeDirs.push_back(arg.substr(2));
+        }
+        else if (arg == "-D" && i + 1 < argc) {
+            std::string def = argv[++i];
+            size_t eq = def.find('=');
+            if (eq == std::string::npos) comptimeDefines.emplace_back(def, "true");
+            else comptimeDefines.emplace_back(def.substr(0, eq), def.substr(eq + 1));
+        }
+        else if (arg.rfind("-D", 0) == 0 && arg.size() > 2) {
+            std::string def = arg.substr(2);
+            size_t eq = def.find('=');
+            if (eq == std::string::npos) comptimeDefines.emplace_back(def, "true");
+            else comptimeDefines.emplace_back(def.substr(0, eq), def.substr(eq + 1));
+        }
+        else if (arg == "-L" && i + 1 < argc) {
+            libDirs.push_back(argv[++i]);
+        }
+        else if (arg.rfind("-L", 0) == 0 && arg.size() > 2) {
+            libDirs.push_back(arg.substr(2));
+        }
+        else if (arg == "-l" && i + 1 < argc) {
+            libs.push_back(argv[++i]);
+        }
+        else if (arg.rfind("-l", 0) == 0 && arg.size() > 2) {
+            libs.push_back(arg.substr(2));
+        }
+        else if (arg.rfind("-Wl,", 0) == 0) {
+            wlFlags.push_back(arg);
+        }
+        else if (arg.rfind("-ferror-limit=", 0) == 0) {
+            setErrorLimit(std::atoi(arg.c_str() + 14));
+        }
+        else if (arg == "--color=always" || arg == "-fcolor-diagnostics") {
+            setColorMode(ColorMode::Always);
+        }
+        else if (arg == "--color=never" || arg == "-fno-color-diagnostics") {
+            setColorMode(ColorMode::Never);
+        }
+        else if (arg == "--color=auto") {
+            setColorMode(ColorMode::Auto);
+        }
+        else if ((arg.ends_with(".o") || arg.ends_with(".a") || arg.ends_with(".so") || arg.ends_with(".dylib"))
+                 && std::filesystem::exists(arg)) {
+            extraInputs.push_back(arg);
         }
         else if (inputFile.empty() && std::filesystem::exists(arg)) {
             inputFile = arg;
@@ -239,176 +434,253 @@ int main(int argc, const char* argv[])
         return 1;
     }
 
+    // 默认输出文件名
+    std::filesystem::path stem = std::filesystem::path(inputFile).stem();
+    std::filesystem::path tempRunExe;
+    if (runMode && outputFile.empty()) {
+        tempRunExe = makeTempPath("run", "");
+        outputFile = tempRunExe.string();
+    } else if (outputFile.empty()) {
+        if (emitIR) outputFile = stem.string() + ".ll";
+        else if (emitBC) outputFile = stem.string() + ".bc";
+        else if (emitObj) outputFile = stem.string() + ".o";
+        else if (emitAsm) outputFile = stem.string() + ".s";
+        else outputFile = "a.out";
+    }
+
+    // 初始化条件编译环境（@if）
+    resetComptimeEnv();
+    setComptimeTargetTriple(targetTriple.empty() ? llvm::sys::getDefaultTargetTriple() : targetTriple);
+    setComptimeFlag("debug", debugInfo);
+    for (const auto& [k, v] : comptimeDefines) {
+        setComptimeDefine(k, v);
+    }
+
     // 解析主程序及其导入的文件
     std::unique_ptr<Program> program = parseFile(inputFile);
-    if (program && !hasError) loadModules(*program, inputFile);
+    if (program && !errorLimitReached()) loadModules(*program, inputFile, includeDirs);
     if (program && usesPrelude) {
         if (auto prelude = parsePrelude()) program->modules.insert(program->modules.begin(), std::move(prelude));
     }
 
-    if (!program || hasError) {
-        std::cerr << "语法解析失败，停止\n";
+    if (!program) {
+        printDiagnosticSummary();
         return 1;
     }
 
-    if (emitAST)
+    if (emitAST && !hasError)
         program->print();
 
     SemanticAnalyzer analyzer;
-    analyzer.analyze(*program);
-
-    if (hasError) {
-        std::cerr << "语义分析失败，停止\n";
-        return 1;
+    if (!errorLimitReached()) {
+        analyzer.analyze(*program);
     }
 
-    llvm::LLVMContext context;
-    llvm::IRBuilder<> builder(context);
-
-    // 使用输入文件名作为 module 名
-    llvm::Module module(std::filesystem::path(inputFile).filename().string(), context);
-    // 修改Triple信息以适应平台
-    std::string resolvedTriple = targetTriple.empty() ? llvm::sys::getDefaultTargetTriple() : targetTriple;
-#if LLVM_VERSION_MAJOR >= 21
-    module.setTargetTriple(llvm::Triple(resolvedTriple));
-#else
-    module.setTargetTriple(resolvedTriple);
-#endif
-    // 默认布局中 i64 仅按 4 字节对齐，与实际目标不符，会使含 i64 字段的对象尺寸偏小。
-    // 支持的目标均为 64 位小端；clang / llc 会在后端替换为目标的完整布局。
-    module.setDataLayout("e-i64:64-i128:128-n32:64-S128");
-    CodeGenContext ctx{ context, module, builder };
-
-    llvm::Value* val = program->codeGen(ctx);
-    if (!val || hasError) {
-        std::cerr << "IR生成失败，停止\n";
+    if (hasError) {
+        printDiagnosticSummary();
         return 1;
     }
 
     if (emitScope && program->scope)
         program->scope->print();
 
-    if (emitIR || emitBC || outputFile.ends_with(".ll") || outputFile.ends_with(".bc")) {
+    if (checkOnly) {
+        printDiagnosticSummary();
+        if (verbose) {
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - startTime).count();
+            std::cerr << "[vlangc] check ok (" << ms << " ms)\n";
+        }
+        return 0;
+    }
+
+    llvm::LLVMContext context;
+    llvm::IRBuilder<> builder(context);
+
+    llvm::Module module(std::filesystem::path(inputFile).filename().string(), context);
+    std::string resolvedTriple = targetTriple.empty() ? llvm::sys::getDefaultTargetTriple() : targetTriple;
+#if LLVM_VERSION_MAJOR >= 21
+    module.setTargetTriple(llvm::Triple(resolvedTriple));
+#else
+    module.setTargetTriple(resolvedTriple);
+#endif
+    module.setDataLayout("e-i64:64-i128:128-n32:64-S128");
+    CodeGenContext ctx{ context, module, builder };
+
+    llvm::Value* val = program->codeGen(ctx);
+    if (!val || hasError) {
+        printDiagnosticSummary();
+        return 1;
+    }
+    printDiagnosticSummary();
+
+    if (emitIR || emitBC || (!emitObj && !emitAsm && !runMode &&
+                             (outputFile.ends_with(".ll") || outputFile.ends_with(".bc")))) {
         std::error_code EC;
         llvm::raw_fd_ostream out(outputFile, EC, llvm::sys::fs::OF_None);
         if (EC) {
             std::cerr << "无法写入输出文件: " << EC.message() << "\n";
             return 1;
         }
-
         if (emitBC || outputFile.ends_with(".bc")) {
             llvm::WriteBitcodeToFile(module, out);
         } else {
-            module.print(out, nullptr);  // 输出 .ll 格式
+            module.print(out, nullptr);
         }
         out.flush();
-    } else {
-#if defined(VOS_NATIVE_DRIVER) && defined(__riscv)
-        // Native vOS one-command driver: emit LLVM IR -> /bin/llc -> /bin/ld.lld
-        std::string pidStr = std::to_string(static_cast<long>(getpid()));
-        std::string llFile = "/tmp/__vlangc_" + pidStr + ".ll";
-        std::string objFile = "/tmp/__vlangc_" + pidStr + ".o";
+        return 0;
+    }
 
-        {
-            std::error_code EC;
-            llvm::raw_fd_ostream out(llFile, EC, llvm::sys::fs::OF_None);
-            if (EC) {
-                std::cerr << "无法写入临时 IR 文件: " << llFile << " (" << EC.message() << ")\n";
-                return 1;
-            }
-            module.print(out, nullptr);
-            out.flush();
-        }
-
-        const char* llcArgv[] = {
-            "/bin/llc",
-            "-mtriple=riscv64-unknown-linux-musl",
-            "-march=riscv64",
-            "-mattr=+m,+a,+f,+d,+c",
-            "-filetype=obj",
-            llFile.c_str(),
-            "-o",
-            objFile.c_str(),
-            nullptr
-        };
-        int llcRet = vosSpawnAndWait("/bin/llc", llcArgv);
-        if (llcRet != 0) {
-            std::cerr << "vlangc: /bin/llc failed (exit=" << llcRet << ")\n";
-            std::filesystem::remove(llFile);
+    // 写入并发安全的临时 LLVM IR 文件
+    std::filesystem::path llFile = makeTempPath("ir", ".ll");
+    {
+        std::error_code EC;
+        llvm::raw_fd_ostream out(llFile.string(), EC, llvm::sys::fs::OF_None);
+        if (EC) {
+            std::cerr << "无法写入临时 IR 文件: " << llFile.string() << " (" << EC.message() << ")\n";
             return 1;
         }
+        module.print(out, nullptr);
+        out.flush();
+    }
 
-        const char* lldArgv[] = {
-            "/bin/ld.lld",
-            "-static",
-            "--gc-sections",
-            "/usr/lib/crt1.o",
-            "/usr/lib/crti.o",
-            objFile.c_str(),
-            "/usr/lib/libvlangrt.a",
-            "/usr/lib/libc.a",
-            "/usr/lib/libclang_rt.builtins.a",
-            "/usr/lib/crtn.o",
-            "-o",
-            outputFile.c_str(),
-            nullptr
-        };
-        int lldRet = vosSpawnAndWait("/bin/ld.lld", lldArgv);
-        std::filesystem::remove(llFile);
+    int exitCode = 0;
+
+#if defined(VOS_NATIVE_DRIVER) && defined(__riscv)
+    // Native vOS driver: /bin/llc -> (/bin/ld.lld)
+    std::filesystem::path objFile = emitObj ? std::filesystem::path(outputFile) : makeTempPath("obj", ".o");
+    std::vector<std::string> llcArgs{ "/bin/llc", "-mtriple=" + resolvedTriple };
+    if (resolvedTriple.rfind("aarch64", 0) == 0) {
+        llcArgs.push_back("-march=aarch64");
+    } else {
+        llcArgs.push_back("-march=riscv64");
+        llcArgs.push_back("-mattr=+m,+a,+f,+d,+c");
+    }
+    if (!optLevel.empty()) {
+        llcArgs.push_back(optLevel == "-Os" || optLevel == "-Oz" ? "-O2" : optLevel);
+    }
+    llcArgs.push_back(emitAsm ? "-filetype=asm" : "-filetype=obj");
+    llcArgs.push_back(llFile.string());
+    llcArgs.push_back("-o");
+    llcArgs.push_back(emitAsm ? outputFile : objFile.string());
+
+    int llcRet = runProcess(llcArgs, verbose);
+    std::filesystem::remove(llFile);
+    if (llcRet != 0) {
+        std::cerr << "vlangc: /bin/llc failed (exit=" << llcRet << ")\n";
+        if (!emitObj && !emitAsm) std::filesystem::remove(objFile);
+        return 1;
+    }
+
+    if (!emitObj && !emitAsm) {
+        std::vector<std::string> lldArgs{ "/bin/ld.lld" };
+        if (sharedLink) {
+            lldArgs.push_back("-shared");
+        } else {
+            lldArgs.push_back("-static");
+            lldArgs.push_back("--gc-sections");
+            lldArgs.push_back("/usr/lib/crt1.o");
+            lldArgs.push_back("/usr/lib/crti.o");
+        }
+        lldArgs.push_back(objFile.string());
+        for (const auto& extra : extraInputs) lldArgs.push_back(extra);
+        for (const auto& dir : libDirs) lldArgs.push_back("-L" + dir);
+        for (const auto& lib : libs) lldArgs.push_back("-l" + lib);
+        for (const auto& wf : wlFlags) {
+            if (wf.size() > 4) lldArgs.push_back(wf.substr(4));
+        }
+        lldArgs.push_back("/usr/lib/libvlangrt.a");
+        lldArgs.push_back("/usr/lib/libc.a");
+        lldArgs.push_back("/usr/lib/libclang_rt.builtins.a");
+        if (!sharedLink) lldArgs.push_back("/usr/lib/crtn.o");
+        lldArgs.push_back("-o");
+        lldArgs.push_back(outputFile);
+
+        int lldRet = runProcess(lldArgs, verbose);
         std::filesystem::remove(objFile);
         if (lldRet != 0) {
             std::cerr << "vlangc: /bin/ld.lld failed (exit=" << lldRet << ")\n";
             return 1;
         }
+    }
 #else
-        // 如果用户希望得到可执行文件
-        std::string llFile = "tmp.ll";
-        std::string bcFile = "tmp.bc";
+    std::string clangBin = findTool({"clang", "clang-23", "clang-21", "clang-20", "clang-19", "clang-18"});
+    if (clangBin.empty()) {
+        std::filesystem::remove(llFile);
+        std::cerr << "未找到可用的 clang，请确认已安装 LLVM 工具链\n";
+        return 1;
+    }
 
-        {
-            std::error_code EC;
-            llvm::raw_fd_ostream out(llFile, EC, llvm::sys::fs::OF_None);
-            module.print(out, nullptr);
-            out.flush();
-        }
+    std::vector<std::string> cmd{ clangBin };
+    if (!targetTriple.empty()) {
+        cmd.push_back("--target=" + targetTriple);
+    }
+    if (!optLevel.empty()) cmd.push_back(optLevel);
+    if (debugInfo) cmd.push_back("-g");
 
-        std::string llvmAs = findCommand({"llvm-as", "llvm-as-18"});
-        std::string clangBin = findCommand({"clang", "clang-18"});
+    if (emitAsm) {
+        cmd.push_back("-S");
+        cmd.push_back(llFile.string());
+        cmd.push_back("-o");
+        cmd.push_back(outputFile);
+    } else if (emitObj) {
+        cmd.push_back("-c");
+        cmd.push_back(llFile.string());
+        cmd.push_back("-o");
+        cmd.push_back(outputFile);
+    } else {
+        if (staticLink) cmd.push_back("-static");
+        if (sharedLink) cmd.push_back("-shared");
+        cmd.push_back(llFile.string());
+        for (const auto& extra : extraInputs) cmd.push_back(extra);
 
-        if (llvmAs.empty() || clangBin.empty()) {
-            std::cerr << "未找到可用的 llvm-as 或 clang，请确认已安装 LLVM 工具链\n";
-            return 1;
-        }
-
-        // 尝试找到运行时库进行链接
-        std::string runtimeLib;
-        // 由 LLVM 按平台获取自身路径（Linux: /proc/self/exe，macOS: _NSGetExecutablePath）
-        std::filesystem::path exePath = llvm::sys::fs::getMainExecutable(
-            argv[0], reinterpret_cast<void*>(&findCommand));
-        std::filesystem::path exeDir = exePath.parent_path();
         // 搜索运行时库：与 vlangc 同目录，或当前目录
-        for (auto& candidate : {exeDir / "libvlangrt.a", std::filesystem::path("libvlangrt.a")}) {
+        std::string runtimeLib;
+        std::filesystem::path exePath = llvm::sys::fs::getMainExecutable(
+            argv[0], reinterpret_cast<void*>(&findTool));
+        std::filesystem::path exeDir = exePath.parent_path();
+        for (const auto& candidate : { exeDir / "libvlangrt.a", std::filesystem::path("libvlangrt.a") }) {
             if (std::filesystem::exists(candidate)) {
                 runtimeLib = candidate.string();
                 break;
             }
         }
-
-        std::string cmd = llvmAs + " " + llFile + " -o " + bcFile + " && " + clangBin + " " + bcFile;
-        if (!runtimeLib.empty()) {
-            cmd += " " + runtimeLib;
+        if (verbose && !runtimeLib.empty()) {
+            std::cerr << "[vlangc] runtime: " << runtimeLib << '\n';
         }
-        cmd += " -o " + outputFile + " -lm -lpthread";
-        int ret = system(cmd.c_str());
-        if (ret != 0) {
-            std::cerr << "链接失败: llvm-as 或 clang 报错\n";
-            return 1;
-        }
-
-        std::filesystem::remove(llFile);
-        std::filesystem::remove(bcFile);
-#endif
+        if (!runtimeLib.empty()) cmd.push_back(runtimeLib);
+        for (const auto& dir : libDirs) cmd.push_back("-L" + dir);
+        for (const auto& lib : libs) cmd.push_back("-l" + lib);
+        for (const auto& wf : wlFlags) cmd.push_back(wf);
+        cmd.push_back("-o");
+        cmd.push_back(outputFile);
+        cmd.push_back("-lm");
+        cmd.push_back("-lpthread");
     }
 
-    return 0;
+    int ret = runProcess(cmd, verbose);
+    std::filesystem::remove(llFile);
+    if (ret != 0) {
+        std::cerr << "后端编译/链接失败 (exit=" << ret << ")\n";
+        return 1;
+    }
+#endif
+
+    if (verbose) {
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - startTime).count();
+        std::cerr << "[vlangc] done in " << ms << " ms -> " << outputFile << "\n";
+    }
+
+    if (runMode) {
+        std::vector<std::string> execArgs{ outputFile };
+        for (const auto& a : runArgs) execArgs.push_back(a);
+        exitCode = runProcess(execArgs, verbose);
+        if (!tempRunExe.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(tempRunExe, ec);
+        }
+    }
+
+    return exitCode;
 }

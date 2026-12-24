@@ -8,6 +8,7 @@ llvm::Type* buildArrayType(llvm::Type* elementType, const std::vector<int>& dims
 llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx, bool decayArrayToPointer);
 llvm::Type* typeInfoToLLVMValueType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx);
 llvm::Value* castValueToType(llvm::Value* value, llvm::Type* targetType, CodeGenContext& ctx);
+llvm::Value* castTypedValue(llvm::Value* value, const TypeInfo& srcType, const TypeInfo& dstType, CodeGenContext& ctx);
 llvm::Value* defaultValueForType(const TypeInfo& typeInfo, CodeGenContext& ctx);
 std::string buildCtorName(const std::string& className, size_t paramCount);
 std::string buildDtorName(const std::string& className);
@@ -129,6 +130,8 @@ void emitElementStore(llvm::Value* containerPtr, const TypeInfo& container, llvm
 // 整数运算的公共类型：任一侧为 i64 则 i64，否则 int
 llvm::Type* promotedIntType(llvm::Value* lhs, llvm::Value* rhs, CodeGenContext& ctx);
 llvm::Value* emitArithmetic(const ASTNode& node, char op, llvm::Value* lhs, llvm::Value* rhs, CodeGenContext& ctx);
+llvm::Value* emitArithmetic(const ASTNode& node, char op, llvm::Value* lhs, llvm::Value* rhs,
+                            const TypeInfo& lhsType, const TypeInfo& rhsType, CodeGenContext& ctx);
 // 按形参类型生成实参。runsUserCode：被调函数可能执行用户代码，此时借用的字符串须保证在其执行期间有效
 bool emitArguments(const ASTNode& node, const ArgList* args, const std::vector<TypeInfo>& paramTypes,
                    std::vector<llvm::Value*>& out, CodeGenContext& ctx, bool runsUserCode = true);

@@ -70,4 +70,36 @@ static inline void elem_barrier(int32_t kind, const void* slot) {
     if (kind == VLANG_ELEM_GCPTR) vlang_gc_write_barrier(*(void* const*)slot);
 }
 
+/* 将一个已有元素按语义拷贝到目标槽位（不消耗 src 的所有权；须持有 GC 锁） */
+static inline void elem_copy_into(int32_t kind, void* dst, const void* src, int64_t elem_size) {
+    if (kind == VLANG_ELEM_STRING) {
+        const VlangStr* s = (const VlangStr*)src;
+        VlangStr* d = (VlangStr*)dst;
+        d->len = s->len;
+        if (s->data && s->len > 0) {
+            d->data = vlang_string_dup(s->data, s->len);
+        } else {
+            d->data = vlang_string_dup("", 0);
+        }
+    } else if (kind == VLANG_ELEM_CONTAINER) {
+        void* p = *(void* const*)src;
+        *(void**)dst = p;
+        vlang_container_retain(p);
+    } else {
+        __builtin_memcpy(dst, src, (size_t)elem_size);
+        elem_barrier(kind, dst);
+    }
+}
+
+/* 将目标槽位初始化为类型零值（字符串初始化为空串拷贝，其余清零） */
+static inline void elem_zero_into(int32_t kind, void* dst, int64_t elem_size) {
+    if (kind == VLANG_ELEM_STRING) {
+        VlangStr* d = (VlangStr*)dst;
+        d->len = 0;
+        d->data = vlang_string_dup("", 0);
+    } else {
+        __builtin_memset(dst, 0, (size_t)elem_size);
+    }
+}
+
 #endif /* VLANG_CONTAINER_H */

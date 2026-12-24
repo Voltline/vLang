@@ -1,0 +1,31 @@
+// Phase 1: const（编译期常量）与 readonly（运行期只读）测试
+
+const TOP_BASE = 100;
+const TOP_DOUBLE: i64 = TOP_BASE * 2 + 5;
+const TOP_PI: f64 = 3.141592653589793;
+const TOP_TAG = "vlang" + "-p1";
+
+func compute(x: readonly i64) -> i64 {
+    return x * 3 + 1;
+}
+
+func compute_post(x: i64 readonly) -> i64 {
+    return x + 10;
+}
+
+func main() {
+    // 前置与后置 const
+    let a: const i64 = 10 + 20;
+    let b: i64 const = a * 2 + TOP_BASE;
+    const c = b - 10;
+
+    // 前置与后置 readonly
+    let r1: readonly i64 = compute(5);
+    let r2: i64 readonly = compute_post(r1);
+    readonly r3 = r1 + r2;
+
+    println("top:", TOP_BASE, TOP_DOUBLE, TOP_TAG);
+    println(f"pi={TOP_PI:.10f}");
+    println("const:", a, b, c);
+    println("readonly:", r1, r2, r3);
+}

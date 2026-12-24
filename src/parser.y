@@ -13,6 +13,7 @@ struct SelectCase;
 %{
 #include "ast.h"
 #include "codegen_utils.h"
+#include "comptime.h"
 #include "errorReporter.h"
 #include "symbol.h"
 #include <memory>
@@ -30,18 +31,7 @@ extern bool hasError;
 
 int yylex();
 int lexerDepth(); // 当前括号嵌套深度
-void yyerror(const char* s)
-{
-    // 已删除的程序外壳
-    const std::string token = yytext;
-    if (lexerDepth() == 0 && (token == "program" || token == "main")) {
-        reportErrorAt("语法分析", yylineno, yycolumn - static_cast<int>(token.size()),
-                      "程序入口写作 func main() { ... }，不再需要 program 与 main 块");
-        return;
-    }
-    std::string msg = std::string{s} + " (near '" + yytext + "')";
-    reportErrorAt("语法分析", yylineno, yycolumn, msg);
-}
+void yyerror(const char* s);
 struct ClassMemberAggregate {
     std::vector<std::unique_ptr<FieldDecl>> fields;
     std::vector<std::unique_ptr<MethodDecl>> methods;
@@ -54,17 +44,20 @@ struct TopLevelAggregate {
     std::vector<std::unique_ptr<ClassDecl>> classes;
     std::vector<std::unique_ptr<ExternFuncDecl>> externFuncs;
     std::vector<std::unique_ptr<Func>> functions;
+    std::vector<std::unique_ptr<DeclareStmt>> constDecls;
 };
 extern Program* rootProgram;
 
 using ExprList = std::vector<std::unique_ptr<Expr>>;
 
-// 记录节点在源码中的位置
+// 记录节点在源码中的位置范围
 template <typename Node, typename Location>
 static Node* at(const Location& loc, Node* node)
 {
     node->lineno = loc.first_line;
     node->column = loc.first_column;
+    node->endLine = loc.last_line;
+    node->endColumn = loc.last_column;
     return node;
 }
 
@@ -105,10 +98,12 @@ static Expr* packValues(const Location& loc, ExprList* list)
     return at(loc, new TupleExpr(std::move(*values)));
 }
 
-static TypeInfo makeType(SymbolKind kind, int intBits = 32)
+static TypeInfo makeType(SymbolKind kind, int intBits = 32, bool isUnsigned = false, int floatBits = 32)
 {
     TypeInfo type{ kind, {}, 0, kind == SymbolKind::Float };
     type.intBits = intBits;
+    type.isUnsigned = isUnsigned;
+    type.floatBits = floatBits;
     return type;
 }
 
@@ -185,7 +180,10 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 
 %type <func> func
 %type <externFunc> extern_func_decl
-%type <topLevel> top_level_list top_level_item
+%type <topLevel> top_level_list top_level_item top_level_opt_list top_level_at_if
+%type <stmtList> stmt_at_if
+%type <num> comptime_cond
+%type <stmt> top_const_decl
 %type <typeInfo> opt_return_type
 %type <classDecl> class_def
 %type <classMembers> class_member_list class_member
@@ -221,8 +219,8 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %type <ident> dotted_name compound_assign
 
 %type <dims> dim_list
-%type <typeInfo> type_info
-%type <typeInfo> base_type
+%type <typeInfo> type_info qualified_type
+%type <typeInfo> base_type scalar_type
 %type <typeList> type_list opt_type_list
 
 %token <num> NUMBER
@@ -231,7 +229,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %token <num> CHAR_LITERAL
 %token <ident> IDENT
 
-%token FUNC EXTERN LET IF ELSE WHILE FOR RETURN NIL INTSIGN I64SIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN STRINGSIGN CLASS EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT CASE DEFAULT
+%token FUNC EXTERN LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE
 %token VECTOR MAP DEQUE QUEUE CHANNEL SPAWN IN
 %token FSTR_BEGIN FSTR_OPEN FSTR_CLOSE FSTR_END
@@ -258,16 +256,28 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 
 %%
 input:
-    top_level_list
+    top_level_opt_list
     {
         $$ = at(@1, new Program(std::make_unique<IdentExpr>("vLangProgram"),
                                 std::move($1->imports),
                                 std::move($1->classes),
                                 std::move($1->enums),
                                 std::move($1->functions),
-                                std::move($1->externFuncs)));
+                                std::move($1->externFuncs),
+                                std::move($1->constDecls)));
         rootProgram = $$;
         delete $1;
+    }
+    ;
+
+top_level_opt_list
+    : %empty
+    {
+        $$ = new TopLevelAggregate();
+    }
+    | top_level_list
+    {
+        $$ = $1;
     }
     ;
 
@@ -284,6 +294,7 @@ top_level_list
         for (auto& c : $2->classes) $$->classes.push_back(std::move(c));
         for (auto& ef : $2->externFuncs) $$->externFuncs.push_back(std::move(ef));
         for (auto& f : $2->functions) $$->functions.push_back(std::move(f));
+        for (auto& cd : $2->constDecls) $$->constDecls.push_back(std::move(cd));
         delete $2;
     }
     ;
@@ -314,6 +325,102 @@ top_level_item
     {
         $$ = new TopLevelAggregate();
         $$->functions.push_back(std::unique_ptr<Func>($1));
+    }
+    | top_const_decl
+    {
+        $$ = new TopLevelAggregate();
+        $$->constDecls.push_back(std::unique_ptr<DeclareStmt>(static_cast<DeclareStmt*>($1)));
+    }
+    | top_level_at_if
+    {
+        $$ = $1;
+    }
+    | error SEMICOLON
+    {
+        yyerrok;
+        $$ = new TopLevelAggregate();
+    }
+    | error RBRACE
+    {
+        yyerrok;
+        $$ = new TopLevelAggregate();
+    }
+    ;
+
+top_const_decl
+    : CONST_KW IDENT ASSIGN expr SEMICOLON
+    {
+        TypeInfo inferred{ SymbolKind::Int, {} };
+        inferred.isInferred = true;
+        inferred.isConst = true;
+        $$ = at(@1, new DeclareStmt(std::make_unique<IdentExpr>(*$2, inferred), std::unique_ptr<Expr>($4)));
+        delete $2;
+    }
+    | CONST_KW IDENT COLON type_info ASSIGN expr SEMICOLON
+    {
+        $4->isConst = true;
+        $$ = at(@1, new DeclareStmt(std::make_unique<IdentExpr>(*$2, *$4), std::unique_ptr<Expr>($6)));
+        delete $2;
+        delete $4;
+    }
+    ;
+
+comptime_cond
+    : TRUE_KW
+    {
+        $$ = 1;
+    }
+    | FALSE_KW
+    {
+        $$ = 0;
+    }
+    | IDENT
+    {
+        $$ = evalComptimeFlag(*$1) ? 1 : 0;
+        delete $1;
+    }
+    | IDENT EQ STRING_LITERAL
+    {
+        $$ = evalComptimeEq(*$1, *$3) ? 1 : 0;
+        delete $1;
+        delete $3;
+    }
+    | IDENT NEQ STRING_LITERAL
+    {
+        $$ = evalComptimeEq(*$1, *$3) ? 0 : 1;
+        delete $1;
+        delete $3;
+    }
+    | NOT comptime_cond
+    {
+        $$ = !$2;
+    }
+    | comptime_cond AND comptime_cond
+    {
+        $$ = ($1 && $3) ? 1 : 0;
+    }
+    | comptime_cond OR comptime_cond
+    {
+        $$ = ($1 || $3) ? 1 : 0;
+    }
+    | LPAREN comptime_cond RPAREN
+    {
+        $$ = $2;
+    }
+    ;
+
+top_level_at_if
+    : AT_IF LPAREN comptime_cond RPAREN LBRACE top_level_opt_list RBRACE
+    {
+        if ($3) { $$ = $6; } else { delete $6; $$ = new TopLevelAggregate(); }
+    }
+    | AT_IF LPAREN comptime_cond RPAREN LBRACE top_level_opt_list RBRACE ELSE LBRACE top_level_opt_list RBRACE
+    {
+        if ($3) { $$ = $6; delete $10; } else { delete $6; $$ = $10; }
+    }
+    | AT_IF LPAREN comptime_cond RPAREN LBRACE top_level_opt_list RBRACE ELSE top_level_at_if
+    {
+        if ($3) { $$ = $6; delete $9; } else { delete $6; $$ = $9; }
     }
     ;
 
@@ -443,6 +550,11 @@ class_member
         $$ = new ClassMemberAggregate();
         $$->dtor.reset($1);
     }
+    | error SEMICOLON
+    {
+        yyerrok;
+        $$ = new ClassMemberAggregate();
+    }
     ;
 
 field_decl
@@ -531,7 +643,7 @@ param_list:
         $$->params.push_back(std::make_unique<IdentExpr>(*$1, TypeInfo{ SymbolKind::Int, {} }));
         delete $1;
     }
-    | IDENT COLON type_info
+    | IDENT COLON qualified_type
     {
         $$ = new ParamList(std::vector<std::unique_ptr<IdentExpr>>());
         $$->params.push_back(std::make_unique<IdentExpr>(*$1, *$3));
@@ -544,7 +656,7 @@ param_list:
         $$->params.push_back(std::make_unique<IdentExpr>(*$3, TypeInfo{ SymbolKind::Int, {} }));
         delete $3;
     }
-    | param_list COMMA IDENT COLON type_info
+    | param_list COMMA IDENT COLON qualified_type
     {
         $$ = $1;
         $$->params.push_back(std::make_unique<IdentExpr>(*$3, *$5));
@@ -641,6 +753,32 @@ stmt_list:
         $$ = $1;
         $$->stmts.push_back(std::unique_ptr<Stmt>($2));
     }
+    | stmt_list stmt_at_if
+    {
+        $$ = $1;
+        for (auto& s : $2->stmts) $$->stmts.push_back(std::move(s));
+        delete $2;
+    }
+    | stmt_list error SEMICOLON
+    {
+        yyerrok;
+        $$ = $1;
+    }
+    ;
+
+stmt_at_if:
+    AT_IF LPAREN comptime_cond RPAREN LBRACE stmt_list RBRACE
+    {
+        if ($3) { $$ = $6; } else { delete $6; $$ = new StmtList(std::vector<std::unique_ptr<Stmt>>()); }
+    }
+    | AT_IF LPAREN comptime_cond RPAREN LBRACE stmt_list RBRACE ELSE LBRACE stmt_list RBRACE
+    {
+        if ($3) { $$ = $6; delete $10; } else { delete $6; $$ = $10; }
+    }
+    | AT_IF LPAREN comptime_cond RPAREN LBRACE stmt_list RBRACE ELSE stmt_at_if
+    {
+        if ($3) { $$ = $6; delete $9; } else { delete $6; $$ = $9; }
+    }
     ;
 
 declare_stmt:
@@ -660,14 +798,44 @@ declare_stmt:
         }
         delete $2;
     }
-    | LET IDENT COLON type_info
+    | LET IDENT COLON qualified_type
     {
         $$ = at(@1, new DeclareStmt(std::make_unique<IdentExpr>(*$2, *$4), nullptr));
         delete $2;
         delete $4;
     }
-    | LET IDENT COLON type_info ASSIGN expr
+    | LET IDENT COLON qualified_type ASSIGN expr
     {
+        $$ = at(@1, new DeclareStmt(std::make_unique<IdentExpr>(*$2, *$4), std::unique_ptr<Expr>($6)));
+        delete $2;
+        delete $4;
+    }
+    | CONST_KW IDENT ASSIGN expr
+    {
+        TypeInfo inferred{ SymbolKind::Int, {} };
+        inferred.isInferred = true;
+        inferred.isConst = true;
+        $$ = at(@1, new DeclareStmt(std::make_unique<IdentExpr>(*$2, inferred), std::unique_ptr<Expr>($4)));
+        delete $2;
+    }
+    | CONST_KW IDENT COLON type_info ASSIGN expr
+    {
+        $4->isConst = true;
+        $$ = at(@1, new DeclareStmt(std::make_unique<IdentExpr>(*$2, *$4), std::unique_ptr<Expr>($6)));
+        delete $2;
+        delete $4;
+    }
+    | READONLY_KW IDENT ASSIGN expr
+    {
+        TypeInfo inferred{ SymbolKind::Int, {} };
+        inferred.isInferred = true;
+        inferred.isReadonly = true;
+        $$ = at(@1, new DeclareStmt(std::make_unique<IdentExpr>(*$2, inferred), std::unique_ptr<Expr>($4)));
+        delete $2;
+    }
+    | READONLY_KW IDENT COLON type_info ASSIGN expr
+    {
+        $4->isReadonly = true;
         $$ = at(@1, new DeclareStmt(std::make_unique<IdentExpr>(*$2, *$4), std::unique_ptr<Expr>($6)));
         delete $2;
         delete $4;
@@ -938,7 +1106,8 @@ expr:
     /* 成员、下标与调用 */
     | expr DOT IDENT %prec DOT
     {
-        $$ = at(@2, new MemberAccessExpr(std::unique_ptr<Expr>($1), std::make_unique<IdentExpr>(*$3)));
+        $$ = at(@2, new MemberAccessExpr(std::unique_ptr<Expr>($1),
+                                         std::unique_ptr<IdentExpr>(at(@3, new IdentExpr(*$3)))));
         delete $3;
     }
     | expr LBRACKET expr_list RBRACKET
@@ -988,6 +1157,36 @@ expr:
     | NEW FLOATSIGN LBRACKET expr RBRACKET
     {
         $$ = at(@1, new NewArrayExpr("float", true, std::unique_ptr<Expr>($4)));
+    }
+    | scalar_type LPAREN expr RPAREN
+    {
+        $$ = at(@$, new CastExpr(*$1, std::unique_ptr<Expr>($3)));
+        delete $1;
+    }
+    | VECTOR LT type_info GT LPAREN opt_args RPAREN
+    {
+        std::unique_ptr<TypeInfo> ty(genericType(SymbolKind::Vector, $3));
+        $$ = at(@$, new ContainerInitExpr(*ty, std::unique_ptr<ArgList>($6)));
+    }
+    | DEQUE LT type_info GT LPAREN opt_args RPAREN
+    {
+        std::unique_ptr<TypeInfo> ty(genericType(SymbolKind::Deque, $3));
+        $$ = at(@$, new ContainerInitExpr(*ty, std::unique_ptr<ArgList>($6)));
+    }
+    | QUEUE LT type_info GT LPAREN opt_args RPAREN
+    {
+        std::unique_ptr<TypeInfo> ty(genericType(SymbolKind::Queue, $3));
+        $$ = at(@$, new ContainerInitExpr(*ty, std::unique_ptr<ArgList>($6)));
+    }
+    | MAP LT type_info COMMA type_info GT LPAREN opt_args RPAREN
+    {
+        std::unique_ptr<TypeInfo> ty(genericType(SymbolKind::Map, $3, $5));
+        $$ = at(@$, new ContainerInitExpr(*ty, std::unique_ptr<ArgList>($8)));
+    }
+    | CHANNEL LT type_info GT LPAREN opt_args RPAREN
+    {
+        std::unique_ptr<TypeInfo> ty(genericType(SymbolKind::Channel, $3));
+        $$ = at(@$, new ContainerInitExpr(*ty, std::unique_ptr<ArgList>($6)));
     }
 
     /* 内建函数 */
@@ -1070,6 +1269,8 @@ type_info:
         }
         $$ = new TypeInfo{ SymbolKind::Array, *$2, 0, $4->isFloat };
         $$->intBits = $4->intBits;
+        $$->isUnsigned = $4->isUnsigned;
+        $$->floatBits = $4->floatBits;
         delete $2;
         delete $4;
     }
@@ -1081,6 +1282,33 @@ type_info:
             $$->kind = SymbolKind::Pointer;
         }
         delete $2;
+    }
+    ;
+
+qualified_type:
+    type_info
+    {
+        $$ = $1;
+    }
+    | CONST_KW type_info
+    {
+        $$ = $2;
+        $$->isConst = true;
+    }
+    | type_info CONST_KW
+    {
+        $$ = $1;
+        $$->isConst = true;
+    }
+    | READONLY_KW type_info
+    {
+        $$ = $2;
+        $$->isReadonly = true;
+    }
+    | type_info READONLY_KW
+    {
+        $$ = $1;
+        $$->isReadonly = true;
     }
     ;
 
@@ -1109,13 +1337,28 @@ opt_type_list:
     }
     ;
 
+scalar_type:
+    INTSIGN       { $$ = new TypeInfo(makeType(SymbolKind::Int, 32, false)); }
+    | I8SIGN      { $$ = new TypeInfo(makeType(SymbolKind::Int, 8, false)); }
+    | I16SIGN     { $$ = new TypeInfo(makeType(SymbolKind::Int, 16, false)); }
+    | I32SIGN     { $$ = new TypeInfo(makeType(SymbolKind::Int, 32, false)); }
+    | I64SIGN     { $$ = new TypeInfo(makeType(SymbolKind::Int, 64, false)); }
+    | ISIZESIGN   { $$ = new TypeInfo(makeType(SymbolKind::Int, 64, false)); }
+    | U8SIGN      { $$ = new TypeInfo(makeType(SymbolKind::Int, 8, true)); }
+    | U16SIGN     { $$ = new TypeInfo(makeType(SymbolKind::Int, 16, true)); }
+    | U32SIGN     { $$ = new TypeInfo(makeType(SymbolKind::Int, 32, true)); }
+    | U64SIGN     { $$ = new TypeInfo(makeType(SymbolKind::Int, 64, true)); }
+    | USIZESIGN   { $$ = new TypeInfo(makeType(SymbolKind::Int, 64, true)); }
+    | BOOLSIGN    { $$ = new TypeInfo(makeType(SymbolKind::Int, 1, true)); }
+    | BYTESIGN    { $$ = new TypeInfo(makeType(SymbolKind::Int, 8, true)); }
+    | FLOATSIGN   { $$ = new TypeInfo(makeType(SymbolKind::Float, 32, false, 32)); }
+    | F32SIGN     { $$ = new TypeInfo(makeType(SymbolKind::Float, 32, false, 32)); }
+    | F64SIGN     { $$ = new TypeInfo(makeType(SymbolKind::Float, 32, false, 64)); }
+    ;
+
 base_type:
-    INTSIGN       { $$ = new TypeInfo(makeType(SymbolKind::Int)); }
-    | I64SIGN     { $$ = new TypeInfo(makeType(SymbolKind::Int, 64)); }
-    | BOOLSIGN    { $$ = new TypeInfo(makeType(SymbolKind::Int, 1)); }
-    | BYTESIGN    { $$ = new TypeInfo(makeType(SymbolKind::Int, 8)); }
+    scalar_type   { $$ = $1; }
     | VOIDSIGN    { $$ = new TypeInfo(makeType(SymbolKind::Invalid)); $$->isVoid = true; }
-    | FLOATSIGN   { $$ = new TypeInfo(makeType(SymbolKind::Float)); }
     | STRINGSIGN  { $$ = new TypeInfo(makeType(SymbolKind::String)); }
     | dotted_name
     {
@@ -1140,3 +1383,65 @@ base_type:
         $$->channelCapacity = $5;
     }
     ;
+
+%%
+
+static std::string translateTokenName(const std::string& raw)
+{
+    static const std::unordered_map<std::string, std::string> names{
+        {"SEMICOLON", "';'"}, {"COMMA", "','"}, {"COLON", "':'"}, {"DOT", "'.'"},
+        {"LPAREN", "'('"}, {"RPAREN", "')'"}, {"LBRACE", "'{'"}, {"RBRACE", "'}'"},
+        {"LBRACKET", "'['"}, {"RBRACKET", "']'"}, {"ARROW", "'->'"}, {"ASSIGN", "'='"},
+        {"IDENT", "标识符"}, {"NUMBER", "整数字面量"}, {"FLOATNUMBER", "浮点数字面量"},
+        {"STRING_LITERAL", "字符串字面量"}, {"CHAR_LITERAL", "字符字面量"},
+        {"$end", "文件末尾"}, {"FUNC", "'func'"}, {"LET", "'let'"}, {"CLASS", "'class'"},
+        {"RETURN", "'return'"}, {"IF", "'if'"}, {"ELSE", "'else'"}, {"WHILE", "'while'"},
+        {"FOR", "'for'"}, {"IMPORT", "'import'"}, {"LT", "'<'"}, {"GT", "'>'"},
+    };
+    auto it = names.find(raw);
+    return it != names.end() ? it->second : raw;
+}
+
+static std::string formatBisonError(const std::string& s, std::string& outFixIt)
+{
+    const std::string prefix = "syntax error, unexpected ";
+    if (s.rfind(prefix, 0) != 0) return s;
+    std::string rest = s.substr(prefix.size());
+    size_t expPos = rest.find(", expecting ");
+    if (expPos == std::string::npos) {
+        return "意外的 " + translateTokenName(rest);
+    }
+    std::string unexp = translateTokenName(rest.substr(0, expPos));
+    std::string expPart = rest.substr(expPos + 12);
+    std::string translatedExp;
+    size_t start = 0;
+    while (start < expPart.size()) {
+        size_t orPos = expPart.find(" or ", start);
+        std::string item = (orPos == std::string::npos) ? expPart.substr(start) : expPart.substr(start, orPos - start);
+        if (!translatedExp.empty()) translatedExp += " 或 ";
+        translatedExp += translateTokenName(item);
+        if (item == "SEMICOLON" && expPart.find(" or ") == std::string::npos) {
+            outFixIt = ";";
+        }
+        if (orPos == std::string::npos) break;
+        start = orPos + 4;
+    }
+    return "期望 " + translatedExp + "，但遇到 " + unexp;
+}
+
+void yyerror(const char* s)
+{
+    const std::string token = yytext ? yytext : "";
+    if (lexerDepth() == 0 && (token == "program" || token == "main")) {
+        reportErrorSpan("语法分析", yylloc.first_line, yylloc.first_column, yylloc.last_line, yylloc.last_column,
+                        "程序入口写作 func main() { ... }，不再需要 program 与 main 块");
+        return;
+    }
+    std::string fixit;
+    std::string msg = formatBisonError(s ? s : "syntax error", fixit);
+    if (!token.empty() && token != "\n") {
+        msg += "（在 '" + token + "' 附近）";
+    }
+    reportErrorSpan("语法分析", yylloc.first_line, yylloc.first_column,
+                    yylloc.last_line, yylloc.last_column, msg, fixit);
+}

@@ -1,0 +1,44 @@
+// Phase 1: 完整内置标量类型、进制字面量与显式转换测试
+
+func main() {
+    let a: i8 = -100;
+    let b: i16 = -30000;
+    let c: i32 = -100000;
+    let d: i64 = -1_000_000_000_000;
+    let e: isize = -42;
+    println("signed:", a, b, c, d, e);
+
+    let ua: u8 = 250;
+    let ub: u16 = 60000;
+    let uc: u32 = 4_000_000_000;
+    let ud: u64 = 10_000_000_000_000;
+    let ue: usize = 0xDEAD_BEEF;
+    println("unsigned:", ua, ub, uc, ud, ue);
+
+    // 进制与下划线字面量
+    let hex = 0xFF;
+    let bin = 0b1010_0101;
+    let oct = 0o755;
+    println("literals:", hex, bin, oct);
+
+    // 无符号除法、比较与逻辑右移
+    let big32: u32 = 0x8000_0000;
+    let one32: u32 = 1;
+    let half32: u32 = big32 >> 1;
+    let div32: u32 = big32 / 2;
+    println("u32ops:", big32 > one32, half32, div32);
+
+    // 有符号算术右移
+    let neg32: i32 = -16;
+    println("i32shr:", neg32 >> 2);
+
+    // f32 与 f64 精度
+    let f1: f32 = 1.5;
+    let f2: f64 = 3.141592653589793;
+    let f3: f64 = f64(1) / f64(4) + f2;
+    println(f"f32={f1:.2f} f64={f2:.12f} sum={f3:.12f}");
+
+    // 显式标量类型转换
+    let x: i32 = -5;
+    println("cast:", i8(x), u8(255), u16(65535), i32(f2));
+}

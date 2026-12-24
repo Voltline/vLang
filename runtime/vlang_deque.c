@@ -183,9 +183,126 @@ void* vlang_deque_back(void* deq) {
     return (char*)d->data + last * d->elem_size;
 }
 
-/* ---------- length ---------- */
+/* ---------- length & capacity ---------- */
 
 int64_t vlang_deque_len(void* deq) {
     VlangDeque* d = (VlangDeque*)deq;
     return d->size;
+}
+
+int64_t vlang_deque_cap(void* deq) {
+    VlangDeque* d = (VlangDeque*)deq;
+    return d->capacity;
+}
+
+int32_t vlang_deque_empty(void* deq) {
+    VlangDeque* d = (VlangDeque*)deq;
+    return d->size == 0 ? 1 : 0;
+}
+
+static void deque_reserve_locked(VlangDeque* d, int64_t new_cap) {
+    if (new_cap <= d->capacity) return;
+    void* new_data = calloc((size_t)new_cap, (size_t)d->elem_size);
+    for (int64_t i = 0; i < d->size; i++) {
+        int64_t phys = (d->head + i) % d->capacity;
+        memcpy((char*)new_data + i * d->elem_size,
+               (char*)d->data + phys * d->elem_size,
+               (size_t)d->elem_size);
+    }
+    free(d->data);
+    d->data     = new_data;
+    d->head     = 0;
+    d->tail     = d->size % new_cap;
+    d->capacity = new_cap;
+}
+
+void vlang_deque_reserve(void* deq, int64_t new_cap) {
+    VlangDeque* d = (VlangDeque*)deq;
+    if (new_cap <= d->capacity) return;
+    elem_lock(d->kind);
+    deque_reserve_locked(d, new_cap);
+    elem_unlock(d->kind);
+}
+
+void vlang_deque_resize(void* deq, int64_t new_size, const void* fill_val) {
+    VlangDeque* d = (VlangDeque*)deq;
+    if (new_size < 0) {
+        fprintf(stderr, "vlang runtime panic: deque resize negative size %lld\n", (long long)new_size);
+        abort();
+    }
+    elem_lock(d->kind);
+    if (new_size < d->size) {
+        if (d->kind == VLANG_ELEM_STRING || d->kind == VLANG_ELEM_CONTAINER) {
+            for (int64_t i = new_size; i < d->size; i++) {
+                elem_drop(d->kind, deque_slot(d, i));
+            }
+        }
+        d->size = new_size;
+        d->tail = (d->head + d->size) % d->capacity;
+    } else if (new_size > d->size) {
+        if (new_size > d->capacity) deque_reserve_locked(d, new_size);
+        for (int64_t i = d->size; i < new_size; i++) {
+            void* slot = (char*)d->data + ((d->head + i) % d->capacity) * d->elem_size;
+            if (fill_val) {
+                elem_copy_into(d->kind, slot, fill_val, d->elem_size);
+            } else {
+                elem_zero_into(d->kind, slot, d->elem_size);
+            }
+        }
+        d->size = new_size;
+        d->tail = (d->head + d->size) % d->capacity;
+    }
+    elem_unlock(d->kind);
+}
+
+void vlang_deque_clear(void* deq) {
+    VlangDeque* d = (VlangDeque*)deq;
+    elem_lock(d->kind);
+    if (d->kind == VLANG_ELEM_STRING || d->kind == VLANG_ELEM_CONTAINER) {
+        for (int64_t i = 0; i < d->size; i++) {
+            elem_drop(d->kind, deque_slot(d, i));
+        }
+    }
+    d->head = 0;
+    d->tail = 0;
+    d->size = 0;
+    elem_unlock(d->kind);
+}
+
+void* vlang_deque_create_n(int64_t elem_size, int64_t count, int32_t elem_kind) {
+    if (count < 0) {
+        fprintf(stderr, "vlang runtime panic: deque negative initial size %lld\n", (long long)count);
+        abort();
+    }
+    VlangDeque* d = (VlangDeque*)malloc(sizeof(VlangDeque));
+    container_init(&d->base, deque_free);
+    d->kind      = VLANG_ELEM_PLAIN;
+    d->elem_size = elem_size;
+    int64_t cap  = count > DEQUE_INIT_CAP ? count : DEQUE_INIT_CAP;
+    d->capacity  = cap;
+    d->head      = 0;
+    d->tail      = 0;
+    d->size      = 0;
+    d->data      = calloc((size_t)cap, (size_t)elem_size);
+    if (elem_kind != VLANG_ELEM_PLAIN) vlang_deque_set_kind(d, elem_kind);
+    if (count > 0) {
+        elem_lock(d->kind);
+        if (d->kind == VLANG_ELEM_STRING) {
+            for (int64_t i = 0; i < count; i++) {
+                elem_zero_into(d->kind, (char*)d->data + i * elem_size, elem_size);
+            }
+        }
+        d->size = count;
+        d->tail = count % cap;
+        elem_unlock(d->kind);
+    }
+    return d;
+}
+
+void* vlang_deque_create_fill(int64_t elem_size, int64_t count, const void* val, int32_t elem_kind) {
+    VlangDeque* d = (VlangDeque*)vlang_deque_create_n(elem_size, 0, elem_kind);
+    if (count > 0) {
+        vlang_deque_resize(d, count, val);
+    }
+    return d;
 }

@@ -52,12 +52,23 @@ extern void (*vlang_block_end_hook)(void);
 void    vlang_vector_set_kind(void* vec, int32_t elem_kind);
 
 void*   vlang_vector_create(int64_t elem_size);
+void*   vlang_vector_create_n(int64_t elem_size, int64_t count, int32_t elem_kind);
+void*   vlang_vector_create_fill(int64_t elem_size, int64_t count, const void* val, int32_t elem_kind);
 void    vlang_vector_destroy(void* vec);
 void    vlang_vector_push(void* vec, const void* elem);
 void    vlang_vector_pop(void* vec, void* out_elem);
 void*   vlang_vector_get(void* vec, int64_t index);
 void    vlang_vector_set(void* vec, int64_t index, const void* elem);
 int64_t vlang_vector_len(void* vec);
+int64_t vlang_vector_cap(void* vec);
+int32_t vlang_vector_empty(void* vec);
+void    vlang_vector_reserve(void* vec, int64_t new_cap);
+void    vlang_vector_resize(void* vec, int64_t new_size, const void* fill_val);
+void    vlang_vector_clear(void* vec);
+void*   vlang_vector_front(void* vec);
+void*   vlang_vector_back(void* vec);
+void    vlang_vector_insert(void* vec, int64_t index, const void* elem);
+void    vlang_vector_erase(void* vec, int64_t index);
 
 /* ===== Map API ===== */
 
@@ -71,6 +82,10 @@ void*   vlang_map_get(void* map, const void* key);
 int32_t vlang_map_contains(void* map, const void* key);
 void    vlang_map_erase(void* map, const void* key);
 int64_t vlang_map_len(void* map);
+int32_t vlang_map_empty(void* map);
+void    vlang_map_reserve(void* map, int64_t expected_entries);
+void    vlang_map_clear(void* map);
+void*   vlang_map_keys(void* map);
 void*   vlang_map_next(void* map, int64_t* position); /* 下一个键的地址，遍历完返回 NULL */
 
 /* ===== Deque API ===== */
@@ -78,6 +93,8 @@ void*   vlang_map_next(void* map, int64_t* position); /* 下一个键的地址�
 void    vlang_deque_set_kind(void* deq, int32_t elem_kind);
 
 void*   vlang_deque_create(int64_t elem_size);
+void*   vlang_deque_create_n(int64_t elem_size, int64_t count, int32_t elem_kind);
+void*   vlang_deque_create_fill(int64_t elem_size, int64_t count, const void* val, int32_t elem_kind);
 void    vlang_deque_destroy(void* deq);
 void    vlang_deque_push_front(void* deq, const void* elem);
 void    vlang_deque_push_back(void* deq, const void* elem);
@@ -88,6 +105,11 @@ void    vlang_deque_set(void* deq, int64_t index, const void* elem);
 void*   vlang_deque_front(void* deq);
 void*   vlang_deque_back(void* deq);
 int64_t vlang_deque_len(void* deq);
+int64_t vlang_deque_cap(void* deq);
+int32_t vlang_deque_empty(void* deq);
+void    vlang_deque_reserve(void* deq, int64_t new_cap);
+void    vlang_deque_resize(void* deq, int64_t new_size, const void* fill_val);
+void    vlang_deque_clear(void* deq);
 
 /* ===== Queue API ===== */
 
@@ -100,6 +122,10 @@ void    vlang_queue_pop(void* que, void* out_elem);
 void*   vlang_queue_front(void* que);
 void*   vlang_queue_back(void* que);
 int64_t vlang_queue_len(void* que);
+int64_t vlang_queue_cap(void* que);
+int32_t vlang_queue_empty(void* que);
+void    vlang_queue_reserve(void* que, int64_t new_cap);
+void    vlang_queue_clear(void* que);
 
 /* ===== Channel API ===== */
 
@@ -111,6 +137,8 @@ void    vlang_channel_send(void* ch, const void* elem);
 void    vlang_channel_recv(void* ch, void* out_elem);
 int32_t vlang_channel_recv_ok(void* ch, void* out_elem); /* 返回 ok: 1=成功, 0=已关闭且空 */
 int64_t vlang_channel_len(void* ch);
+int64_t vlang_channel_cap(void* ch);
+int32_t vlang_channel_empty(void* ch);
 void    vlang_channel_close(void* ch);
 int32_t vlang_channel_closed(void* ch); /* 返回 1=已关闭, 0=未关闭 */
 /* 以下用于 select。已关闭的 channel：recv 立即就绪并得到零值，send 触发 panic */
@@ -168,6 +196,7 @@ void    vlang_fmt_text(void* fmt, const char* data, int32_t len);
 void    vlang_fmt_str(void* fmt, const char* data, int32_t len, int32_t align, int32_t width, int32_t precision);
 void    vlang_fmt_bool(void* fmt, int32_t value, int32_t align, int32_t width);
 void    vlang_fmt_int(void* fmt, int64_t value, int32_t bits, int32_t type, int32_t align, int32_t zero, int32_t width);
+void    vlang_fmt_uint(void* fmt, uint64_t value, int32_t bits, int32_t type, int32_t align, int32_t zero, int32_t width);
 void    vlang_fmt_float(void* fmt, double value, int32_t type, int32_t align, int32_t zero, int32_t width, int32_t precision);
 void    vlang_fmt_ptr(void* fmt, const void* value, int32_t align, int32_t width);
 char*   vlang_fmt_end(void* fmt, int32_t* out_len);
