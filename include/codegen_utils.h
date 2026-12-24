@@ -92,6 +92,9 @@ llvm::FunctionCallee runtimeFn(CodeGenContext& ctx, const std::string& name,
 
 // ===== 类型分类 =====
 TypeInfo arrayElemType(const TypeInfo& type);
+bool isSpanType(const TypeInfo& type);
+TypeInfo spanElemType(const TypeInfo& type);
+llvm::StructType* vlangSpanType(llvm::LLVMContext& ctx);
 bool isStringType(const TypeInfo& type);
 bool isContainerType(const TypeInfo& type);
 bool isClassValueType(const TypeInfo& type);   // 按值存放的元组

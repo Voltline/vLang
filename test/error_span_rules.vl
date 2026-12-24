@@ -1,0 +1,31 @@
+// Phase 3 Step 4: span 只借用与只读约束报错测试
+
+struct BadStruct {
+    let s: span<int>;
+}
+
+func bad_ret(s: span<int>) -> span<int> {
+    return s;
+}
+
+func write_ro(s: span<readonly int>) {
+    s[0] = 42;
+}
+
+func take_mut(s: span<int>) {
+    println(s.len());
+}
+
+func main() {
+    let v: vector<int> = [1, 2, 3];
+    let ro: span<readonly int> = v.span();
+    take_mut(ro);
+
+    // 局部数组生命周期逃逸检查
+    let outer: span<int>;
+    if (true) {
+        let local: [4]int = [1, 2, 3, 4];
+        outer = local.span();
+    }
+    println(outer.len());
+}

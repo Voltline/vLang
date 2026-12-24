@@ -504,6 +504,9 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
     } else if (iterableType.kind == SymbolKind::Array) {
         llvm::Value* length = b.getInt64(iterableType.dims.empty() ? 0 : static_cast<uint64_t>(iterableType.dims[0]));
         more = b.CreateICmpSLT(index, length);
+    } else if (isSpanType(iterableType)) {
+        llvm::Value* length = b.CreateExtractValue(held, 1, "span.len");
+        more = b.CreateICmpSLT(index, length);
     } else {
         // 每轮重新取长度：循环体可以增删元素
         llvm::Value* length = isStringType(iterableType)
@@ -523,6 +526,11 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
                 b.CreateStore(b.CreateAdd(index, b.getInt64(1)), position);
                 if (iterableType.kind == SymbolKind::Array) {
                     llvm::Value* elemPtr = b.CreateGEP(source->getAllocatedType(), source, { b.getInt64(0), index }, "arr.for.elem");
+                    elem = loadValue(elemPtr, elemType, ctx);
+                } else if (isSpanType(iterableType)) {
+                    llvm::Value* spPtr = b.CreateExtractValue(held, 0, "span.ptr");
+                    llvm::Type* elemTy = typeInfoToLLVMValueType(elemType, ctx.context);
+                    llvm::Value* elemPtr = b.CreateGEP(elemTy, spPtr, { index }, "span.for.elem");
                     elem = loadValue(elemPtr, elemType, ctx);
                 } else {
                     elem = isStringType(iterableType)

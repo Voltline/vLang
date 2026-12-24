@@ -21,6 +21,46 @@ bool isZeroLiteral(const Expr* expr)
     return false;
 }
 
+bool containsSpan(const TypeInfo& type)
+{
+    if (type.kind == SymbolKind::Span) return true;
+    for (const auto& p : type.typeParams) {
+        if (containsSpan(p)) return true;
+    }
+    return false;
+}
+
+bool isStrictAncestorScope(const Scope* ancestor, const Scope* descendant)
+{
+    if (!ancestor || !descendant || ancestor == descendant) return false;
+    for (const Scope* walk = descendant->getParent(); walk; walk = walk->getParent()) {
+        if (walk == ancestor) return true;
+    }
+    return false;
+}
+
+// 若 expr 是直接从局部定长数组派生的 span（或另一个指向局部数组的 span 变量），返回该局部数组的声明作用域
+Scope* findLocalSpanOrigin(const Expr* expr, const std::function<Scope*(const std::string&)>& lookupScope)
+{
+    if (!expr) return nullptr;
+    if (auto* id = dynamic_cast<const IdentExpr*>(expr)) {
+        return id->symbol ? id->symbol->spanOriginScope : nullptr;
+    }
+    if (auto* mc = dynamic_cast<const MethodCallExpr*>(expr)) {
+        if (mc->method->ident == "span") {
+            TypeInfo targetTy = evaluateExprType(mc->target.get());
+            if (targetTy.kind == SymbolKind::Array) {
+                if (auto* id = dynamic_cast<const IdentExpr*>(mc->target.get())) {
+                    return lookupScope(id->ident);
+                }
+            } else if (isSpanType(targetTy)) {
+                return findLocalSpanOrigin(mc->target.get(), lookupScope);
+            }
+        }
+    }
+    return nullptr;
+}
+
 // expr 将用作 targetType 类型的值：确定列表字面量的元素类型，并检查空指针的写法
 void expectType(const ASTNode& node, const TypeInfo& targetType, Expr* expr)
 {
@@ -43,6 +83,12 @@ void expectType(const ASTNode& node, const TypeInfo& targetType, Expr* expr)
     }
     if (expr && isPointerLike(targetType) && isZeroLiteral(expr)) {
         reportWarningAt(node, "语义分析", "建议使用 nil 表示空指针，而非 0");
+    }
+    if (expr && isSpanType(targetType)) {
+        TypeInfo srcType = evaluateExprType(expr);
+        if (isSpanType(srcType) && spanElemType(srcType).isReadonly && !spanElemType(targetType).isReadonly) {
+            reportErrorAt(node, "语义分析", "不能将只读视图 " + describeType(srcType) + " 转为可写视图 " + describeType(targetType));
+        }
     }
     if (expr && targetType.kind == SymbolKind::Enum) {
         TypeInfo srcType = evaluateExprType(expr);
@@ -515,7 +561,12 @@ void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool all
         type.pointerLevel = level;
         return;
     }
-    for (auto& param : type.typeParams) resolveType(node, param);
+    for (auto& param : type.typeParams) {
+        resolveType(node, param);
+        if (type.kind != SymbolKind::Span && containsSpan(param)) {
+            reportError(node, "span<T> 只能用作函数参数和局部变量，不能存放在容器、数组或元组中");
+        }
+    }
     if (type.kind == SymbolKind::Weak && !type.typeParams.empty() && structTypeNames.count(type.typeParams[0].className)) {
         reportError(node, "weak 只能用于 class 引用类型，不能用于值类型：" + type.typeParams[0].className);
     }
@@ -617,6 +668,9 @@ void SemanticAnalyzer::registerClass(ClassDecl& cls)
             continue;
         }
         ownFields.push_back(fieldName);
+        if (containsSpan(field->type)) {
+            reportError(*field, "span<T> 只能用作函数参数和局部变量，不能存放在字段中：" + fieldName);
+        }
         if ((cls.isPacked || cls.isUnion) && ownsResource(field->type)) {
             reportError(*field, std::string(cls.isUnion ? "union" : "@packed struct")
                                 + " 不能包含字符串、引用或容器等受管字段：" + fieldName);
@@ -631,6 +685,9 @@ void SemanticAnalyzer::registerClass(ClassDecl& cls)
         const std::string& methodName = method->name->ident;
         resolveParams(method->params.get());
         resolveType(*method, method->returnType, true);
+        if (containsSpan(method->returnType)) {
+            reportError(*method, "span<T> 只能借用，不能作为返回值");
+        }
         if (std::find(ownMethods.begin(), ownMethods.end(), methodName) != ownMethods.end()) {
             reportError(*method, "方法重定义：" + methodName);
             continue;
@@ -689,6 +746,9 @@ void SemanticAnalyzer::resolveSignatures(Program& module)
     for (auto& func : module.functions) {
         resolveParams(func->params.get());
         resolveType(*func, func->returnType, true);
+        if (containsSpan(func->returnType)) {
+            reportError(*func, "span<T> 只能借用，不能作为返回值");
+        }
         if (SymbolInfo* symbol = currentScope->lookupLocal(func->name->ident); symbol && symbol->funcDef == func.get()) {
             symbol->paramTypes = paramTypesOf(func->params.get());
             symbol->returnType = func->returnType;
@@ -1101,6 +1161,12 @@ void SemanticAnalyzer::analyzeTarget(Expr& target, const std::string& message)
         reportError(target, message);
         return;
     }
+    if (auto* sub = dynamic_cast<ArraySubscriptExpr*>(&target)) {
+        TypeInfo baseType = evaluateExprType(sub->array.get());
+        if (isSpanType(baseType) && spanElemType(baseType).isReadonly) {
+            reportError(target, "不能修改只读视图 " + describeType(baseType) + " 的元素");
+        }
+    }
     if (auto* ident = dynamic_cast<IdentExpr*>(&target)) {
         if (!ident->symbol) return;
         if (ident->symbol->isConst) reportError(target, "不能修改常量：" + ident->ident);
@@ -1153,6 +1219,11 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
             else if (wantReadonly) reportError(*decl, "readonly 只读变量声明必须初始化：" + decl->name->ident);
         }
         declareVariable(*decl, decl->name->ident, type);
+        if (isSpanType(type) && decl->expr) {
+            if (SymbolInfo* sym = currentScope->lookupLocal(decl->name->ident)) {
+                sym->spanOriginScope = findLocalSpanOrigin(decl->expr.get(), [&](const std::string& n) { return findSymbolScope(n); });
+            }
+        }
         if (wantConst && decl->expr) {
             ConstEvalValue cval;
             if (!tryEvalConstExpr(decl->expr.get(), cval)) {
@@ -1164,7 +1235,18 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
     } else if (auto assign = dynamic_cast<AssignStmt*>(&stmt)) {
         analyzeTarget(*assign->name, "赋值目标必须是变量、元素或成员");
         analyzeExpr(*assign->expr);
-        expectType(*assign, evaluateExprType(assign->name.get()), assign->expr.get());
+        TypeInfo lhsType = evaluateExprType(assign->name.get());
+        expectType(*assign, lhsType, assign->expr.get());
+        if (isSpanType(lhsType)) {
+            if (auto* id = dynamic_cast<IdentExpr*>(assign->name.get()); id && id->symbol) {
+                Scope* targetDeclScope = findSymbolScope(id->ident);
+                Scope* originScope = findLocalSpanOrigin(assign->expr.get(), [&](const std::string& n) { return findSymbolScope(n); });
+                if (isStrictAncestorScope(targetDeclScope, originScope)) {
+                    reportError(*assign, "span 不能指向比它生命周期更短的局部数组");
+                }
+                id->symbol->spanOriginScope = originScope;
+            }
+        }
     } else if (auto ifStmt = dynamic_cast<IfStmt*>(&stmt)) {
         analyzeBoolExpr(*ifStmt->condition);
         ifStmt->ifScope = enterScope();
@@ -1245,6 +1327,9 @@ void SemanticAnalyzer::analyzeForIn(ForInStmt& stmt)
         stmt.elemType = containerKeyType(type);
     } else if (isValue && type.kind == SymbolKind::Array && type.dims.size() == 1) {
         stmt.elemType = arrayElemType(type);
+    } else if (isValue && isSpanType(type)) {
+        stmt.elemType = spanElemType(type);
+        stmt.elemType.isReadonly = false;
     } else if (isValue && (type.kind == SymbolKind::Vector || type.kind == SymbolKind::Deque || type.kind == SymbolKind::Channel)) {
         stmt.elemType = containerElemType(type);
     } else if (type.kind != SymbolKind::Invalid) {
@@ -1515,6 +1600,16 @@ void SemanticAnalyzer::analyzeIdent(IdentExpr& ident)
                    && classSymbols[ident.symbol->className] == ident.symbol)) {
         reportError(ident, "不能作为值使用的标识符：" + ident.ident);
     } else if (!ident.symbol->isConst) {
+        if (ident.symbol->kind == SymbolKind::Span && !captureFrames.empty()) {
+            // 若在捕获帧内引用了外部 span 变量，报错禁止捕获
+            bool inInner = true;
+            for (Scope* walk = declScope; walk; walk = walk->getParent()) {
+                if (walk == captureFrames.back().scope) { inInner = false; break; }
+            }
+            if (inInner) {
+                reportError(ident, "span<T> 只能借用，不能被匿名函数或 spawn 捕获：" + ident.ident);
+            }
+        }
         addCapture(captureFrames, ident.symbol, declScope);
     }
 }
@@ -1643,7 +1738,7 @@ static const std::map<std::string, std::pair<size_t, size_t>>* builtinMethods(Sy
     static const Methods vectorMethods{
         {"push", {1, 1}}, {"pop", {0, 0}}, {"get", {1, 1}}, {"set", {2, 2}}, {"len", {0, 0}},
         {"cap", {0, 0}}, {"empty", {0, 0}}, {"reserve", {1, 1}}, {"resize", {1, 2}}, {"clear", {0, 0}},
-        {"front", {0, 0}}, {"back", {0, 0}}, {"insert", {2, 2}}, {"erase", {1, 1}}
+        {"front", {0, 0}}, {"back", {0, 0}}, {"insert", {2, 2}}, {"erase", {1, 1}}, {"span", {0, 2}}
     };
     static const Methods mapMethods{
         {"set", {2, 2}}, {"get", {1, 1}}, {"contains", {1, 1}}, {"erase", {1, 1}}, {"len", {0, 0}},
@@ -1664,14 +1759,18 @@ static const std::map<std::string, std::pair<size_t, size_t>>* builtinMethods(Sy
     };
     static const Methods stringMethods{
         {"substr", {2, 2}}, {"find", {1, 1}}, {"char_at", {1, 1}}, {"to_upper", {0, 0}}, {"to_lower", {0, 0}},
-        {"replace", {2, 2}}, {"contains", {1, 1}}, {"len", {0, 0}}, {"trim", {0, 0}}, {"split", {1, 1}}
+        {"replace", {2, 2}}, {"contains", {1, 1}}, {"len", {0, 0}}, {"trim", {0, 0}}, {"split", {1, 1}}, {"bytes", {0, 0}}
     };
     static const Methods weakMethods{ {"get", {0, 0}} };
     static const Methods arrayMethods{
-        {"len", {0, 0}}
+        {"len", {0, 0}}, {"span", {0, 2}}
+    };
+    static const Methods spanMethods{
+        {"len", {0, 0}}, {"empty", {0, 0}}, {"span", {0, 2}}
     };
     switch (kind) {
     case SymbolKind::Array:   typeName = "array";   return &arrayMethods;
+    case SymbolKind::Span:    typeName = "span";    return &spanMethods;
     case SymbolKind::Weak:    typeName = "weak";    return &weakMethods;
     case SymbolKind::Vector:  typeName = "vector";  return &vectorMethods;
     case SymbolKind::Map:     typeName = "map";     return &mapMethods;
@@ -1826,7 +1925,15 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         resolveType(*cinit, cinit->type);
         const size_t argCount = cinit->args ? cinit->args->args.size() : 0;
         if (cinit->type.kind == SymbolKind::Vector || cinit->type.kind == SymbolKind::Deque) {
-            if (argCount > 2) {
+            if (argCount == 1 && cinit->type.kind == SymbolKind::Vector) {
+                analyzeExpr(*cinit->args->args[0]);
+                TypeInfo argTy = evaluateExprType(cinit->args->args[0].get());
+                if (isSpanType(argTy)) {
+                    // vector<T>(s) 从 span<T> 或 span<readonly T> 复制构造
+                } else {
+                    expectType(*cinit, i64Type, cinit->args->args[0].get());
+                }
+            } else if (argCount > 2) {
                 analyzeArgs(*cinit, cinit->args.get(), nullptr);
                 reportError(*cinit, describeType(cinit->type) + " 构造函数最多接受 2 个参数 (count, fill_value)");
             } else {
@@ -1874,7 +1981,7 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         const TypeInfo type = evaluateExprType(subscript->array.get());
         const std::string name = ident ? "：" + ident->ident : "";
         const bool isContainer = type.pointerLevel == 0
-            && (type.kind == SymbolKind::Vector || type.kind == SymbolKind::Map || type.kind == SymbolKind::Deque || isStringType(type));
+            && (type.kind == SymbolKind::Vector || type.kind == SymbolKind::Map || type.kind == SymbolKind::Deque || isStringType(type) || isSpanType(type));
         const bool isPointer = type.kind == SymbolKind::Pointer && type.pointerLevel > 0;
         if (type.kind == SymbolKind::Array) {
             if (type.dims.size() != subscript->subscript.size()) {

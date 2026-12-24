@@ -1,0 +1,52 @@
+// Phase 3 Step 4: 只借用视图 span<T>、span<readonly T>、s.bytes()、string(bytes)、vector<T>(s)
+
+func sum(xs: span<readonly int>) -> int {
+    let total = 0;
+    for x in xs { total += x; }
+    return total;
+}
+
+func fill(buf: span<byte>, value: byte) {
+    for (let i = 0; i < buf.len(); i += 1) {
+        buf[i] = value;
+    }
+}
+
+func double_in_place(xs: span<int>) {
+    for (let i = 0; i < xs.len(); i += 1) {
+        xs[i] = xs[i] * 2;
+    }
+}
+
+func main() {
+    // vector.span() 与子切片 span(pos, count)
+    let v: vector<int> = [1, 2, 3, 4, 5];
+    println("sum_all:", sum(v.span()), "sum_sub:", sum(v.span(1, 3)));
+
+    // 通过 span 原地修改 vector 元素，vector 立即可见
+    double_in_place(v.span(1, 3));
+    println("after_mut:", v[0], v[1], v[2], v[3], v[4]);
+
+    // 扩容后旧 span 依然安全存活（owner 保活旧 VlangBuffer）
+    let snap = v.span(0, 3);
+    for (let i = 0; i < 64; i += 1) { v.push(i); }
+    println("snap:", snap.len(), snap[0], snap[1], snap[2]);
+
+    // 定长数组 span 与原地填充
+    let buf: [8]byte;
+    fill(buf.span(), 'A');
+    buf[0] = 'H';
+    buf[1] = 'i';
+    let s2 = buf.span(0, 2);
+    println("arr_str:", string(s2), s2.len(), s2.empty());
+
+    // string.bytes() -> span<readonly byte> -> subspan -> string(...)
+    let text = "hello world";
+    let b = text.bytes();
+    let sub = b.span(6, 5);
+    println("bytes:", b.len(), sub[0] == 'w', string(sub));
+
+    // vector<T>(s) 显式从 span 复制出新 vector
+    let copied = vector<int>(snap);
+    println("copied:", copied.len(), copied[0], copied[1], copied[2]);
+}

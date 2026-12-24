@@ -1,0 +1,6 @@
+sum_all: 15 sum_sub: 9
+after_mut: 1 4 6 8 5
+snap: 3 1 4 6
+arr_str: Hi 2 false
+bytes: 11 true world
+copied: 3 1 4 6

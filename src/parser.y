@@ -238,7 +238,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 
 %token FUNC EXTERN LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE SIZEOF_KW ALIGNOF_KW OFFSETOF_KW
-%token VECTOR MAP DEQUE QUEUE CHANNEL SPAWN IN WEAK
+%token VECTOR MAP DEQUE QUEUE CHANNEL SPAN_KW SPAWN IN WEAK
 %token FSTR_BEGIN FSTR_OPEN FSTR_CLOSE FSTR_END
 %token ARROW
 %token ASSIGN PLUS_ASSIGN MINUS_ASSIGN STAR_ASSIGN DIV_ASSIGN MOD_ASSIGN AND_ASSIGN OR_ASSIGN XOR_ASSIGN SHL_ASSIGN SHR_ASSIGN
@@ -1193,6 +1193,11 @@ expr:
                                          std::unique_ptr<IdentExpr>(at(@3, new IdentExpr(*$3)))));
         delete $3;
     }
+    | expr DOT SPAN_KW %prec DOT
+    {
+        $$ = at(@2, new MemberAccessExpr(std::unique_ptr<Expr>($1),
+                                         std::unique_ptr<IdentExpr>(at(@3, new IdentExpr("span")))));
+    }
     | expr LBRACKET expr_list RBRACKET
     {
         $$ = at(@3, new ArraySubscriptExpr(std::unique_ptr<Expr>($1), std::move(*$3)));
@@ -1264,6 +1269,10 @@ expr:
     {
         $$ = at(@$, new CastExpr(*$1, std::unique_ptr<Expr>($3)));
         delete $1;
+    }
+    | STRINGSIGN LPAREN expr RPAREN
+    {
+        $$ = at(@$, new CastExpr(makeType(SymbolKind::String), std::unique_ptr<Expr>($3)));
     }
     | VECTOR LT type_info GT LPAREN opt_args RPAREN
     {
@@ -1529,6 +1538,7 @@ base_type:
         delete $5;
     }
     | VECTOR LT type_info GT                 { $$ = genericType(SymbolKind::Vector, $3); }
+    | SPAN_KW LT qualified_type GT           { $$ = genericType(SymbolKind::Span, $3); }
     | MAP LT type_info COMMA type_info GT    { $$ = genericType(SymbolKind::Map, $3, $5); }
     | DEQUE LT type_info GT                  { $$ = genericType(SymbolKind::Deque, $3); }
     | QUEUE LT type_info GT                  { $$ = genericType(SymbolKind::Queue, $3); }

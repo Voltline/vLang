@@ -210,3 +210,17 @@ void* vlang_string_split(const void* s, const void* sep) {
     vlang_vector_push(parts, &last);
     return parts;
 }
+
+void vlang_string_bytes(void* s, VlangSpan* out) {
+    uint64_t n = vlang_string_len(s);
+    if (n == 0) {
+        out->ptr = 0;
+        out->len = 0;
+        out->owner = 0;
+        return;
+    }
+    vlang_retain(s);
+    out->ptr = (void*)vlang_string_cstr(s);
+    out->len = n;
+    out->owner = s;
+}

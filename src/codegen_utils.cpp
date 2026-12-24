@@ -172,6 +172,23 @@ TypeInfo arrayElemType(const TypeInfo& type)
     return elem;
 }
 
+bool isSpanType(const TypeInfo& type)
+{
+    return type.kind == SymbolKind::Span && type.pointerLevel == 0;
+}
+
+TypeInfo spanElemType(const TypeInfo& type)
+{
+    return type.typeParams.empty() ? TypeInfo{ SymbolKind::Int, {}, 0 } : type.typeParams[0];
+}
+
+llvm::StructType* vlangSpanType(llvm::LLVMContext& ctx)
+{
+    if (auto* ty = llvm::StructType::getTypeByName(ctx, "__VlangSpan")) return ty;
+    auto* p = llvm::PointerType::getUnqual(ctx);
+    return llvm::StructType::create(ctx, { p, llvm::Type::getInt64Ty(ctx), p }, "__VlangSpan");
+}
+
 static bool isValueAggregate(const TypeInfo& type)
 {
     return isClassValueType(type) || (type.kind == SymbolKind::Array && type.pointerLevel == 0);
@@ -208,6 +225,8 @@ llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx,
         baseType = scalarType;
     } else if (typeInfo.kind == SymbolKind::Class) {
         baseType = classStruct(typeInfo, ctx);
+    } else if (typeInfo.kind == SymbolKind::Span) {
+        baseType = vlangSpanType(ctx);
     } else if (typeInfo.kind == SymbolKind::String || typeInfo.kind == SymbolKind::Weak
             || typeInfo.kind == SymbolKind::Vector || typeInfo.kind == SymbolKind::Map
             || typeInfo.kind == SymbolKind::Deque  || typeInfo.kind == SymbolKind::Queue
@@ -244,6 +263,8 @@ llvm::Type* typeInfoToLLVMValueType(const TypeInfo& typeInfo, llvm::LLVMContext&
         baseType = elemTy ? buildArrayType(elemTy, typeInfo.dims) : nullptr;
     } else if (typeInfo.kind == SymbolKind::Class) {
         baseType = classStruct(typeInfo, ctx);
+    } else if (typeInfo.kind == SymbolKind::Span) {
+        baseType = vlangSpanType(ctx);
     } else if (typeInfo.kind == SymbolKind::String || typeInfo.kind == SymbolKind::Weak
             || typeInfo.kind == SymbolKind::Vector || typeInfo.kind == SymbolKind::Map
             || typeInfo.kind == SymbolKind::Deque  || typeInfo.kind == SymbolKind::Queue
@@ -604,6 +625,11 @@ TypeInfo evaluateExprType(const Expr* expr)
             static const std::set<std::string> elemMethods{
                 "get", "pop", "front", "back", "pop_front", "pop_back", "recv" };
             const std::string& mname = methodCall->method->ident;
+            if (mname == "span" && targetType.kind == SymbolKind::Vector) {
+                TypeInfo sp{ SymbolKind::Span, {}, 0 };
+                sp.typeParams.push_back(containerElemType(targetType));
+                return sp;
+            }
             if (elemMethods.count(mname)) return containerElemType(targetType);
             if (mname == "keys" && targetType.kind == SymbolKind::Map && !targetType.typeParams.empty()) {
                 TypeInfo vec{ SymbolKind::Vector, {}, 0 };
@@ -617,6 +643,15 @@ TypeInfo evaluateExprType(const Expr* expr)
         if (targetType.kind == SymbolKind::Weak && !targetType.typeParams.empty()) return targetType.typeParams[0];
         if (targetType.kind == SymbolKind::String) {
             const std::string& mname = methodCall->method->ident;
+            if (mname == "bytes") {
+                TypeInfo byteTy{ SymbolKind::Int, {}, 0 };
+                byteTy.intBits = 8;
+                byteTy.isUnsigned = true;
+                byteTy.isReadonly = true;
+                TypeInfo sp{ SymbolKind::Span, {}, 0 };
+                sp.typeParams.push_back(byteTy);
+                return sp;
+            }
             if (mname == "substr" || mname == "to_upper" || mname == "to_lower" || mname == "replace" || mname == "trim") {
                 return TypeInfo{ SymbolKind::String, {}, 0, false };
             }
@@ -628,8 +663,21 @@ TypeInfo evaluateExprType(const Expr* expr)
             }
             return result;
         }
-        if (targetType.kind == SymbolKind::Array && methodCall->method->ident == "len") {
-            return TypeInfo{ SymbolKind::Int, {}, 0 };
+        if (targetType.kind == SymbolKind::Array) {
+            const std::string& mname = methodCall->method->ident;
+            if (mname == "len") return TypeInfo{ SymbolKind::Int, {}, 0 };
+            if (mname == "span") {
+                TypeInfo sp{ SymbolKind::Span, {}, 0 };
+                sp.typeParams.push_back(arrayElemType(targetType));
+                return sp;
+            }
+        }
+        if (isSpanType(targetType)) {
+            const std::string& mname = methodCall->method->ident;
+            if (mname == "span") return targetType;
+            TypeInfo res{ SymbolKind::Int, {}, 0 };
+            if (mname == "empty") { res.intBits = 1; res.isUnsigned = true; }
+            return res;
         }
         auto retIt = classMethodReturnTypes.find(targetType.className);
         if (retIt != classMethodReturnTypes.end()) {
@@ -688,6 +736,7 @@ TypeInfo subscriptElemType(const TypeInfo& base)
         return byte;
     }
     if (base.kind == SymbolKind::Array) return arrayElemType(base);
+    if (isSpanType(base)) return spanElemType(base);
     TypeInfo elem{ base.isFloat ? SymbolKind::Float : SymbolKind::Int, {}, 0, base.isFloat };
     elem.intBits = base.intBits;
     elem.isUnsigned = base.isUnsigned;
@@ -826,7 +875,7 @@ static const std::vector<std::pair<std::string, TypeInfo>>& valueFields(const Ty
 
 bool ownsResource(const TypeInfo& type)
 {
-    if (isRefType(type)) return true;
+    if (isRefType(type) || isSpanType(type)) return true;
     if (type.kind == SymbolKind::Array && type.pointerLevel == 0) return ownsResource(arrayElemType(type));
     if (!isClassValueType(type)) return false;
     const auto& fields = valueFields(type);
@@ -1244,6 +1293,10 @@ static void emitDrop(llvm::Value* addr, CleanupKind kind, const TypeInfo* valueT
     auto& b = ctx.builder;
     if (kind == CleanupKind::Ref) {
         b.CreateCall(runtimeFn(ctx, "vlang_release", voidTy(ctx), { ptrTy(ctx) }), { b.CreateLoad(ptrTy(ctx), addr, "drop") });
+    } else if (kind == CleanupKind::Value && valueType && isSpanType(*valueType)) {
+        llvm::Value* ownerPtr = b.CreateStructGEP(vlangSpanType(ctx.context), addr, 2, "span.owner.ptr");
+        llvm::Value* owner = b.CreateLoad(ptrTy(ctx), ownerPtr, "span.owner");
+        b.CreateCall(runtimeFn(ctx, "vlang_release", voidTy(ctx), { ptrTy(ctx) }), { owner });
     } else if (kind == CleanupKind::Value && valueType) {
         callFieldFn(ctx, *valueType, FieldOp::Drop, addr);
     }
@@ -1322,6 +1375,11 @@ llvm::Value* takeOwned(llvm::Value* val, const TypeInfo& type, CodeGenContext& c
     if (llvm::isa<llvm::Constant>(val) && isRefType(type)) return val; // nil 与不朽的字面量
     if (isRefType(type)) {
         ctx.builder.CreateCall(runtimeFn(ctx, "vlang_retain", voidTy(ctx), { ptrTy(ctx) }), { val });
+        return val;
+    }
+    if (isSpanType(type)) {
+        llvm::Value* owner = ctx.builder.CreateExtractValue(val, 2, "span.owner");
+        ctx.builder.CreateCall(runtimeFn(ctx, "vlang_retain", voidTy(ctx), { ptrTy(ctx) }), { owner });
         return val;
     }
     llvm::AllocaInst* tmp = createEntryAlloca(ctx, val->getType(), "tmp.copy");
@@ -1428,6 +1486,11 @@ void emitReplace(llvm::Value* addr, llvm::Value* ownedVal, const TypeInfo& type,
         llvm::Value* old = b.CreateLoad(ptrTy(ctx), addr, "old");
         b.CreateStore(ownedVal, addr);
         b.CreateCall(runtimeFn(ctx, "vlang_release", voidTy(ctx), { ptrTy(ctx) }), { old });
+    } else if (isSpanType(type)) {
+        llvm::Value* ownerPtr = b.CreateStructGEP(vlangSpanType(ctx.context), addr, 2, "span.old.owner.ptr");
+        llvm::Value* oldOwner = b.CreateLoad(ptrTy(ctx), ownerPtr, "span.old.owner");
+        b.CreateStore(ownedVal, addr);
+        b.CreateCall(runtimeFn(ctx, "vlang_release", voidTy(ctx), { ptrTy(ctx) }), { oldOwner });
     } else if (isValueAggregate(type) && ownsResource(type)) {
         llvm::AllocaInst* old = createEntryAlloca(ctx, ownedVal->getType(), "old.value");
         b.CreateStore(b.CreateLoad(ownedVal->getType(), addr), old);
@@ -1450,6 +1513,11 @@ std::string describeType(const TypeInfo& type)
     if (type.kind == SymbolKind::Enum) return name + type.className;
     if (type.kind == SymbolKind::Weak) {
         return "weak " + (type.typeParams.empty() ? std::string("?") : describeType(type.typeParams[0]));
+    }
+    if (type.kind == SymbolKind::Span) {
+        if (type.typeParams.empty()) return "span<?>";
+        const TypeInfo& e = type.typeParams[0];
+        return std::string("span<") + (e.isReadonly ? "readonly " : "") + describeType(e) + ">";
     }
     if (type.isFloat || type.kind == SymbolKind::Float) return name + (type.floatBits == 64 ? "f64" : "float");
     if (type.kind == SymbolKind::Int || type.kind == SymbolKind::Pointer) {
@@ -1549,7 +1617,17 @@ static llvm::Value* convertChecked(const ASTNode& node, const TypeInfo& source, 
     if (!val || !target) return val;
     bool compatible = true;
     if (source.kind != SymbolKind::Invalid) {
-        if (isContainerType(type) || isContainerType(source) || type.kind == SymbolKind::Array || source.kind == SymbolKind::Array) {
+        if (isSpanType(type) || isSpanType(source)) {
+            if (isSpanType(type) && isSpanType(source)) {
+                TypeInfo te = spanElemType(type);
+                TypeInfo se = spanElemType(source);
+                const bool roOk = !se.isReadonly || te.isReadonly;
+                te.isReadonly = se.isReadonly = false;
+                compatible = roOk && sameType(te, se);
+            } else {
+                compatible = false;
+            }
+        } else if (isContainerType(type) || isContainerType(source) || type.kind == SymbolKind::Array || source.kind == SymbolKind::Array) {
             compatible = sameType(type, source);
         } else if (isStringType(type) || isStringType(source)) {
             compatible = isStringType(type) && isStringType(source);

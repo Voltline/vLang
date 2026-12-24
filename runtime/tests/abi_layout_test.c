@@ -53,6 +53,12 @@ FIELD(VlangBuffer, cap, 16);
 FIELD(VlangBuffer, reserved, 24);
 FIELD(VlangBuffer, data, 32);
 
+/* Span view */
+_Static_assert(sizeof(VlangSpan) == 24, "VlangSpan size");
+FIELD(VlangSpan, ptr, 0);
+FIELD(VlangSpan, len, 8);
+FIELD(VlangSpan, owner, 16);
+
 /* Allocator interface */
 FIELD(VlangAllocator, alloc, 0);
 FIELD(VlangAllocator, free, 8);

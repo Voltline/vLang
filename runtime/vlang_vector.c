@@ -131,18 +131,16 @@ void vlang_vector_pop(void* vec, void* out) {
     set_len(v, v->len - 1);
 }
 
-/* The element's slot, for reading or writing in place */
+/* The element's slot, for reading or writing in place (shared with spans) */
 void* vlang_vector_get(void* vec, int64_t index) {
     VlangVector* v = (VlangVector*)vec;
     check_index(index, (int64_t)v->len, "vector");
-    make_unique(v);
     return slot(v, (uint64_t)index);
 }
 
 void vlang_vector_set(void* vec, int64_t index, const void* elem) {
     VlangVector* v = (VlangVector*)vec;
     check_index(index, (int64_t)v->len, "vector");
-    make_unique(v);
     char* s = slot(v, (uint64_t)index);
     char old[64];
     const uint64_t size = v->elem->size;
@@ -171,7 +169,18 @@ void vlang_vector_resize(void* vec, int64_t size, const void* fill) {
     if (size < 0) vlang__panic_index("vector resize", size, (int64_t)v->len);
     uint64_t n = (uint64_t)size;
     if (n < v->len) {
-        make_unique(v);
+        if (v->buf && vlang_refcount(v->buf) > 1) {
+            VlangBuffer* old = buf_of(v);
+            VlangBuffer* b = n ? buffer_new(v->elem, n) : 0;
+            uint64_t size = v->elem->size;
+            for (uint64_t i = 0; i < n; i++) elem_copy(v->elem, b->data + i * size, old->data + i * size);
+            if (b) b->len = n;
+            vlang_release(old);
+            v->buf = b;
+            v->cap = b ? b->cap : 0;
+            v->len = n;
+            return;
+        }
         for (uint64_t i = n; i < v->len; i++) elem_drop(v->elem, slot(v, i));
     } else if (n > v->len) {
         grow_for(v, n);
@@ -225,4 +234,33 @@ void vlang_vector_erase(void* vec, int64_t index) {
     __builtin_memset(slot(v, v->len - 1), 0, (size_t)size);
     set_len(v, v->len - 1);
     if (deferred) v->elem->drop(old);
+}
+
+void vlang_vector_span(void* vec, int64_t pos, int64_t count, VlangSpan* out) {
+    VlangVector* v = (VlangVector*)vec;
+    if (pos < 0 || count < 0 || (uint64_t)pos > v->len || (uint64_t)count > v->len - (uint64_t)pos) {
+        vlang__panic_index("vector span", pos + count, (int64_t)v->len);
+    }
+    if (count == 0 || !v->buf) {
+        out->ptr = 0;
+        out->len = 0;
+        out->owner = 0;
+        return;
+    }
+    vlang_retain(v->buf);
+    out->ptr = buf_of(v)->data + (uint64_t)pos * v->elem->size;
+    out->len = (uint64_t)count;
+    out->owner = v->buf;
+}
+
+void* vlang_vector_from_span(const VlangType* elem, const void* ptr, uint64_t len) {
+    VlangVector* v = (VlangVector*)vlang_vector_create(elem);
+    if (len > 0 && ptr) {
+        own_buffer(v, len);
+        uint64_t size = elem->size;
+        const char* src = (const char*)ptr;
+        for (uint64_t i = 0; i < len; i++) elem_copy(elem, slot(v, i), src + i * size);
+        set_len(v, len);
+    }
+    return v;
 }

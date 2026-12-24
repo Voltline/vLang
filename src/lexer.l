@@ -150,6 +150,7 @@ ident {letter}({letter}|[0-9])*
 "deque"     { return genericKeyword(DEQUE); }
 "queue"     { return genericKeyword(QUEUE); }
 "channel"   { return genericKeyword(CHANNEL); }
+"span"      { return genericKeyword(SPAN_KW); }
 "spawn"     { updateLocationAndColumn(); return SPAWN; }
 "defer"     { updateLocationAndColumn(); return DEFER; }
 "try"       { updateLocationAndColumn(); return TRY; }

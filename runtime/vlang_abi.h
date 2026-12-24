@@ -140,6 +140,14 @@ typedef struct VlangBuffer {
     char             data[];
 } VlangBuffer;
 
+/* ===== Spans (borrowed views, Phase 3) ===== */
+
+typedef struct VlangSpan {
+    void*    ptr;
+    uint64_t len;
+    void*    owner;
+} VlangSpan;
+
 /* ===== Built-in slot types ===== */
 
 extern const VlangType vlang_type_plain1, vlang_type_plain2, vlang_type_plain4, vlang_type_plain8;

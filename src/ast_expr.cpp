@@ -404,6 +404,23 @@ llvm::Value* ArraySubscriptExpr::getAddress(CodeGenContext& ctx) const
     if (!base) return nullptr;
 
     if (isContainerType(type)) return emitElementPointer(base, type, indices[0], ctx);
+    if (isSpanType(type)) {
+        llvm::Value* dataPtr = b.CreateExtractValue(base, 0, "span.ptr");
+        llvm::Value* spanLen = b.CreateExtractValue(base, 1, "span.len");
+        llvm::Function* fn = b.GetInsertBlock()->getParent();
+        llvm::Value* oob = b.CreateICmpUGE(indices[0], spanLen, "span.oob");
+        auto* failBB = llvm::BasicBlock::Create(ctx.context, "span.oob.fail", fn);
+        auto* okBB = llvm::BasicBlock::Create(ctx.context, "span.oob.ok", fn);
+        b.CreateCondBr(oob, failBB, okBB);
+        b.SetInsertPoint(failBB);
+        std::string msg = sourceFileName(fileId) + ":" + std::to_string(lineno) + ":" + std::to_string(column) + ": span 下标越界";
+        b.CreateCall(runtimeFn(ctx, "vlang_panic", b.getVoidTy(), { b.getPtrTy() }),
+                     { b.CreateGlobalString(msg, ".span.oob") });
+        b.CreateUnreachable();
+        b.SetInsertPoint(okBB);
+        llvm::Type* elemTy = typeInfoToLLVMValueType(spanElemType(type), ctx.context);
+        return b.CreateGEP(elemTy, dataPtr, { indices[0] }, "span.elem");
+    }
     // new T[n] 返回的堆指针
     if (type.kind == SymbolKind::Pointer && type.pointerLevel > 0) {
         llvm::Type* elemTy = typeInfoToLLVMValueType(subscriptElemType(type), ctx.context);
@@ -586,6 +603,22 @@ static llvm::Value* emitContainerMethod(const MethodCallExpr& call, const TypeIn
         llvm::Value* vec = b.CreateCall(fn, { container }, "map.keys");
         return trackOwned(vec, evaluateExprType(&call), ctx);
     }
+    if (name == "span" && type.kind == SymbolKind::Vector) {
+        llvm::Value* pos = b.getInt64(0);
+        llvm::Value* count = nullptr;
+        if (argCount == 0) {
+            count = b.CreateCall(ctx.module.getFunction("vlang_vector_len"), { container }, "vec.len");
+        } else {
+            pos = castValueToType(arg(0)->codeGen(ctx), b.getInt64Ty(), ctx);
+            count = castValueToType(arg(1)->codeGen(ctx), b.getInt64Ty(), ctx);
+        }
+        llvm::StructType* spanTy = vlangSpanType(ctx.context);
+        llvm::AllocaInst* out = createEntryAlloca(ctx, spanTy, "vec.span");
+        b.CreateCall(runtimeFn(ctx, "vlang_vector_span", b.getVoidTy(),
+                               { b.getPtrTy(), b.getInt64Ty(), b.getInt64Ty(), b.getPtrTy() }),
+                     { container, pos, count, out });
+        return trackOwned(b.CreateLoad(spanTy, out, "span.val"), evaluateExprType(&call), ctx);
+    }
     if (name == "get" || name == "set" || name == "contains" || name == "erase") {
         llvm::Value* index = emitIndex(arg(0), type, ctx);
         if (!index) return nullptr;
@@ -630,6 +663,14 @@ static llvm::Value* emitStringMethod(const MethodCallExpr& call, CodeGenContext&
     std::vector<llvm::Value*> values{ self };
     if (!emitArguments(call, call.args.get(), params, values, ctx, false)) return nullptr;
 
+    if (name == "bytes") {
+        auto& b = ctx.builder;
+        llvm::StructType* spanTy = vlangSpanType(ctx.context);
+        llvm::AllocaInst* out = createEntryAlloca(ctx, spanTy, "str.bytes");
+        b.CreateCall(runtimeFn(ctx, "vlang_string_bytes", b.getVoidTy(), { b.getPtrTy(), b.getPtrTy() }),
+                     { self, out });
+        return trackOwned(b.CreateLoad(spanTy, out, "bytes.val"), evaluateExprType(&call), ctx);
+    }
     if (name == "len") return stringLen(self, ctx);
     const TypeInfo resultType = evaluateExprType(&call);
     if (isStringType(resultType)) return callStringFn("vlang_string_" + name, values, ctx);
@@ -660,8 +701,87 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
     if (fieldCallee) return emitValueCall(*this, fieldCallee.get(), args.get(), ctx);
 
     const TypeInfo type = evaluateExprType(target.get());
-    if (type.kind == SymbolKind::Array && method->ident == "len") {
-        return ctx.builder.getInt32(type.dims.empty() ? 0 : static_cast<uint32_t>(type.dims[0]));
+    if (type.kind == SymbolKind::Array) {
+        auto& b = ctx.builder;
+        if (method->ident == "len") {
+            return b.getInt32(type.dims.empty() ? 0 : static_cast<uint32_t>(type.dims[0]));
+        }
+        if (method->ident == "span") {
+            const uint64_t arrLen = type.dims.empty() ? 0 : static_cast<uint64_t>(type.dims[0]);
+            const size_t argCount = args ? args->args.size() : 0;
+            llvm::Value* pos = argCount == 2 ? castValueToType(args->args[0]->codeGen(ctx), b.getInt64Ty(), ctx) : b.getInt64(0);
+            llvm::Value* count = argCount == 2 ? castValueToType(args->args[1]->codeGen(ctx), b.getInt64Ty(), ctx) : b.getInt64(arrLen);
+            if (argCount == 2) {
+                llvm::Function* fn = b.GetInsertBlock()->getParent();
+                llvm::Value* badPos = b.CreateICmpUGT(pos, b.getInt64(arrLen));
+                llvm::Value* rem = b.CreateSub(b.getInt64(arrLen), pos);
+                llvm::Value* badCnt = b.CreateICmpUGT(count, rem);
+                llvm::Value* bad = b.CreateOr(badPos, badCnt, "arr.span.oob");
+                auto* failBB = llvm::BasicBlock::Create(ctx.context, "span.oob.fail", fn);
+                auto* okBB = llvm::BasicBlock::Create(ctx.context, "span.oob.ok", fn);
+                b.CreateCondBr(bad, failBB, okBB);
+                b.SetInsertPoint(failBB);
+                b.CreateCall(runtimeFn(ctx, "vlang_panic", b.getVoidTy(), { b.getPtrTy() }),
+                             { b.CreateGlobalString("array span out of bounds", ".span.oob") });
+                b.CreateUnreachable();
+                b.SetInsertPoint(okBB);
+            }
+            llvm::Value* ownerObj = nullptr;
+            llvm::Value* arrAddr = emitAddress(target.get(), ctx, &ownerObj);
+            if (!arrAddr) return nullptr;
+            if (ownerObj) {
+                b.CreateCall(runtimeFn(ctx, "vlang_retain", b.getVoidTy(), { b.getPtrTy() }), { ownerObj });
+            } else {
+                ownerObj = llvm::ConstantPointerNull::get(b.getPtrTy());
+            }
+            llvm::Type* elemTy = typeInfoToLLVMValueType(arrayElemType(type), ctx.context);
+            llvm::Value* dataPtr = b.CreateGEP(elemTy, arrAddr, { pos }, "arr.span.ptr");
+            llvm::StructType* spanTy = vlangSpanType(ctx.context);
+            llvm::Value* sp = llvm::UndefValue::get(spanTy);
+            sp = b.CreateInsertValue(sp, dataPtr, 0);
+            sp = b.CreateInsertValue(sp, count, 1);
+            sp = b.CreateInsertValue(sp, ownerObj, 2);
+            return trackOwned(sp, evaluateExprType(this), ctx);
+        }
+    }
+    if (isSpanType(type)) {
+        auto& b = ctx.builder;
+        llvm::Value* sp = target->codeGen(ctx);
+        if (!sp) return nullptr;
+        llvm::Value* spLen = b.CreateExtractValue(sp, 1, "span.len");
+        if (method->ident == "len") return b.CreateTrunc(spLen, b.getInt32Ty());
+        if (method->ident == "empty") return b.CreateICmpEQ(spLen, b.getInt64(0));
+        if (method->ident == "span") {
+            const size_t argCount = args ? args->args.size() : 0;
+            llvm::Value* pos = argCount == 2 ? castValueToType(args->args[0]->codeGen(ctx), b.getInt64Ty(), ctx) : b.getInt64(0);
+            llvm::Value* count = argCount == 2 ? castValueToType(args->args[1]->codeGen(ctx), b.getInt64Ty(), ctx) : spLen;
+            if (argCount == 2) {
+                llvm::Function* fn = b.GetInsertBlock()->getParent();
+                llvm::Value* badPos = b.CreateICmpUGT(pos, spLen);
+                llvm::Value* rem = b.CreateSub(spLen, pos);
+                llvm::Value* badCnt = b.CreateICmpUGT(count, rem);
+                llvm::Value* bad = b.CreateOr(badPos, badCnt, "subspan.oob");
+                auto* failBB = llvm::BasicBlock::Create(ctx.context, "span.oob.fail", fn);
+                auto* okBB = llvm::BasicBlock::Create(ctx.context, "span.oob.ok", fn);
+                b.CreateCondBr(bad, failBB, okBB);
+                b.SetInsertPoint(failBB);
+                b.CreateCall(runtimeFn(ctx, "vlang_panic", b.getVoidTy(), { b.getPtrTy() }),
+                             { b.CreateGlobalString("span subslice out of bounds", ".span.oob") });
+                b.CreateUnreachable();
+                b.SetInsertPoint(okBB);
+            }
+            llvm::Value* spPtr = b.CreateExtractValue(sp, 0, "span.ptr");
+            llvm::Value* spOwner = b.CreateExtractValue(sp, 2, "span.owner");
+            b.CreateCall(runtimeFn(ctx, "vlang_retain", b.getVoidTy(), { b.getPtrTy() }), { spOwner });
+            llvm::Type* elemTy = typeInfoToLLVMValueType(spanElemType(type), ctx.context);
+            llvm::Value* newPtr = b.CreateGEP(elemTy, spPtr, { pos }, "subspan.ptr");
+            llvm::StructType* spanTy = vlangSpanType(ctx.context);
+            llvm::Value* res = llvm::UndefValue::get(spanTy);
+            res = b.CreateInsertValue(res, newPtr, 0);
+            res = b.CreateInsertValue(res, count, 1);
+            res = b.CreateInsertValue(res, spOwner, 2);
+            return trackOwned(res, type, ctx);
+        }
     }
     if (isContainerType(type)) return emitContainerMethod(*this, type, ctx);
     if (isStringType(type)) return emitStringMethod(*this, ctx);
@@ -824,7 +944,16 @@ llvm::Value* CastExpr::codeGen(CodeGenContext& ctx) const
     }
     llvm::Value* src = value->codeGen(ctx);
     if (!src) return nullptr;
-    return castTypedValue(src, evaluateExprType(value.get()), targetType, ctx);
+    const TypeInfo srcType = evaluateExprType(value.get());
+    if (targetType.kind == SymbolKind::String && isSpanType(srcType)) {
+        auto& b = ctx.builder;
+        llvm::Value* dataPtr = b.CreateExtractValue(src, 0, "bytes.ptr");
+        llvm::Value* len = b.CreateExtractValue(src, 1, "bytes.len");
+        llvm::Value* str = b.CreateCall(runtimeFn(ctx, "vlang_string_new", b.getPtrTy(), { b.getPtrTy(), b.getInt64Ty() }),
+                                        { dataPtr, len }, "str.from_bytes");
+        return trackOwned(str, targetType, ctx);
+    }
+    return castTypedValue(src, srcType, targetType, ctx);
 }
 
 // ===== new 表达式 =====
@@ -954,6 +1083,17 @@ llvm::Value* ContainerInitExpr::codeGen(CodeGenContext& ctx) const
 
     if (argCount == 0) {
         return trackOwned(createContainer(type, ctx), type, ctx);
+    }
+
+    if (type.kind == SymbolKind::Vector && argCount == 1 && isSpanType(evaluateExprType(args->args[0].get()))) {
+        llvm::Value* sp = args->args[0]->codeGen(ctx);
+        if (!sp) return nullptr;
+        llvm::Value* ptr = b.CreateExtractValue(sp, 0, "span.ptr");
+        llvm::Value* len = b.CreateExtractValue(sp, 1, "span.len");
+        llvm::Value* vec = b.CreateCall(
+            runtimeFn(ctx, "vlang_vector_from_span", b.getPtrTy(), { b.getPtrTy(), b.getPtrTy(), b.getInt64Ty() }),
+            { elemDescriptor(elem, ctx), ptr, len }, "vec.from_span");
+        return trackOwned(vec, type, ctx);
     }
 
     if (type.kind == SymbolKind::Vector || type.kind == SymbolKind::Deque) {

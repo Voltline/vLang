@@ -70,6 +70,9 @@ void*   vlang_vector_front(void* vec);
 void*   vlang_vector_back(void* vec);
 void    vlang_vector_insert(void* vec, int64_t index, const void* elem);
 void    vlang_vector_erase(void* vec, int64_t index);
+void    vlang_vector_span(void* vec, int64_t pos, int64_t count, VlangSpan* out);
+void*   vlang_vector_from_span(const VlangType* elem, const void* ptr, uint64_t len);
+void    vlang_string_bytes(void* s, VlangSpan* out);
 
 /* ===== Map ===== */
 void*   vlang_map_create(const VlangType* key, const VlangType* val);

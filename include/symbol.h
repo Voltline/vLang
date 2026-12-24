@@ -24,13 +24,14 @@ enum class SymbolKind {
     Queue,
     Channel,
     Weak,       // weak T：typeParams[0] 为 T
+    Span,       // span<T> / span<readonly T>：只借用视图，typeParams[0] 为 T
     Function,
     Program,
     Invalid
 };
 
 const char* const SymbolName[] {
-    "Int", "Float", "String", "Enum", "Array", "Pointer", "Class", "Vector", "Map", "Deque", "Queue", "Channel", "Weak", "Function", "Program", "Invalid"
+    "Int", "Float", "String", "Enum", "Array", "Pointer", "Class", "Vector", "Map", "Deque", "Queue", "Channel", "Weak", "Span", "Function", "Program", "Invalid"
 };
 
 struct TypeInfo
@@ -94,6 +95,7 @@ struct SymbolInfo
     int declLine = 0;
     int declCol = 0;
     int declEndCol = 0;
+    class Scope* spanOriginScope = nullptr; // 若 span 指向局部定长数组，记录该数组的作用域以检查生命周期
     
     SymbolInfo(SymbolKind kind, const std::string& name);
     SymbolInfo(const std::string& name, const TypeInfo& type);
