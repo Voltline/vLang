@@ -308,6 +308,10 @@ struct ClassDecl: public ASTNode
     std::unique_ptr<IdentExpr> baseClass; // Nullable
     std::vector<std::unique_ptr<FieldDecl>> fields;
     std::vector<std::unique_ptr<MethodDecl>> methods;
+    bool isStruct = false;
+    bool isUnion = false;
+    bool isPacked = false;
+    uint64_t customAlign = 0;
     std::vector<std::unique_ptr<CtorDecl>> ctors;
     std::unique_ptr<DtorDecl> dtor;
 
@@ -712,6 +716,22 @@ struct MethodCallExpr: public Expr
     std::unique_ptr<Expr> fieldCallee; // 调用存放在字段中的函数值时，指向该字段（此时 target 为空）
 
     MethodCallExpr(std::unique_ptr<Expr> target, std::unique_ptr<IdentExpr> method, std::unique_ptr<ArgList> args);
+
+    void print(int indent = 0) const override;
+
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+// 结构体/联合体/枚举变体具名构造表达式: Vec3(x: 1.0, y: 2.0), mod.Vec3(x: 1.0)
+struct StructInitExpr: public Expr
+{
+    std::unique_ptr<Expr> target; // 可为空（如 Vec3(...)），非空时为模块或枚举名（如 mod.Vec3(...)）
+    std::string name;
+    std::vector<std::pair<std::string, std::unique_ptr<Expr>>> fields;
+    TypeInfo resolvedType;
+
+    StructInitExpr(std::unique_ptr<Expr> target, std::string name,
+                   std::vector<std::pair<std::string, std::unique_ptr<Expr>>> fields);
 
     void print(int indent = 0) const override;
 

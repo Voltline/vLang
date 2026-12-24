@@ -1,0 +1,8 @@
+vec3: 1.0 2.0 10.0 28.0
+zero: 0.0 0.0 5.0 0.0
+vec_struct: 9.0 1.0 1.0
+managed: origin moved 3.000000 p1
+packed: 14 1 12
+aligned: 16 16
+union: 3f800000 4 4 0
+union2: 2.0

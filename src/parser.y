@@ -172,6 +172,8 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
     Func* nestedFuncStmt; // 嵌套函数定义语句
     std::vector<std::unique_ptr<Expr>>* exprList;
     std::vector<TypeInfo>* typeList;
+    std::vector<std::pair<std::string, std::unique_ptr<Expr>>>* namedArgs;
+    std::pair<std::string, std::unique_ptr<Expr>>* namedArg;
     SelectCase* selectCase;
     std::vector<std::unique_ptr<SelectCase>>* selectCaseList;
 }
@@ -187,7 +189,9 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %type <num> comptime_cond
 %type <stmt> top_const_decl
 %type <typeInfo> opt_return_type
-%type <classDecl> class_def
+%type <classDecl> class_def struct_def union_def
+%type <namedArgs> named_arg_list
+%type <namedArg> named_arg
 %type <classMembers> class_member_list class_member
 %type <fieldDecl> field_decl
 %type <methodDecl> method_decl
@@ -232,7 +236,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %token <num> CHAR_LITERAL
 %token <ident> IDENT
 
-%token FUNC EXTERN LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT CASE DEFAULT
+%token FUNC EXTERN LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE SIZEOF_KW ALIGNOF_KW OFFSETOF_KW
 %token VECTOR MAP DEQUE QUEUE CHANNEL SPAWN IN WEAK
 %token FSTR_BEGIN FSTR_OPEN FSTR_CLOSE FSTR_END
@@ -315,6 +319,16 @@ top_level_item
         $$->enums.push_back(std::unique_ptr<EnumDecl>($1));
     }
     | class_def
+    {
+        $$ = new TopLevelAggregate();
+        $$->classes.push_back(std::unique_ptr<ClassDecl>($1));
+    }
+    | struct_def
+    {
+        $$ = new TopLevelAggregate();
+        $$->classes.push_back(std::unique_ptr<ClassDecl>($1));
+    }
+    | union_def
     {
         $$ = new TopLevelAggregate();
         $$->classes.push_back(std::unique_ptr<ClassDecl>($1));
@@ -518,6 +532,42 @@ class_def:
         delete $2;
         delete $4;
         delete $6;
+    }
+    ;
+
+struct_def:
+    STRUCT_KW IDENT LBRACE class_member_list RBRACE
+    {
+        $$ = at(@1, new ClassDecl(std::make_unique<IdentExpr>(*$2), nullptr, std::move($4->fields), std::move($4->methods), std::move($4->ctors), std::move($4->dtor)));
+        $$->isStruct = true;
+        delete $2;
+        delete $4;
+    }
+    | AT_PACKED struct_def
+    {
+        $$ = $2;
+        $$->isPacked = true;
+    }
+    | AT_ALIGN LPAREN NUMBER RPAREN struct_def
+    {
+        $$ = $5;
+        $$->customAlign = static_cast<uint64_t>($3);
+    }
+    ;
+
+union_def:
+    UNION_KW IDENT LBRACE class_member_list RBRACE
+    {
+        $$ = at(@1, new ClassDecl(std::make_unique<IdentExpr>(*$2), nullptr, std::move($4->fields), std::move($4->methods), std::move($4->ctors), std::move($4->dtor)));
+        $$->isStruct = true;
+        $$->isUnion = true;
+        delete $2;
+        delete $4;
+    }
+    | AT_ALIGN LPAREN NUMBER RPAREN union_def
+    {
+        $$ = $5;
+        $$->customAlign = static_cast<uint64_t>($3);
     }
     ;
 
@@ -1163,6 +1213,21 @@ expr:
             $$ = at(@2, new ValueCallExpr(std::unique_ptr<Expr>($1), std::move(args)));
         }
     }
+    | expr LPAREN named_arg_list opt_comma RPAREN
+    {
+        if (auto* ident = dynamic_cast<IdentExpr*>($1)) {
+            $$ = at(@$, new StructInitExpr(nullptr, ident->ident, std::move(*$3)));
+            delete $1;
+        } else if (auto* member = dynamic_cast<MemberAccessExpr*>($1)) {
+            $$ = at(@$, new StructInitExpr(std::move(member->target), member->member->ident, std::move(*$3)));
+            delete $1;
+        } else {
+            reportErrorAt("语法分析", @1.first_line, @1.first_column, "具名构造目标必须是结构体、联合体或枚举类型名");
+            $$ = at(@$, new StructInitExpr(nullptr, "", std::move(*$3)));
+            delete $1;
+        }
+        delete $3;
+    }
     | SUPER LPAREN opt_args RPAREN
     {
         $$ = at(@1, new SuperCallExpr("", std::unique_ptr<ArgList>($3)));
@@ -1289,6 +1354,29 @@ fstring_parts:
     ;
 
 opt_comma: %empty | COMMA ;
+
+named_arg:
+    IDENT COLON expr
+    {
+        $$ = new std::pair<std::string, std::unique_ptr<Expr>>(*$1, std::unique_ptr<Expr>($3));
+        delete $1;
+    }
+    ;
+
+named_arg_list:
+    named_arg
+    {
+        $$ = new std::vector<std::pair<std::string, std::unique_ptr<Expr>>>();
+        $$->push_back(std::move(*$1));
+        delete $1;
+    }
+    | named_arg_list COMMA named_arg
+    {
+        $$ = $1;
+        $$->push_back(std::move(*$3));
+        delete $3;
+    }
+    ;
 
 dim_list:
     NUMBER

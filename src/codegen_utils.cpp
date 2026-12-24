@@ -103,6 +103,26 @@ llvm::Type* buildArrayType(llvm::Type* elementType, const std::vector<int>& dims
 }
 
 std::unordered_map<std::string, std::vector<int64_t>> enumValidValues;
+std::unordered_set<std::string> structTypeNames;
+std::unordered_set<std::string> unionTypeNames;
+std::unordered_map<std::string, bool> structPackedMap;
+std::unordered_map<std::string, uint64_t> structAlignMap;
+
+llvm::Value* emitStructZeroInit(const ASTNode& node, const std::string& structName, CodeGenContext& ctx)
+{
+    llvm::StructType* sty = classStructTypes[structName];
+    if (!sty) {
+        node.reportError("无法找到结构体布局：" + structName);
+        return nullptr;
+    }
+    TypeInfo stType{ SymbolKind::Class, {}, 0, false, structName };
+    llvm::AllocaInst* slot = createEntryAlloca(ctx, sty, structName + ".zero");
+    if (auto it = structAlignMap.find(structName); it != structAlignMap.end() && it->second > 0) {
+        slot->setAlignment(llvm::Align(it->second));
+    }
+    emitDefaultInit(slot, stType, ctx, true);
+    return trackOwned(ctx.builder.CreateLoad(sty, slot, structName + ".val"), stType, ctx);
+}
 
 llvm::Value* emitEnumCast(const ASTNode& node, const SymbolInfo* enumSym, const ArgList* args, CodeGenContext& ctx)
 {
@@ -427,6 +447,7 @@ TypeInfo evaluateExprType(const Expr* expr)
     if (auto* list = dynamic_cast<const ListExpr*>(expr)) return list->type;
     if (auto* cinit = dynamic_cast<const ContainerInitExpr*>(expr)) return cinit->type;
     if (auto* castExpr = dynamic_cast<const CastExpr*>(expr)) return castExpr->targetType;
+    if (auto* sinit = dynamic_cast<const StructInitExpr*>(expr)) return sinit->resolvedType;
     if (dynamic_cast<const LayoutQueryExpr*>(expr)) {
         TypeInfo usizeTy{ SymbolKind::Int, {}, 0 };
         usizeTy.intBits = 64;
@@ -571,6 +592,9 @@ TypeInfo evaluateExprType(const Expr* expr)
     if (auto methodCall = dynamic_cast<const MethodCallExpr*>(expr)) {
         if (methodCall->function) {
             if (methodCall->function->kind == SymbolKind::Enum) return typeInfoFromSymbol(methodCall->function);
+            if (methodCall->function->kind == SymbolKind::Class && structTypeNames.count(methodCall->function->className)) {
+                return TypeInfo{ SymbolKind::Class, {}, 0, false, methodCall->function->className };
+            }
             return methodCall->function->returnType;
         }
         if (methodCall->fieldCallee) return evaluateExprType(methodCall->fieldCallee.get()).typeParams[0];
@@ -618,6 +642,9 @@ TypeInfo evaluateExprType(const Expr* expr)
         if (SymbolInfo* sym = identSymbol(funcCall->name.get())) {
             if (sym->kind == SymbolKind::Function) return sym->returnType;
             if (sym->kind == SymbolKind::Enum) return typeInfoFromSymbol(sym);
+            if (sym->kind == SymbolKind::Class && structTypeNames.count(sym->className)) {
+                return TypeInfo{ SymbolKind::Class, {}, 0, false, sym->className };
+            }
             TypeInfo callee = typeInfoFromSymbol(sym);
             if (isFuncValueType(callee)) return callee.typeParams[0];
         }

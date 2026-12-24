@@ -1,0 +1,83 @@
+// Phase 3 Step 3: struct、union、@packed、@align、具名构造、受管字段与容器存放
+
+struct Vec3 {
+    let x: f32;
+    let y: f32;
+    let z: f32;
+
+    func dot(o: Vec3) -> f32 {
+        return this.x * o.x + this.y * o.y + this.z * o.z;
+    }
+
+    func scale(k: f32) {
+        this.x *= k;
+        this.y *= k;
+        this.z *= k;
+    }
+}
+
+struct NamedPoint {
+    let label: string;
+    let pos: Vec3;
+    let tags: vector<string>;
+}
+
+@packed
+struct EthHeader {
+    let dst: [6]u8;
+    let src: [6]u8;
+    let ethertype: u16;
+}
+
+@align(16)
+struct Aligned4 {
+    let v: i32;
+}
+
+union Bits {
+    let f: f32;
+    let u: u32;
+}
+
+func mutate_param(v: Vec3) -> f32 {
+    v.scale(10.0);
+    return v.x;
+}
+
+func main() {
+    // 具名构造与值语义复制
+    let a = Vec3(x: 1.0, y: 2.0, z: 3.0);
+    let b = a;
+    b.scale(2.0);
+    let mutated = mutate_param(a);
+    println(f"vec3: {a.x:.1f} {b.x:.1f} {mutated:.1f} {a.dot(b):.1f}");
+
+    // 零值初始化与省略字段
+    let origin: Vec3;
+    let partial = Vec3(z: 5.0);
+    let empty = Vec3();
+    println(f"zero: {origin.x:.1f} {partial.x:.1f} {partial.z:.1f} {empty.y:.1f}");
+
+    // 容器中连续存放 struct 并原地修改
+    let pts: vector<Vec3> = [a, b];
+    pts[0].x = 9.0;
+    pts[1].scale(0.5);
+    println(f"vec_struct: {pts[0].x:.1f} {pts[1].x:.1f} {a.x:.1f}");
+
+    // 含受管字段的 struct（自动 retain / release / 复制独立性）
+    let np1 = NamedPoint(label: "origin", pos: Vec3(x: 3.0, y: 4.0));
+    np1.tags.push("p1");
+    let np2 = np1;
+    np2.label = "moved";
+    println("managed:", np1.label, np2.label, np1.pos.x, np2.tags[0]);
+
+    // @packed 与 @align 布局
+    println("packed:", sizeof(EthHeader), alignof(EthHeader), offsetof(EthHeader, ethertype));
+    println("aligned:", sizeof(Aligned4), alignof(Aligned4));
+
+    // union 按位重解释（IEEE-754 1.0f == 0x3F800000）
+    let bits = Bits(f: 1.0);
+    println(f"union: {bits.u:08x} {sizeof(Bits)} {alignof(Bits)} {offsetof(Bits, u)}");
+    bits.u = 0x40000000; // 2.0f
+    println(f"union2: {bits.f:.1f}");
+}

@@ -2,10 +2,18 @@
 #include "ast.h"
 #include <functional>
 #include <unordered_map>
+#include <unordered_set>
 
 // 枚举类型的所有合法整数取值（用于运行期整数到枚举的显式转换校验）
 extern std::unordered_map<std::string, std::vector<int64_t>> enumValidValues;
 llvm::Value* emitEnumCast(const ASTNode& node, const SymbolInfo* enumSym, const ArgList* args, CodeGenContext& ctx);
+
+// struct / union 元数据
+extern std::unordered_set<std::string> structTypeNames; // struct 与 union 均为值类型（pointerLevel == 0）
+extern std::unordered_set<std::string> unionTypeNames;
+extern std::unordered_map<std::string, bool> structPackedMap;
+extern std::unordered_map<std::string, uint64_t> structAlignMap;
+llvm::Value* emitStructZeroInit(const ASTNode& node, const std::string& structName, CodeGenContext& ctx);
 
 // ===== 代码生成工具函数 =====
 llvm::Type* buildArrayType(llvm::Type* elementType, const std::vector<int>& dims);

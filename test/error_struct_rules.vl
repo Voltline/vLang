@@ -1,0 +1,21 @@
+// Phase 3 Step 3: struct/union 语义规则报错测试
+
+@packed
+struct BadPacked {
+    let s: string;
+}
+
+union BadUnion {
+    let s: string;
+}
+
+struct Good {
+    let x: int;
+}
+
+func main() {
+    let a = new Good();
+    let b = Good(1);
+    let c: weak Good;
+    println(a, b, c);
+}

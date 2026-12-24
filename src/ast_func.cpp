@@ -125,6 +125,9 @@ llvm::Value* FuncCallExpr::codeGen(CodeGenContext& ctx) const
         return nullptr;
     }
     if (function->kind == SymbolKind::Enum) return emitEnumCast(*this, function, args.get(), ctx);
+    if (function->kind == SymbolKind::Class && structTypeNames.count(function->className)) {
+        return emitStructZeroInit(*this, function->className, ctx);
+    }
     if (function->kind != SymbolKind::Function) return emitValueCall(*this, name.get(), args.get(), ctx);
     return emitCall(*this, function, args.get(), ctx);
 }

@@ -1,0 +1,5 @@
+@packed struct 不能包含字符串、引用或容器等受管字段：s
+union 不能包含字符串、引用或容器等受管字段：s
+struct/union 是值类型，请直接写作 Good(...) 构造，无需 new
+struct/union 构造必须使用具名字段
+weak 只能用于 class 引用类型

@@ -209,16 +209,44 @@ void ClassDecl::declareMembers(CodeGenContext& ctx) const
     const std::string& className = name->ident;
     std::vector<llvm::Type*> fieldTypes;
     std::vector<std::string> fieldNames;
-    for (const auto& [fieldName, fieldType] : classFieldLayouts[className]) {
-        llvm::Type* type = typeInfoToLLVMValueType(fieldType, ctx.context);
-        if (!type) {
-            reportError("无法为字段生成类型：" + fieldName);
-            return;
+    const auto& dl = ctx.module.getDataLayout();
+    if (isUnion) {
+        uint64_t maxSize = 1, maxAlign = 1;
+        for (const auto& [fieldName, fieldType] : classFieldLayouts[className]) {
+            llvm::Type* type = typeInfoToLLVMValueType(fieldType, ctx.context);
+            if (!type) { reportError("无法为字段生成类型：" + fieldName); return; }
+            uint64_t sz = dl.getTypeAllocSize(type);
+            uint64_t al = dl.getABITypeAlign(type).value();
+            if (sz > maxSize) maxSize = sz;
+            if (al > maxAlign) maxAlign = al;
+            fieldNames.push_back(fieldName);
         }
-        fieldTypes.push_back(type);
-        fieldNames.push_back(fieldName);
+        if (customAlign > maxAlign) maxAlign = customAlign;
+        uint64_t totalSize = ((maxSize + maxAlign - 1) / maxAlign) * maxAlign;
+        uint64_t unit = maxAlign >= 8 ? 8 : maxAlign >= 4 ? 4 : maxAlign >= 2 ? 2 : 1;
+        llvm::Type* unitTy = llvm::Type::getIntNTy(ctx.context, static_cast<unsigned>(unit * 8));
+        fieldTypes.push_back(llvm::ArrayType::get(unitTy, totalSize / unit));
+        classStructTypes[className]->setBody(fieldTypes, false);
+    } else {
+        for (const auto& [fieldName, fieldType] : classFieldLayouts[className]) {
+            llvm::Type* type = typeInfoToLLVMValueType(fieldType, ctx.context);
+            if (!type) {
+                reportError("无法为字段生成类型：" + fieldName);
+                return;
+            }
+            fieldTypes.push_back(type);
+            fieldNames.push_back(fieldName);
+        }
+        classStructTypes[className]->setBody(fieldTypes, isPacked);
+        if (customAlign > 0) {
+            uint64_t curSize = dl.getTypeAllocSize(classStructTypes[className]);
+            uint64_t padded = ((curSize + customAlign - 1) / customAlign) * customAlign;
+            if (padded > curSize) {
+                fieldTypes.push_back(llvm::ArrayType::get(llvm::Type::getInt8Ty(ctx.context), padded - curSize));
+                classStructTypes[className]->setBody(fieldTypes, isPacked);
+            }
+        }
     }
-    classStructTypes[className]->setBody(fieldTypes, false);
 
     llvm::Type* voidTy = ctx.builder.getVoidTy();
     for (const auto& ctor : ctors) {

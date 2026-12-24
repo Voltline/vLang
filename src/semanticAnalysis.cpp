@@ -417,11 +417,23 @@ void SemanticAnalyzer::declareModule(Program& module)
     for (auto& cls : module.classes) {
         const std::string shortName = cls->name->ident;
         cls->scope = currentScope;
-        if (cls->dtor && cls->dtor->name->ident != shortName) {
+        if (cls->isStruct) {
+            if (!cls->ctors.empty()) reportError(*cls->ctors[0], "struct/union 不支持构造函数，请使用具名构造或普通函数");
+            if (cls->dtor) reportError(*cls->dtor, "struct/union 不支持析构函数");
+            if (cls->customAlign > 0 && (cls->customAlign & (cls->customAlign - 1)) != 0) {
+                reportError(*cls, "@align 的对齐值必须是 2 的幂");
+            }
+        } else if (cls->dtor && cls->dtor->name->ident != shortName) {
             reportError(*cls->dtor, "析构函数名称必须与类名一致");
         }
-        if (isTaken(*cls, shortName, "类")) continue;
+        if (isTaken(*cls, shortName, cls->isUnion ? "联合体" : cls->isStruct ? "结构体" : "类")) continue;
         cls->name->ident = prefix + shortName; // 此后使用全局唯一的名称
+        if (cls->isStruct) {
+            structTypeNames.insert(cls->name->ident);
+            if (cls->isUnion) unionTypeNames.insert(cls->name->ident);
+            if (cls->isPacked) structPackedMap[cls->name->ident] = true;
+            if (cls->customAlign > 0) structAlignMap[cls->name->ident] = cls->customAlign;
+        }
         declareSymbol(shortName, SymbolInfo{ SymbolKind::Class, cls->name->ident });
         classSymbols[cls->name->ident] = currentScope->lookupLocal(shortName);
         classDecls[cls->name->ident] = cls.get();
@@ -504,9 +516,13 @@ void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool all
         return;
     }
     for (auto& param : type.typeParams) resolveType(node, param);
+    if (type.kind == SymbolKind::Weak && !type.typeParams.empty() && structTypeNames.count(type.typeParams[0].className)) {
+        reportError(node, "weak 只能用于 class 引用类型，不能用于值类型：" + type.typeParams[0].className);
+    }
     if (type.kind != SymbolKind::Class) return;
     if (SymbolInfo* cls = resolveClass(type.className)) {
         type.className = cls->className;
+        if (structTypeNames.count(cls->className)) type.pointerLevel = 0;
     } else if (SymbolInfo* sym = moduleScope->lookup(type.className); sym && sym->kind == SymbolKind::Enum) {
         type.kind = SymbolKind::Enum;
         type.pointerLevel = 0;
@@ -601,6 +617,10 @@ void SemanticAnalyzer::registerClass(ClassDecl& cls)
             continue;
         }
         ownFields.push_back(fieldName);
+        if ((cls.isPacked || cls.isUnion) && ownsResource(field->type)) {
+            reportError(*field, std::string(cls.isUnion ? "union" : "@packed struct")
+                                + " 不能包含字符串、引用或容器等受管字段：" + fieldName);
+        }
         info.classFields.emplace_back(fieldName, field->type);
         layout.emplace_back(fieldName, field->type);
     }
@@ -1528,6 +1548,16 @@ void SemanticAnalyzer::analyzeCall(FuncCallExpr& call)
         analyzeFunctionCall(call, *function, name, call.args.get());
         return;
     }
+    if (function && function->kind == SymbolKind::Class && structTypeNames.count(function->className)
+        && classSymbols.count(function->className) && classSymbols[function->className] == function) {
+        call.name->symbol = function;
+        const size_t argCount = call.args ? call.args->args.size() : 0;
+        analyzeArgs(call, call.args.get(), nullptr);
+        if (argCount > 0) {
+            reportError(call, "struct/union 构造必须使用具名字段，例如 " + name + "(field: value)");
+        }
+        return;
+    }
     if (function && function->kind == SymbolKind::Enum
         && enumSymbols.count(function->className) && enumSymbols[function->className] == function) {
         call.name->symbol = function;
@@ -1661,6 +1691,13 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
         if (function->kind == SymbolKind::Function) {
             call.function = function;
             analyzeFunctionCall(call, *function, static_cast<IdentExpr*>(call.target.get())->ident + "." + name, call.args.get());
+        } else if (function->kind == SymbolKind::Class && structTypeNames.count(function->className)) {
+            call.function = function;
+            const size_t argCount = call.args ? call.args->args.size() : 0;
+            analyzeArgs(call, call.args.get(), nullptr);
+            if (argCount > 0) {
+                reportError(call, "struct/union 构造必须使用具名字段，例如 " + name + "(field: value)");
+            }
         } else if (function->kind == SymbolKind::Enum && !function->isConst) {
             call.function = function;
             analyzeArgs(call, call.args.get(), nullptr);
@@ -1682,6 +1719,11 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
 
     analyzeExpr(*call.target);
     TypeInfo targetType = evaluateExprType(call.target.get());
+    if (targetType.kind == SymbolKind::Class && targetType.pointerLevel == 0) {
+        if (auto* id = dynamic_cast<IdentExpr*>(call.target.get()); id && id->symbol) {
+            id->symbol->isAssigned = true; // 值类型方法可能修改 this，参数需使用局部副本
+        }
+    }
     size_t argCount = call.args ? call.args->args.size() : 0;
 
     std::string typeName;
@@ -1871,14 +1913,30 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
             if (t.kind == SymbolKind::Class) {
                 auto it = classFieldLayouts.find(t.className);
                 if (it == classFieldLayouts.end()) return { 8, 8 };
+                const bool isUnion = unionTypeNames.count(t.className) > 0;
+                const bool isPacked = structPackedMap.count(t.className) > 0 && structPackedMap[t.className];
+                const uint64_t customAl = structAlignMap.count(t.className) ? structAlignMap[t.className] : 0;
+                if (isUnion) {
+                    uint64_t maxSize = 1, maxAlign = 1;
+                    for (const auto& [fn, ft] : it->second) {
+                        (void)fn;
+                        LayoutInfo fl = layoutOf(ft);
+                        if (fl.size > maxSize) maxSize = fl.size;
+                        if (fl.align > maxAlign) maxAlign = fl.align;
+                    }
+                    if (customAl > maxAlign) maxAlign = customAl;
+                    return { alignUp(maxSize, maxAlign), maxAlign };
+                }
                 uint64_t off = 0, maxAlign = 1;
                 for (const auto& [fn, ft] : it->second) {
                     (void)fn;
                     LayoutInfo fl = layoutOf(ft);
-                    off = alignUp(off, fl.align);
+                    uint64_t fieldAl = isPacked ? 1 : fl.align;
+                    off = alignUp(off, fieldAl);
                     off += fl.size;
-                    if (fl.align > maxAlign) maxAlign = fl.align;
+                    if (fieldAl > maxAlign) maxAlign = fieldAl;
                 }
+                if (customAl > maxAlign) maxAlign = customAl;
                 return { alignUp(off, maxAlign), maxAlign };
             }
             return { 0, 1 };
@@ -1894,20 +1952,61 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
             if (it == classFieldLayouts.end()) {
                 reportError(*layoutExpr, "offsetof 仅支持含字段的类或结构体类型：" + describeType(layoutExpr->queryType));
             } else {
+                const bool isUnion = unionTypeNames.count(cname) > 0;
+                const bool isPacked = structPackedMap.count(cname) > 0 && structPackedMap[cname];
                 uint64_t off = 0;
                 bool found = false;
                 for (const auto& [fn, ft] : it->second) {
                     LayoutInfo fl = layoutOf(ft);
-                    off = alignUp(off, fl.align);
+                    if (!isUnion) off = alignUp(off, isPacked ? 1 : fl.align);
                     if (fn == layoutExpr->fieldName) {
-                        layoutExpr->resolvedValue = off;
+                        layoutExpr->resolvedValue = isUnion ? 0 : off;
                         found = true;
                         break;
                     }
-                    off += fl.size;
+                    if (!isUnion) off += fl.size;
                 }
                 if (!found) {
                     reportError(*layoutExpr, "类型 " + cname + " 中不存在字段：" + layoutExpr->fieldName);
+                }
+            }
+        }
+    } else if (auto sinit = dynamic_cast<StructInitExpr*>(&expr)) {
+        SymbolInfo* sym = nullptr;
+        if (sinit->target) {
+            sym = moduleMember(sinit->target.get(), sinit->name);
+        } else {
+            sym = currentScope->lookup(sinit->name);
+        }
+        if (!sym || sym->kind != SymbolKind::Class || !structTypeNames.count(sym->className)) {
+            for (auto& [fn, fe] : sinit->fields) { (void)fn; if (fe) analyzeExpr(*fe); }
+            reportError(*sinit, "未知的 struct/union 类型：" + sinit->name);
+        } else {
+            sinit->resolvedType = TypeInfo{ SymbolKind::Class, {}, 0, false, sym->className };
+            const auto& layout = classFieldLayouts[sym->className];
+            if (unionTypeNames.count(sym->className) && sinit->fields.size() > 1) {
+                reportError(*sinit, "union 构造一次只能初始化一个成员：" + sym->className);
+            }
+            std::set<std::string> seenFields;
+            std::vector<std::string> allFieldNames;
+            for (const auto& [ln, lt] : layout) { (void)lt; allFieldNames.push_back(ln); }
+            for (auto& [fn, fe] : sinit->fields) {
+                if (fe) analyzeExpr(*fe);
+                if (!seenFields.insert(fn).second) {
+                    reportError(*sinit, "结构体 " + sym->className + " 构造中字段重复：" + fn);
+                    continue;
+                }
+                auto fit = std::find_if(layout.begin(), layout.end(), [&](const auto& f) { return f.first == fn; });
+                if (fit == layout.end()) {
+                    std::string sug = bestSuggestion(fn, allFieldNames);
+                    if (!sug.empty()) {
+                        reportErrorWithFixIt(*sinit, "语义分析",
+                                             "结构体 " + sym->className + " 不存在字段：" + fn + "（您是否想写 '" + sug + "'？）", sug);
+                    } else {
+                        reportError(*sinit, "结构体 " + sym->className + " 不存在字段：" + fn);
+                    }
+                } else if (fe) {
+                    expectType(*fe, fit->second, fe.get());
                 }
             }
         }
@@ -2052,6 +2151,11 @@ void SemanticAnalyzer::analyzeNew(NewExpr& expr)
     if (!cls) {
         analyzeArgs(expr, expr.args.get(), nullptr);
         reportError(expr, "未知的类：" + expr.className->ident);
+        return;
+    }
+    if (structTypeNames.count(cls->className)) {
+        analyzeArgs(expr, expr.args.get(), nullptr);
+        reportError(expr, "struct/union 是值类型，请直接写作 " + expr.className->ident + "(...) 构造，无需 new");
         return;
     }
     expr.className->ident = cls->className;

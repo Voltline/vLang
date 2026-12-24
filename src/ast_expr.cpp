@@ -468,6 +468,7 @@ llvm::Value* MemberAccessExpr::getPointer(CodeGenContext& ctx, llvm::Value** own
         if (base && baseType.pointerLevel > 0) emitNilCheck(base, *this, ctx);
     }
     if (!base) return nullptr;
+    if (unionTypeNames.count(baseType.className)) return base;
     return ctx.builder.CreateStructGEP(structTy, base, static_cast<unsigned>(field - layout.begin()), member->ident + ".ptr");
 }
 
@@ -651,6 +652,9 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
 {
     if (function) {
         if (function->kind == SymbolKind::Enum) return emitEnumCast(*this, function, args.get(), ctx);
+        if (function->kind == SymbolKind::Class && structTypeNames.count(function->className)) {
+            return emitStructZeroInit(*this, function->className, ctx);
+        }
         return emitCall(*this, function, args.get(), ctx); // 模块中的函数（如 std.rand()）
     }
     if (fieldCallee) return emitValueCall(*this, fieldCallee.get(), args.get(), ctx);
@@ -728,6 +732,58 @@ llvm::Value* SuperCallExpr::codeGen(CodeGenContext& ctx) const
     std::vector<llvm::Value*> callArgs{ thisPtr };
     if (!emitArguments(*this, args.get(), memberParamTypes[impl], callArgs, ctx)) return nullptr;
     return finishCall(ctx.builder.CreateCall(callee, callArgs), returnType, ctx);
+}
+
+// ===== 结构体/联合体具名构造 =====
+StructInitExpr::StructInitExpr(std::unique_ptr<Expr> target, std::string name,
+                               std::vector<std::pair<std::string, std::unique_ptr<Expr>>> fields)
+    : target(std::move(target)), name(std::move(name)), fields(std::move(fields)) {}
+
+void StructInitExpr::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "StructInit(" << resolvedType.className << ")" << std::endl;
+    for (const auto& [fn, fe] : fields) {
+        std::cout << std::string(indent + 2, ' ') << fn << ":" << std::endl;
+        if (fe) fe->print(indent + 4);
+    }
+}
+
+llvm::Value* StructInitExpr::codeGen(CodeGenContext& ctx) const
+{
+    const std::string& sname = resolvedType.className;
+    llvm::StructType* sty = classStructTypes[sname];
+    auto layoutIt = classFieldLayouts.find(sname);
+    if (!sty || layoutIt == classFieldLayouts.end()) {
+        reportError("无法找到结构体布局：" + sname);
+        return nullptr;
+    }
+    llvm::AllocaInst* slot = createEntryAlloca(ctx, sty, sname + ".init");
+    if (auto ait = structAlignMap.find(sname); ait != structAlignMap.end() && ait->second > 0) {
+        slot->setAlignment(llvm::Align(ait->second));
+    }
+    emitDefaultInit(slot, resolvedType, ctx, true);
+    const bool isUnion = unionTypeNames.count(sname) > 0;
+    const auto& layout = layoutIt->second;
+    for (const auto& [fn, fexpr] : fields) {
+        auto fit = std::find_if(layout.begin(), layout.end(), [&](const auto& f) { return f.first == fn; });
+        if (fit == layout.end()) {
+            reportError("结构体 " + sname + " 中不存在字段：" + fn);
+            return nullptr;
+        }
+        llvm::Value* raw = fexpr->codeGen(ctx);
+        if (!raw) return nullptr;
+        llvm::Value* val = takeOwned(convertValue(*fexpr, fexpr.get(), raw, fit->second, ctx), fit->second, ctx);
+        if (!val) return nullptr;
+        llvm::Value* fptr = isUnion
+            ? static_cast<llvm::Value*>(slot)
+            : ctx.builder.CreateStructGEP(sty, slot, static_cast<unsigned>(fit - layout.begin()), fn + ".ptr");
+        if (isUnion) {
+            ctx.builder.CreateStore(val, fptr);
+        } else {
+            emitReplace(fptr, val, fit->second, nullptr, ctx);
+        }
+    }
+    return trackOwned(ctx.builder.CreateLoad(sty, slot, sname + ".val"), resolvedType, ctx);
 }
 
 // ===== 编译期布局查询 =====
