@@ -182,6 +182,8 @@ void*   vlang_os_file_read(int64_t handle, int32_t max);
 void*   vlang_os_file_read_all(int64_t handle);
 void*   vlang_os_file_readln(int64_t handle);
 int32_t vlang_os_file_write(int64_t handle, const void* data);
+int32_t vlang_os_file_read_into(int64_t handle, const VlangSpan* buf);
+int32_t vlang_os_file_write_bytes(int64_t handle, const VlangSpan* data);
 int32_t vlang_os_file_flush(int64_t handle);
 int32_t vlang_os_file_seek(int64_t handle, int64_t offset);
 int32_t vlang_os_file_is_terminal(int64_t handle);

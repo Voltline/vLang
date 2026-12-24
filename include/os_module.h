@@ -73,6 +73,14 @@ class File {
         return line, __last_ok();
     }
     func write(data: string) -> error { return __check(this.name, __os_file_write(this.handle, data)); }
+    func read_into(buf: span<byte>) -> (int, error) {
+        let n = __os_file_read_into(this.handle, buf);
+        if (n < 0) { return 0, __fail(this.name); }
+        return n, nil;
+    }
+    func write_bytes(data: span<readonly byte>) -> error {
+        return __check(this.name, __os_file_write_bytes(this.handle, data));
+    }
     func seek(offset: i64) -> error { return __check(this.name, __os_file_seek(this.handle, offset)); }
     func flush() -> error { return __check(this.name, __os_file_flush(this.handle)); }
     func is_terminal() -> bool { return __os_file_is_terminal(this.handle); }

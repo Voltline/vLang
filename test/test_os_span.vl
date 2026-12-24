@@ -1,0 +1,27 @@
+// Phase 3 Step 6: os.File.read_into 与 write_bytes (span<byte> / span<readonly byte>)
+import os;
+
+func run_test() -> error {
+    let path = f"/tmp/vlang_os_span_{os.pid()}.bin";
+    defer { let _ = os.remove(path); }
+
+    let wf = try os.open(path, "w");
+    try wf.write_bytes("hello ".bytes());
+    let extra: [6]byte = ['s', 'p', 'a', 'n', '!', '\n'];
+    try wf.write_bytes(extra.span());
+    wf.close();
+
+    let rf = try os.open(path, "r");
+    defer rf.close();
+    let buf: [32]byte;
+    let n = try rf.read_into(buf.span());
+    println("read:", n, string(buf.span(0, n)).trim());
+    let eof = try rf.read_into(buf.span());
+    println("eof:", eof);
+    return nil;
+}
+
+func main() {
+    let err = run_test();
+    if (err != nil) { eprintln(err); }
+}

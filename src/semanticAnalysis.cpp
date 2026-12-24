@@ -266,6 +266,8 @@ void SemanticAnalyzer::registerBuiltins()
         { "file_read_all", { i64Type }, stringType },
         { "file_readln", { i64Type }, stringType },
         { "file_write", { i64Type, stringType }, intType },
+        { "file_read_into", { i64Type, [&]{ TypeInfo b{ SymbolKind::Int, {}, 0 }; b.intBits = 8; b.isUnsigned = true; TypeInfo s{ SymbolKind::Span, {}, 0 }; s.typeParams.push_back(b); return s; }() }, intType },
+        { "file_write_bytes", { i64Type, [&]{ TypeInfo b{ SymbolKind::Int, {}, 0 }; b.intBits = 8; b.isUnsigned = true; b.isReadonly = true; TypeInfo s{ SymbolKind::Span, {}, 0 }; s.typeParams.push_back(b); return s; }() }, intType },
         { "file_flush", { i64Type }, intType },
         { "file_seek", { i64Type, i64Type }, intType },
         { "file_is_terminal", { i64Type }, boolType },

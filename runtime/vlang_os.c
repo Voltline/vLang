@@ -418,6 +418,36 @@ int32_t vlang_os_file_write(int64_t handle, const void* data_ref)
     return vlang_os_file_write__c(handle, vlang_string_cstr(data_ref), (int32_t)vlang_string_len(data_ref));
 }
 
+int32_t vlang_os_file_read_into(int64_t handle, const VlangSpan* buf)
+{
+    VlangFile* file = to_file(handle);
+    if (!file || !buf) return -1;
+    if (buf->len == 0) return 0;
+    if (file == &g_stdio[0]) fflush(stdout);
+    size_t want = (size_t)buf->len;
+    if (want > (size_t)INT32_MAX) want = (size_t)INT32_MAX;
+    size_t buffered = file->len - file->pos;
+    if (buffered > 0) {
+        size_t take = buffered < want ? buffered : want;
+        memcpy(buf->ptr, file->buffer + file->pos, take);
+        file->pos += take;
+        return (int32_t)take;
+    }
+    ssize_t n = read_some(file->fd, (char*)buf->ptr, want);
+    if (n < 0) {
+        g_errno = errno;
+        return -1;
+    }
+    return (int32_t)n;
+}
+
+int32_t vlang_os_file_write_bytes(int64_t handle, const VlangSpan* data)
+{
+    if (!data) return -1;
+    if (data->len == 0) return 0;
+    return vlang_os_file_write__c(handle, (const char*)data->ptr, (int32_t)data->len);
+}
+
 int32_t vlang_os_file_flush(int64_t handle)
 {
     VlangFile* file = to_file(handle);

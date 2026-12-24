@@ -165,6 +165,8 @@
 { "vlang_os_file_read_all", 'p', "l" },
 { "vlang_os_file_readln", 'p', "l" },
 { "vlang_os_file_write", 'i', "lp" },
+{ "vlang_os_file_read_into", 'i', "lp" },
+{ "vlang_os_file_write_bytes", 'i', "lp" },
 { "vlang_os_file_flush", 'i', "l" },
 { "vlang_os_file_seek", 'i', "ll" },
 { "vlang_os_file_is_terminal", 'i', "l" },

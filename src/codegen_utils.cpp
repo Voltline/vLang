@@ -2122,6 +2122,7 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
     if (!callee && function->isBuiltin) {
         auto cType = [&](const TypeInfo& type) -> llvm::Type* {
             if (type.isVoid && type.pointerLevel == 0) return voidTy(ctx);
+            if (isSpanType(type)) return ptrTy(ctx);
             llvm::Type* ty = typeInfoToLLVMValueType(type, ctx.context);
             return ty->isIntegerTy() && ty->getIntegerBitWidth() < 32 ? i32Ty(ctx) : ty;
         };
@@ -2135,7 +2136,11 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
     }
     std::vector<llvm::Value*> cArgs;
     for (size_t i = 0; i < values.size(); ++i) {
-        cArgs.push_back(function->isExtern && isStringType(function->paramTypes[i]) ? stringData(values[i], ctx) : values[i]);
+        if (isSpanType(function->paramTypes[i])) {
+            cArgs.push_back(spill(values[i], ctx));
+        } else {
+            cArgs.push_back(function->isExtern && isStringType(function->paramTypes[i]) ? stringData(values[i], ctx) : values[i]);
+        }
     }
     llvm::FunctionType* fnTy = callee->getFunctionType();
     if (cArgs.size() != fnTy->getNumParams()) {
