@@ -1,0 +1,11 @@
+// Phase 3 Step 1: 裸枚举成员名与非法隐式转换报错
+import os;
+
+enum Color { Red, Green, Blue }
+
+func main() {
+    let a = Red;
+    let b = os.NOT_FOUND;
+    let c: Color = 1;
+    println(a, b, c);
+}

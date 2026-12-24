@@ -34,7 +34,7 @@ func main() {
     let r, e = utils.parse("");
     println(r == nil, e.message());
     let f = utils.trim;
-    println(f("v"), utils.GREEN);
+    println(f("v"), utils.Color.GREEN);
     let vs: vector<utils.Point>;
     let pp: utils.Point = new P3();
     println(pp.sum());

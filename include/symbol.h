@@ -14,6 +14,7 @@ enum class SymbolKind {
     Int,
     Float,
     String,
+    Enum,
     Array,
     Pointer,
     Class,
@@ -29,7 +30,7 @@ enum class SymbolKind {
 };
 
 const char* const SymbolName[] {
-    "Int", "Float", "String", "Array", "Pointer", "Class", "Vector", "Map", "Deque", "Queue", "Channel", "Weak", "Function", "Program", "Invalid"
+    "Int", "Float", "String", "Enum", "Array", "Pointer", "Class", "Vector", "Map", "Deque", "Queue", "Channel", "Weak", "Function", "Program", "Invalid"
 };
 
 struct TypeInfo

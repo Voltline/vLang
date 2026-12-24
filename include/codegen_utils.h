@@ -3,6 +3,10 @@
 #include <functional>
 #include <unordered_map>
 
+// 枚举类型的所有合法整数取值（用于运行期整数到枚举的显式转换校验）
+extern std::unordered_map<std::string, std::vector<int64_t>> enumValidValues;
+llvm::Value* emitEnumCast(const ASTNode& node, const SymbolInfo* enumSym, const ArgList* args, CodeGenContext& ctx);
+
 // ===== 代码生成工具函数 =====
 llvm::Type* buildArrayType(llvm::Type* elementType, const std::vector<int>& dims);
 llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx, bool decayArrayToPointer);

@@ -1,0 +1,36 @@
+// Phase 3 Step 1: 有类型 enum、底层类型、显式取值与转换测试
+import os;
+
+enum Kind: u8 {
+    OTHER = 0,
+    NOT_FOUND = 2,
+    EXISTS,
+    CUSTOM = 10,
+}
+
+enum Offset: i8 {
+    NEG = -5,
+    ZERO = 0,
+    POS = 5,
+}
+
+func main() {
+    let k: Kind = Kind.NOT_FOUND;
+    let n: int = k;
+    let k2 = Kind(3); // EXISTS = 3
+    let k3 = Kind(10);
+    println("kind:", k, n, k2 == Kind.EXISTS, k3 == Kind.CUSTOM);
+
+    let o: Offset = Offset.NEG;
+    let oi: i32 = o;
+    let o2 = Offset(-5);
+    println("offset:", oi, o2 == Offset.NEG, Offset.POS);
+
+    // 跨模块枚举类型与转换
+    let ok = os.Kind(1);
+    println("os_kind:", ok == os.Kind.NOT_FOUND, os.Signal.SIGHUP, os.Signal.SIGINT);
+
+    // 枚举放入容器
+    let ks: vector<Kind> = [Kind.OTHER, Kind.NOT_FOUND, Kind.EXISTS];
+    println("vec:", ks.len(), ks[1] == Kind.NOT_FOUND);
+}

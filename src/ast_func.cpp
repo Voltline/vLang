@@ -124,6 +124,7 @@ llvm::Value* FuncCallExpr::codeGen(CodeGenContext& ctx) const
         reportError("函数: " + name->ident + " 未定义");
         return nullptr;
     }
+    if (function->kind == SymbolKind::Enum) return emitEnumCast(*this, function, args.get(), ctx);
     if (function->kind != SymbolKind::Function) return emitValueCall(*this, name.get(), args.get(), ctx);
     return emitCall(*this, function, args.get(), ctx);
 }

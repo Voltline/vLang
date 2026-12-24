@@ -59,7 +59,7 @@ func processes() -> error {
     println(try from_second.read_all(), try first.wait(), try second.wait(), try second.wait());
 
     let sleeper = try os.start(["sleep", "30"], nil, nil);
-    try sleeper.kill(os.SIGTERM);
+    try sleeper.kill(os.Signal.SIGTERM);
     println(try sleeper.wait());
     let nothing: vector<string> = [];
     let code, err = os.run(nothing);
@@ -68,10 +68,10 @@ func processes() -> error {
 }
 
 func signals() -> error {
-    let received = os.signals([os.SIGUSR1, os.SIGINT]);
-    try os.kill(os.pid(), os.SIGUSR1);
-    println(received.recv() == os.SIGUSR1);
-    try os.kill(os.pid(), os.SIGINT);
+    let received = os.signals([os.Signal.SIGUSR1, os.Signal.SIGINT]);
+    try os.kill(os.pid(), os.Signal.SIGUSR1);
+    println(received.recv() == os.Signal.SIGUSR1);
+    try os.kill(os.pid(), os.Signal.SIGINT);
     select {
         case s = received.recv(): { println(s); }
     }
@@ -84,7 +84,7 @@ func main() {
     print(try_output(["sh", "-c", "echo $VLANG_TEST"]));
 
     let missing, err = os.read_file("/no/such/file");
-    println(missing.len(), err, err.kind() == os.NOT_FOUND);
+    println(missing.len(), err, err.kind() == os.Kind.NOT_FOUND);
     let handle, denied = os.open("/tmp", "q");
     println(handle, denied);
     println(os.write_file("/no/such/file", ""), error("plain").kind());
@@ -93,7 +93,7 @@ func main() {
 
     let dir = f"/tmp/vlang_os_{os.pid()}";
     check("mkdir", os.mkdir(dir) == nil);
-    println(os.mkdir(dir).kind() == os.EXISTS);
+    println(os.mkdir(dir).kind() == os.Kind.EXISTS);
     err = files(dir);
     println("files", err);
     check("rmdir", os.remove(dir) == nil);

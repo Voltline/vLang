@@ -623,7 +623,10 @@ static bool isOverridden(const std::string& className, const std::string& method
 
 llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
 {
-    if (function) return emitCall(*this, function, args.get(), ctx); // 模块中的函数（如 std.rand()）
+    if (function) {
+        if (function->kind == SymbolKind::Enum) return emitEnumCast(*this, function, args.get(), ctx);
+        return emitCall(*this, function, args.get(), ctx); // 模块中的函数（如 std.rand()）
+    }
     if (fieldCallee) return emitValueCall(*this, fieldCallee.get(), args.get(), ctx);
 
     const TypeInfo type = evaluateExprType(target.get());

@@ -11,14 +11,14 @@ enum Direction {
     Right
 }
 
-func color_name(c: int) -> int {
-    if (c == Red) {
+func color_name(c: Color) -> int {
+    if (c == Color.Red) {
         return 0;
     };
-    if (c == Green) {
+    if (c == Color.Green) {
         return 1;
     };
-    if (c == Blue) {
+    if (c == Color.Blue) {
         return 2;
     };
     return 0 - 1;
@@ -26,18 +26,18 @@ func color_name(c: int) -> int {
 
 func main() {
     // 测试枚举值
-    println(Red);
-    println(Green);
-    println(Blue);
-    println(Up);
-    println(Down);
-    println(Left);
-    println(Right);
+    println(Color.Red);
+    println(Color.Green);
+    println(Color.Blue);
+    println(Direction.Up);
+    println(Direction.Down);
+    println(Direction.Left);
+    println(Direction.Right);
 
     // 测试在表达式中使用枚举
-    let x = Blue + 10;
+    let x = Color.Blue + 10;
     println(x);
 
     // 测试在函数参数中使用
-    println(color_name(Green));
+    println(color_name(Color.Green));
 }

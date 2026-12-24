@@ -1,0 +1,3 @@
+请写作 Color.Red
+请写作 os.Kind.NOT_FOUND
+整数转枚举请显式写作 Color(...)

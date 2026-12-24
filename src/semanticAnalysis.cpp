@@ -33,6 +33,15 @@ void expectType(const ASTNode& node, const TypeInfo& targetType, Expr* expr)
     if (expr && isPointerLike(targetType) && isZeroLiteral(expr)) {
         reportWarningAt(node, "语义分析", "建议使用 nil 表示空指针，而非 0");
     }
+    if (expr && targetType.kind == SymbolKind::Enum) {
+        TypeInfo srcType = evaluateExprType(expr);
+        if (srcType.kind == SymbolKind::Int) {
+            reportErrorAt(node, "语义分析", "类型不匹配：需要 " + describeType(targetType) + "，实际为 "
+                                           + describeType(srcType) + "（整数转枚举请显式写作 " + targetType.className + "(...)）");
+        } else if (srcType.kind == SymbolKind::Enum && srcType.className != targetType.className) {
+            reportErrorAt(node, "语义分析", "类型不匹配：需要 " + describeType(targetType) + "，实际为 " + describeType(srcType));
+        }
+    }
 }
 
 std::vector<TypeInfo> paramTypesOf(const ParamList* params)
@@ -299,15 +308,88 @@ void SemanticAnalyzer::declareModule(Program& module)
     }
     for (auto& enumDecl : module.enums) {
         enumDecl->scope = currentScope;
-        for (size_t i = 0; i < enumDecl->values.size(); i++) {
-            const std::string& name = enumDecl->values[i];
-            if (isTaken(*enumDecl, name, "枚举值")) continue;
-            SymbolInfo info(SymbolKind::Int, name);
-            info.isConst = true;
-            info.hasConstValue = true;
-            info.constIntValue = static_cast<int64_t>(i);
-            declareSymbol(name, info);
+        const std::string shortName = enumDecl->name;
+        if (isTaken(*enumDecl, shortName, "枚举")) continue;
+        if (enumDecl->underlyingType.kind != SymbolKind::Int || enumDecl->underlyingType.intBits == 1) {
+            reportError(*enumDecl, "枚举底层类型必须是整数类型（如 i8/u8/i32/i64 等）");
+            enumDecl->underlyingType = TypeInfo{ SymbolKind::Int, {}, 0 };
         }
+        enumDecl->name = prefix + shortName;
+        SymbolInfo enumSym(SymbolKind::Enum, enumDecl->name);
+        enumSym.className = enumDecl->name;
+        enumSym.intBits = enumDecl->underlyingType.intBits;
+        enumSym.isUnsigned = enumDecl->underlyingType.isUnsigned;
+        declareSymbol(shortName, enumSym);
+        enumSymbols[enumDecl->name] = currentScope->lookupLocal(shortName);
+        enumDecls[enumDecl->name] = enumDecl.get();
+
+        std::set<std::string> seenVariants;
+        int64_t nextVal = 0;
+        std::vector<int64_t> validVals;
+        auto& vmap = enumVariantSymbols[enumDecl->name];
+        for (auto& v : enumDecl->variants) {
+            if (!seenVariants.insert(v.name).second) {
+                reportErrorAt("语义分析", v.lineno, v.column, "枚举 " + shortName + " 成员重定义：" + v.name);
+                continue;
+            }
+            if (v.valueExpr) {
+                // 解析显式整型常量取值（支持整数、负号/位运算及同枚举先前成员）
+                int64_t evalVal = 0;
+                std::function<bool(const Expr*, int64_t&)> evalEnumInt = [&](const Expr* e, int64_t& out) -> bool {
+                    if (!e) return false;
+                    if (auto* n = dynamic_cast<const NumberExpr*>(e)) { out = n->value; return true; }
+                    if (auto* u = dynamic_cast<const UnaryExpr*>(e)) {
+                        int64_t r = 0;
+                        if (!evalEnumInt(u->rhs.get(), r)) return false;
+                        if (u->op == '+') { out = r; return true; }
+                        if (u->op == '-') { out = -r; return true; }
+                        if (u->op == '~') { out = ~r; return true; }
+                        return false;
+                    }
+                    if (auto* b = dynamic_cast<const BinaryExpr*>(e)) {
+                        int64_t l = 0, r = 0;
+                        if (!evalEnumInt(b->lhs.get(), l) || !evalEnumInt(b->rhs.get(), r)) return false;
+                        switch (b->op) {
+                        case '+': out = l + r; return true;
+                        case '-': out = l - r; return true;
+                        case '*': out = l * r; return true;
+                        case '/': if (r == 0) return false; out = l / r; return true;
+                        case '%': if (r == 0) return false; out = l % r; return true;
+                        case '&': out = l & r; return true;
+                        case '|': out = l | r; return true;
+                        case '^': out = l ^ r; return true;
+                        case 'l': out = l << (r & 63); return true;
+                        case 'r': out = l >> (r & 63); return true;
+                        default: return false;
+                        }
+                    }
+                    if (auto* id = dynamic_cast<const IdentExpr*>(e)) {
+                        auto it = vmap.find(id->ident);
+                        if (it != vmap.end()) { out = it->second.constIntValue; return true; }
+                    }
+                    return false;
+                };
+                if (!evalEnumInt(v.valueExpr.get(), evalVal)) {
+                    reportErrorAt("语义分析", v.lineno, v.column, "枚举成员取值必须是编译期整数常量：" + v.name);
+                } else {
+                    nextVal = evalVal;
+                }
+            }
+            v.value = nextVal;
+            validVals.push_back(v.value);
+            nextVal += 1;
+
+            SymbolInfo vinfo(SymbolKind::Enum, v.name);
+            vinfo.className = enumDecl->name;
+            vinfo.intBits = enumDecl->underlyingType.intBits;
+            vinfo.isUnsigned = enumDecl->underlyingType.isUnsigned;
+            vinfo.isConst = true;
+            vinfo.hasConstValue = true;
+            vinfo.constIntValue = v.value;
+            vmap.emplace(v.name, std::move(vinfo));
+            bareEnumHints[moduleScope][v.name] = shortName + "." + v.name;
+        }
+        enumValidValues[enumDecl->name] = std::move(validVals);
     }
     for (auto& cd : module.constDecls) {
         cd->scope = currentScope;
@@ -375,7 +457,11 @@ void SemanticAnalyzer::linkImports(Program& module)
         for (const auto& func : import.module->functions) expose(func->name->ident);
         for (const auto& cls : import.module->classes) expose(lastSegment(cls->name->ident));
         for (const auto& enumDecl : import.module->enums) {
-            for (const auto& value : enumDecl->values) expose(value);
+            const std::string enumShort = lastSegment(enumDecl->name);
+            expose(enumShort);
+            for (const auto& v : enumDecl->variants) {
+                bareEnumHints[moduleScope][alias + "." + v.name] = alias + "." + enumShort + "." + v.name;
+            }
         }
         for (const auto& cd : import.module->constDecls) expose(cd->name->ident);
     }
@@ -408,8 +494,17 @@ void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool all
     }
     for (auto& param : type.typeParams) resolveType(node, param);
     if (type.kind != SymbolKind::Class) return;
-    if (SymbolInfo* cls = resolveClass(type.className)) type.className = cls->className;
-    else reportError(node, "未知的类型：" + type.className + replacementHint(type.className));
+    if (SymbolInfo* cls = resolveClass(type.className)) {
+        type.className = cls->className;
+    } else if (SymbolInfo* sym = moduleScope->lookup(type.className); sym && sym->kind == SymbolKind::Enum) {
+        type.kind = SymbolKind::Enum;
+        type.pointerLevel = 0;
+        type.className = sym->className;
+        type.intBits = sym->intBits;
+        type.isUnsigned = sym->isUnsigned;
+    } else {
+        reportError(node, "未知的类型：" + type.className + replacementHint(type.className));
+    }
 }
 
 void SemanticAnalyzer::resolveParams(const ParamList* params)
@@ -1146,13 +1241,13 @@ void SemanticAnalyzer::analyzePrintable(std::unique_ptr<Expr>& expr, const Forma
         type = stringType;
     }
     const bool isPointer = type.pointerLevel > 0 && !isFuncValueType(type);
-    const bool isNumber = !isPointer && (type.kind == SymbolKind::Int || type.kind == SymbolKind::Float);
+    const bool isNumber = !isPointer && (type.kind == SymbolKind::Int || type.kind == SymbolKind::Float || type.kind == SymbolKind::Enum);
     if (!isPointer && !isNumber && !isStringType(type)) {
         reportError(*expr, "不能输出类型为 " + describeType(type) + " 的值");
         return;
     }
     if (!spec.type) return;
-    const bool isInteger = isNumber && type.kind == SymbolKind::Int && type.intBits != 1;
+    const bool isInteger = isNumber && ((type.kind == SymbolKind::Int && type.intBits != 1) || type.kind == SymbolKind::Enum);
     const bool fits = spec.type == 's' ? isStringType(type)
         : spec.type == 'f' || spec.type == 'e' ? isInteger || type.kind == SymbolKind::Float : isInteger;
     if (!fits) reportError(*expr, std::string("格式 ") + spec.type + " 不能用于类型 " + describeType(type));
@@ -1351,6 +1446,12 @@ void SemanticAnalyzer::analyzeIdent(IdentExpr& ident)
             reportError(ident, "变量未声明：" + ident.ident + hint);
             return;
         }
+        auto bit = bareEnumHints[moduleScope].find(ident.ident);
+        if (bit != bareEnumHints[moduleScope].end()) {
+            reportErrorWithFixIt(ident, "语义分析",
+                                 "枚举成员需要加上枚举类型名，请写作 " + bit->second, bit->second);
+            return;
+        }
         std::string sug = bestSuggestion(ident.ident, currentScope->visibleNames());
         if (!sug.empty()) {
             reportErrorWithFixIt(ident, "语义分析",
@@ -1368,9 +1469,12 @@ void SemanticAnalyzer::analyzeIdent(IdentExpr& ident)
     const SymbolKind kind = ident.symbol->kind;
     if (kind == SymbolKind::Function) {
         useFunctionAsValue(ident, *ident.symbol);
-    } else if (kind == SymbolKind::Program || (kind == SymbolKind::Class && ident.symbol->className == ident.symbol->name
-                                               && classSymbols.count(ident.symbol->className)
-                                               && classSymbols[ident.symbol->className] == ident.symbol)) {
+    } else if (kind == SymbolKind::Program
+               || (kind == SymbolKind::Enum && enumSymbols.count(ident.symbol->className)
+                   && enumSymbols[ident.symbol->className] == ident.symbol)
+               || (kind == SymbolKind::Class && ident.symbol->className == ident.symbol->name
+                   && classSymbols.count(ident.symbol->className)
+                   && classSymbols[ident.symbol->className] == ident.symbol)) {
         reportError(ident, "不能作为值使用的标识符：" + ident.ident);
     } else if (!ident.symbol->isConst) {
         addCapture(captureFrames, ident.symbol, declScope);
@@ -1404,6 +1508,21 @@ void SemanticAnalyzer::analyzeCall(FuncCallExpr& call)
     if (function && function->kind == SymbolKind::Function) {
         call.name->symbol = function;
         analyzeFunctionCall(call, *function, name, call.args.get());
+        return;
+    }
+    if (function && function->kind == SymbolKind::Enum
+        && enumSymbols.count(function->className) && enumSymbols[function->className] == function) {
+        call.name->symbol = function;
+        analyzeArgs(call, call.args.get(), nullptr);
+        const size_t argCount = call.args ? call.args->args.size() : 0;
+        if (argCount != 1) {
+            reportError(call, "枚举转换 " + name + "(...) 需要 1 个整数参数，实际为 " + std::to_string(argCount) + " 个");
+        } else {
+            TypeInfo argTy = evaluateExprType(call.args->args[0].get());
+            if (argTy.kind != SymbolKind::Int && argTy.kind != SymbolKind::Enum) {
+                reportError(call, "枚举转换 " + name + "(...) 需要整数参数，实际为 " + describeType(argTy));
+            }
+        }
         return;
     }
     if (!function) {
@@ -1459,6 +1578,12 @@ bool SemanticAnalyzer::reportUnknownMember(const ASTNode& node, const Expr* targ
     auto* ident = dynamic_cast<const IdentExpr*>(target);
     if (!ident || currentScope->lookup(ident->ident) || !moduleAliases[moduleScope].count(ident->ident)) return false;
     const std::string name = ident->ident + "." + member;
+    auto bit = bareEnumHints[moduleScope].find(name);
+    if (bit != bareEnumHints[moduleScope].end()) {
+        reportErrorWithFixIt(node, "语义分析",
+                             "枚举成员需要加上枚举类型名，请写作 " + bit->second, bit->second);
+        return true;
+    }
     reportError(node, "模块 " + ident->ident + " 中没有 " + member + replacementHint(name));
     return true;
 }
@@ -1509,11 +1634,23 @@ static const std::map<std::string, std::pair<size_t, size_t>>* builtinMethods(Sy
 void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
 {
     const std::string name = call.method->ident;
-    // 模块中的函数（如 std.rand()、utils.trim(s)）
+    // 模块中的函数或枚举转换（如 std.rand()、utils.trim(s)、os.Kind(2)）
     if (SymbolInfo* function = moduleMember(call.target.get(), name)) {
         if (function->kind == SymbolKind::Function) {
             call.function = function;
             analyzeFunctionCall(call, *function, static_cast<IdentExpr*>(call.target.get())->ident + "." + name, call.args.get());
+        } else if (function->kind == SymbolKind::Enum && !function->isConst) {
+            call.function = function;
+            analyzeArgs(call, call.args.get(), nullptr);
+            const size_t argCount = call.args ? call.args->args.size() : 0;
+            if (argCount != 1) {
+                reportError(call, "枚举转换 " + function->className + "(...) 需要 1 个整数参数，实际为 " + std::to_string(argCount) + " 个");
+            } else {
+                TypeInfo argTy = evaluateExprType(call.args->args[0].get());
+                if (argTy.kind != SymbolKind::Int && argTy.kind != SymbolKind::Enum) {
+                    reportError(call, "枚举转换 " + function->className + "(...) 需要整数参数，实际为 " + describeType(argTy));
+                }
+            }
         } else {
             reportError(call, "不是函数，无法调用：" + name);
         }
@@ -1754,10 +1891,51 @@ void SemanticAnalyzer::analyzeList(ListExpr& list)
 void SemanticAnalyzer::analyzeMemberAccess(MemberAccessExpr& member)
 {
     const std::string& name = member.member->ident;
-    // 模块中的枚举值或函数（如 color.RED、utils.trim）
+    auto resolveEnumVariant = [&](const SymbolInfo* enumSym) -> bool {
+        auto eit = enumVariantSymbols.find(enumSym->className);
+        if (eit == enumVariantSymbols.end()) return false;
+        auto vit = eit->second.find(name);
+        if (vit != eit->second.end()) {
+            member.symbol = &vit->second;
+            return true;
+        }
+        std::vector<std::string> vnames;
+        for (const auto& kv : eit->second) vnames.push_back(kv.first);
+        std::string sug = bestSuggestion(name, vnames);
+        if (!sug.empty()) {
+            reportErrorWithFixIt(*member.member, "语义分析",
+                                 "枚举 " + enumSym->className + " 不存在成员：" + name + "（您是否想写 '" + sug + "'？）", sug);
+        } else {
+            reportError(*member.member, "枚举 " + enumSym->className + " 不存在成员：" + name);
+        }
+        return true;
+    };
+
+    // 本文件枚举成员：Color.Red
+    if (auto* targetIdent = dynamic_cast<IdentExpr*>(member.target.get())) {
+        if (SymbolInfo* sym = currentScope->lookup(targetIdent->ident);
+            sym && sym->kind == SymbolKind::Enum && enumSymbols.count(sym->className) && enumSymbols[sym->className] == sym) {
+            targetIdent->symbol = sym;
+            resolveEnumVariant(sym);
+            return;
+        }
+    }
+    // 导入模块的枚举成员：os.Kind.NOT_FOUND、utils.Color.GREEN
+    if (auto* inner = dynamic_cast<MemberAccessExpr*>(member.target.get())) {
+        if (SymbolInfo* sym = moduleMember(inner->target.get(), inner->member->ident); sym && sym->kind == SymbolKind::Enum && !sym->isConst) {
+            inner->symbol = sym;
+            resolveEnumVariant(sym);
+            return;
+        }
+    }
+    // 模块中的常量或函数（如 utils.trim）
     if (SymbolInfo* symbol = moduleMember(member.target.get(), name)) {
         if (symbol->kind == SymbolKind::Class) {
             reportError(member, "类名不能作为值使用：" + symbol->className);
+            return;
+        }
+        if (symbol->kind == SymbolKind::Enum && !symbol->isConst) {
+            reportError(member, "枚举类型不能作为值使用：" + symbol->className);
             return;
         }
         member.symbol = symbol;

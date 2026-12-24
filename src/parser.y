@@ -164,6 +164,8 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
     EnumDecl* enumDecl;
     std::vector<std::unique_ptr<EnumDecl>>* enumList;
     std::vector<std::string>* enumValues;
+    std::vector<EnumVariant>* enumVariants;
+    EnumVariant* enumVariant;
     ArgList* argList; // 函数调用与output共用
     std::vector<int>* dims; // 数组维度信息
     TypeInfo* typeInfo;  // 类型信息
@@ -192,7 +194,8 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %type <ctorDecl> ctor_decl
 %type <dtorDecl> dtor_decl
 %type <enumDecl> enum_def
-%type <enumValues> enum_value_list
+%type <enumVariants> enum_value_list
+%type <enumVariant> enum_variant
 %type <paramList> param_list
 %type <argList> arg_list
 
@@ -459,27 +462,45 @@ extern_c
     ;
 
 enum_def
-    : ENUM IDENT LBRACE enum_value_list RBRACE
+    : ENUM IDENT LBRACE enum_value_list opt_comma RBRACE
     {
-        $$ = new EnumDecl(*$2, std::move(*$4));
-        $$->lineno = @1.first_line;
-        $$->column = @1.first_column;
+        $$ = at(@1, new EnumDecl(*$2, makeType(SymbolKind::Int, 32, false), std::move(*$4)));
         delete $2;
         delete $4;
+    }
+    | ENUM IDENT COLON scalar_type LBRACE enum_value_list opt_comma RBRACE
+    {
+        $$ = at(@1, new EnumDecl(*$2, *$4, std::move(*$6)));
+        delete $2;
+        delete $4;
+        delete $6;
+    }
+    ;
+
+enum_variant
+    : IDENT
+    {
+        $$ = new EnumVariant{ *$1, nullptr, 0, @1.first_line, @1.first_column };
+        delete $1;
+    }
+    | IDENT ASSIGN expr
+    {
+        $$ = new EnumVariant{ *$1, std::unique_ptr<Expr>($3), 0, @1.first_line, @1.first_column };
+        delete $1;
     }
     ;
 
 enum_value_list
-    : IDENT
+    : enum_variant
     {
-        $$ = new std::vector<std::string>();
-        $$->push_back(*$1);
+        $$ = new std::vector<EnumVariant>();
+        $$->push_back(std::move(*$1));
         delete $1;
     }
-    | enum_value_list COMMA IDENT
+    | enum_value_list COMMA enum_variant
     {
         $$ = $1;
-        $$->push_back(*$3);
+        $$->push_back(std::move(*$3));
         delete $3;
     }
     ;

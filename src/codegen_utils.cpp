@@ -102,6 +102,46 @@ llvm::Type* buildArrayType(llvm::Type* elementType, const std::vector<int>& dims
     return arrayType;
 }
 
+std::unordered_map<std::string, std::vector<int64_t>> enumValidValues;
+
+llvm::Value* emitEnumCast(const ASTNode& node, const SymbolInfo* enumSym, const ArgList* args, CodeGenContext& ctx)
+{
+    if (!enumSym || !args || args->args.size() != 1) {
+        node.reportError("枚举转换需要 1 个整数参数");
+        return nullptr;
+    }
+    const Expr* argExpr = args->args[0].get();
+    llvm::Value* raw = argExpr->codeGen(ctx);
+    if (!raw) return nullptr;
+    TypeInfo dstType = typeInfoFromSymbol(enumSym);
+    llvm::Value* val = castTypedValue(raw, evaluateExprType(argExpr), dstType, ctx);
+    auto it = enumValidValues.find(enumSym->className);
+    if (it == enumValidValues.end() || it->second.empty()) return val;
+
+    auto& b = ctx.builder;
+    llvm::Function* fn = b.GetInsertBlock()->getParent();
+    llvm::BasicBlock* okBB = llvm::BasicBlock::Create(ctx.context, "enum.ok", fn);
+    llvm::BasicBlock* badBB = llvm::BasicBlock::Create(ctx.context, "enum.bad", fn);
+    auto* intTy = llvm::cast<llvm::IntegerType>(val->getType());
+    llvm::SwitchInst* sw = b.CreateSwitch(val, badBB, static_cast<unsigned>(it->second.size()));
+    std::set<uint64_t> seen;
+    for (int64_t v : it->second) {
+        uint64_t bits = static_cast<uint64_t>(v);
+        if (intTy->getBitWidth() < 64) bits &= (1ULL << intTy->getBitWidth()) - 1;
+        if (seen.insert(bits).second) {
+            sw->addCase(llvm::ConstantInt::get(intTy, bits, !enumSym->isUnsigned), okBB);
+        }
+    }
+    b.SetInsertPoint(badBB);
+    std::string msg = "invalid enum value for " + enumSym->className;
+    b.CreateCall(runtimeFn(ctx, "vlang_panic", b.getVoidTy(), { b.getPtrTy() }),
+                 { b.CreateGlobalString(msg, ".enum.panic") });
+    b.CreateUnreachable();
+
+    b.SetInsertPoint(okBB);
+    return val;
+}
+
 static llvm::Type* scalarLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx)
 {
     if (typeInfo.kind == SymbolKind::Float || typeInfo.isFloat) {
@@ -123,7 +163,7 @@ llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx,
     llvm::Type* baseType = nullptr;
     llvm::Type* scalarType = scalarLLVMType(typeInfo, ctx);
 
-    if (typeInfo.kind == SymbolKind::Int || typeInfo.kind == SymbolKind::Float) {
+    if (typeInfo.kind == SymbolKind::Int || typeInfo.kind == SymbolKind::Float || typeInfo.kind == SymbolKind::Enum) {
         baseType = scalarType;
     } else if (typeInfo.kind == SymbolKind::Array) {
         auto* arrayType = buildArrayType(scalarType, typeInfo.dims);
@@ -506,7 +546,10 @@ TypeInfo evaluateExprType(const Expr* expr)
         return TypeInfo{ SymbolKind::Pointer, {}, 1, newArrExpr->isFloat };
     }
     if (auto methodCall = dynamic_cast<const MethodCallExpr*>(expr)) {
-        if (methodCall->function) return methodCall->function->returnType;
+        if (methodCall->function) {
+            if (methodCall->function->kind == SymbolKind::Enum) return typeInfoFromSymbol(methodCall->function);
+            return methodCall->function->returnType;
+        }
         if (methodCall->fieldCallee) return evaluateExprType(methodCall->fieldCallee.get()).typeParams[0];
         TypeInfo targetType = evaluateExprType(methodCall->target.get());
         // 容器方法返回类型：取元素的方法返回元素类型，keys 返回 vector<K>，其余为 int / bool
@@ -548,6 +591,7 @@ TypeInfo evaluateExprType(const Expr* expr)
     if (auto funcCall = dynamic_cast<const FuncCallExpr*>(expr)) {
         if (SymbolInfo* sym = identSymbol(funcCall->name.get())) {
             if (sym->kind == SymbolKind::Function) return sym->returnType;
+            if (sym->kind == SymbolKind::Enum) return typeInfoFromSymbol(sym);
             TypeInfo callee = typeInfoFromSymbol(sym);
             if (isFuncValueType(callee)) return callee.typeParams[0];
         }
@@ -1321,6 +1365,7 @@ std::string describeType(const TypeInfo& type)
         return name + "]" + describeType(elem);
     }
     if (type.kind == SymbolKind::Class) return type.className; // 类类型的值就是引用
+    if (type.kind == SymbolKind::Enum) return name + type.className;
     if (type.kind == SymbolKind::Weak) {
         return "weak " + (type.typeParams.empty() ? std::string("?") : describeType(type.typeParams[0]));
     }
@@ -1435,6 +1480,10 @@ static llvm::Value* convertChecked(const ASTNode& node, const TypeInfo& source, 
             }
         } else if (isWeakType(source)) {
             compatible = false;
+        } else if (type.kind == SymbolKind::Enum) {
+            compatible = source.kind == SymbolKind::Enum && source.className == type.className;
+        } else if (source.kind == SymbolKind::Enum && type.kind == SymbolKind::Int) {
+            compatible = true; // 枚举隐式转为整数
         } else if (!type.className.empty() && !source.className.empty()) {
             // 子类对象的指针可以当作父类指针使用
             compatible = type.pointerLevel == source.pointerLevel
@@ -1455,6 +1504,9 @@ static llvm::Value* convertChecked(const ASTNode& node, const TypeInfo& source, 
         std::string message = "类型不匹配：需要 " + describeType(type);
         if (known) message += "，实际为 " + (isNil ? "nil" : describeType(source));
         if (isWeakType(source) && !isWeakType(type)) message += "（weak 引用请用 .get() 取得对象）";
+        if (type.kind == SymbolKind::Enum && source.kind == SymbolKind::Int) {
+            message += "（整数转枚举请显式写作 " + type.className + "(...)）";
+        }
         node.reportError(message);
         return nullptr;
     }

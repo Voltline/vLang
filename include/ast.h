@@ -166,13 +166,24 @@ struct ASTNode
     void reportError(const std::string& msg) const;
 };
 
+// 枚举成员定义
+struct EnumVariant
+{
+    std::string name;
+    std::unique_ptr<Expr> valueExpr; // 可选显式取值表达式
+    int64_t value = 0;               // 语义分析计算后的整数值
+    int lineno = 0;
+    int column = 0;
+};
+
 // 枚举声明节点
 struct EnumDecl: public ASTNode
 {
     std::string name;
-    std::vector<std::string> values;
+    TypeInfo underlyingType; // 底层整数类型（默认 i32）
+    std::vector<EnumVariant> variants;
 
-    EnumDecl(const std::string& name, std::vector<std::string> values);
+    EnumDecl(const std::string& name, TypeInfo underlyingType, std::vector<EnumVariant> variants);
     void print(int indent = 0) const override;
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };

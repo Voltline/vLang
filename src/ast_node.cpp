@@ -23,14 +23,14 @@ void ASTNode::reportError(const std::string& msg) const
 }
 
 // ===== 枚举声明节点 =====
-EnumDecl::EnumDecl(const std::string& name, std::vector<std::string> values)
-    : name(name), values(std::move(values)) {}
+EnumDecl::EnumDecl(const std::string& name, TypeInfo underlyingType, std::vector<EnumVariant> variants)
+    : name(name), underlyingType(std::move(underlyingType)), variants(std::move(variants)) {}
 
 void EnumDecl::print(int indent) const
 {
     std::cout << std::string(indent, ' ') << "EnumDecl(" << name << ")" << std::endl;
-    for (size_t i = 0; i < values.size(); i++) {
-        std::cout << std::string(indent + 2, ' ') << values[i] << " = " << i << std::endl;
+    for (const auto& v : variants) {
+        std::cout << std::string(indent + 2, ' ') << v.name << " = " << v.value << std::endl;
     }
 }
 

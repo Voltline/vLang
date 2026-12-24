@@ -42,6 +42,10 @@ private:
     std::unordered_map<SymbolInfo*, Scope*> capturedFrom; // 被捕获符号的声明作用域
     std::unordered_map<std::string, ClassDecl*> classDecls; // 已注册的类声明
     std::unordered_map<std::string, SymbolInfo*> classSymbols; // 类的唯一名称 → 符号
+    std::unordered_map<std::string, EnumDecl*> enumDecls; // 已注册的枚举声明
+    std::unordered_map<std::string, SymbolInfo*> enumSymbols; // 枚举唯一名称 → 类型符号
+    std::unordered_map<std::string, std::unordered_map<std::string, SymbolInfo>> enumVariantSymbols; // 枚举唯一名称 → 成员符号
+    std::map<Scope*, std::unordered_map<std::string, std::string>> bareEnumHints; // 旧裸枚举名 → 限定名 Fix-It 提示
     Scope* moduleScope = nullptr;  // 正在分析的源文件的顶层作用域
     std::map<Scope*, std::set<std::string>> moduleAliases; // 各文件导入的模块名
     ClassDecl* currentClass = nullptr;
