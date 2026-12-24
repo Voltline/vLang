@@ -2,6 +2,8 @@
 
 **vLang** (`.vl`) is a modern, LLVM-backed systems and userland programming language evolved from [L25-Compiler](https://github.com/Voltline/L25-Compiler), co-designed as the first-party userland language for [vOS](https://github.com/Voltline/vOS) (RV64).
 
+- **Documentation**: [Language Reference Manual (中文)](docs/language-reference.md) · [ABI v1](docs/abi.md) · [Memory Model](docs/memory-model.md) · [Value Types & Spans](docs/value-types.md) · [Roadmap](docs/roadmap.md)
+
 ## Key Features
 
 - **Clean Modern Syntax**:
