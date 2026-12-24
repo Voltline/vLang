@@ -1,12 +1,12 @@
 # Phase 3 方案：值类型与视图
 
 > 状态：**草案，待评审**（2026-12-24）。对应 [roadmap.md](roadmap.md) 第五节的 Phase 3。
-> 评审通过前不改编译器。第十节列出需要你拍板的问题，每个问题都附了推荐答案。
+> 评审通过前不改编译器。第十节列出需要你拍板的问题，每个问题都附了推荐答案；视图的设计（第四节）已经定下。
 > 所有新表示都在 [ABI v1](abi.md) 的扩展规则之内：不改已有字段，只增加内容。
 
 ## 一、一句话总结
 
-**加入按值存放的 `struct`、任意元素类型的定长数组、零拷贝的切片 `[]T`，以及带负载的 `enum` 和 `match`。**
+**加入按值存放的 `struct`、任意元素类型的定长数组、零拷贝的视图 `span<T>`，以及带负载的 `enum` 和 `match`。**
 `class` 管有身份、要共享的对象；`struct` 管小而多、要连续存放的数据，比如坐标、颜色、协议头和 Vitra 的顶点。
 
 ## 二、`struct`：值类型
@@ -78,78 +78,118 @@ union Bits {            // 所有成员从偏移 0 开始，大小取最大的�
 ## 三、定长数组 `[N]T`
 
 - 元素可以是任意类型：`[4]string`、`[3]Vec3`、`[2, 3]f64`。现在只支持数值元素，并且可以省略元素类型（`[30]` 表示 `[30]int`）。省略的写法改成错误，Fix-It 补上 `int`。涉及 12 个测试文件中的 16 行。
-- 值语义：赋值和传参都复制整个数组；大数组要传切片（第四节）。
+- 值语义：赋值和传参都复制整个数组；大数组要传 `span`（第四节）。
 - 字面量：`let a: [3]int = [1, 2, 3];`。列表字面量的类型由上下文决定，没有上下文时仍然是 `vector`。
 - 下标有边界检查，越界就 panic。
 
-## 四、切片 `[]T`
+## 四、视图 `span<T>`
 
-### 4.1 写法
+### 4.1 要解决的问题
+
+函数常常只需要"借用一段连续的数据"：求一段元素的和、把文件内容读进缓冲区、处理一批顶点。现在只能传整个 `vector`，而且有三个问题：
+
+- 只处理其中一段时，要么先复制一份，要么给每个函数加"起点、长度"参数；
+- 数据在定长数组里时传不进去；
+- `os` 只能每次返回新字符串，不能把内容填进调用方已有的缓冲区。
+
+`span<T>` 是一段连续元素的视图：它不拥有数据，只记录从哪里开始、有多少个。一个接收 `span<T>` 的函数，可以处理 `vector`、定长数组和字符串里的数据，不需要复制。
+
+### 4.2 写法
 
 ```vlang
-func sum(xs: []readonly int) -> int {
+func sum(xs: span<readonly int>) -> int {
     let total = 0;
     for x in xs { total += x; }
     return total;
 }
 
-func fill(buf: []byte, value: byte) {
+func fill(buf: span<byte>, value: byte) {
     for (let i = 0; i < buf.len(); i += 1) { buf[i] = value; }
 }
 
 func main() {
     let v: vector<int> = [1, 2, 3, 4, 5];
-    println(sum(v[1..4]));          // 2 + 3 + 4 = 9，不复制
-    println(sum(v[..]));            // 整个 vector
+    println(sum(v.span()));          // 整个 vector，不复制
+    println(sum(v.span(1, 3)));      // 从下标 1 开始的 3 个元素：2 + 3 + 4 = 9
 
-    let raw: [8]byte;
-    fill(raw[..], 0xFF);            // 定长数组也能切
+    let buf: [4096]byte;
+    fill(buf.span(), 0);             // 定长数组也一样
+    let n = try file.read_into(buf.span());
+    println(checksum(buf.span(0, n)));
 
-    let s = "hello, world";
-    let head = s.bytes()[0..5];     // []readonly byte，指向字符串本身的字节
-    let word = s[7..12];            // string：复制出 "world"
-    let copy = vector<int>(v[0..2]);  // 需要能增长的副本时，显式复制
+    let head = "hello".bytes();      // span<readonly byte>，指向字符串本身的字节
+    let copy = vector<int>(v.span(0, 2));   // 需要长期保存时，显式复制成 vector
 }
 ```
 
-### 4.2 规则
+写法沿用已有的风格：类型名和 `vector<T>` 一样带尖括号，`span(pos, count)` 和字符串的 `substr(pos, len)` 一样是"起点加个数"。不引入新的类型语法和区间语法。
 
-- **类型**：`[]T` 可读可写，`[]readonly T` 只读。`readonly` 就是 Phase 1 已有的限定词。`[]T` 可以隐式转成 `[]readonly T`，反过来不行。
-- **构造**：对 `vector`、定长数组和切片写 `a[i..j]`、`a[i..]`、`a[..j]`、`a[..]`。区间左闭右开，越界就 panic。
-- **操作**：`len()`、`s[i]`、`s[i] = x`（只读切片不行）、`for x in s`、再切 `s[i..j]`。切片不能增长；要增长，用 `vector<T>(s)` 复制出一个 `vector`。
-- **字符串**：字符串不可变，所以 `s.bytes()` 返回 `[]readonly byte`，零拷贝。`s[i..j]` 返回新的 `string`（复制）：短字符串复制很便宜，而视图必须让 `string` 的表示多一个偏移。`string(bytes)` 从字节切片复制出字符串。
-- **共享**：切片和 `vector` 共用同一个缓冲区，通过任何一方的写入另一方都看得到。`vector` 只在需要扩容时换新的缓冲区，旧的缓冲区由还在用它的切片保活。也就是 Go 的语义：内存始终安全，但扩容之后旧切片看到的是旧数据。
-- **线程**：切片和容器一样不加锁，传给 `spawn` 后共享同一个缓冲区。
+### 4.3 规则
 
-### 4.3 生命周期：切片里的 owner
+- **类型**：`span<T>` 可读可写，`span<readonly T>` 只读。`readonly` 就是 Phase 1 已有的限定词。`span<T>` 可以隐式转成 `span<readonly T>`，反过来不行。
+- **构造**：`vector`、定长数组和 `span` 都有 `span()`（全部）和 `span(pos, count)`（一段）。`pos + count` 超出长度时 panic。`deque`、`map` 不是连续存放的，没有 `span`。
+- **操作**：
+  - `len()`、`s[i]`（越界时 panic）、`s[i] = x`（只读的不行）、`for x in s`；
+  - `s.span(pos, count)` 再取一段。
+  - 不能增长。要增长，用 `vector<T>(s)` 复制出一个 `vector`。
+- **字符串**：字符串不可变，所以 `s.bytes()` 返回 `span<readonly byte>`，不复制。`string(bytes)` 从字节复制出新字符串；取子串仍然用已有的 `substr`。
+- **只能借用**（和 C# 的 `Span<T>`、Swift 的 `Span` 相同）：
+  - `span` 只能作函数参数和局部变量；
+  - 不能存进 `class` 或 `struct` 的字段、容器或元组，不能作返回值，不能被匿名函数或 `spawn` 捕获；
+  - 局部变量的 `span` 不能比它所指的局部数组活得更久：比如在外层声明 `span`，却指向内层块里的数组，编译器会报错。
 
-切片是 24 字节的值 `{ ptr, len, owner }`，`owner` 是持有这块内存的计数对象，所以切片可以安全地存进字段、容器和闭包里：
+  这些都在编译期检查。要长期保存数据就用 `vector`，用途分得很清楚：`vector` 拥有数据，`span` 只是借来看一下。
 
-| 切的是什么 | `owner` |
+### 4.4 为什么这样设计
+
+和其他语言比较：
+
+| 语言 | 视图 | 能否随意存放 | 原数据搬家（扩容）后 |
+|---|---|---|---|
+| C++ | `std::span` | 能 | 视图失效，再用就是未定义行为 |
+| Go | 切片 `[]T` | 能 | 视图看到旧数据；`append` 还可能改写共享的数据 |
+| Rust | `&[T]` | 受生命周期约束 | 编译期禁止视图存在时修改原数据，需要整套借用检查 |
+| C# / Swift | `Span<T>` / `Span` | **不能，只能在栈上** | 很少发生；需要存放时用另一个类型（C# 的 `Memory<T>`） |
+| **vLang** | `span<T>` | **不能，只能借用** | 不会崩溃：最坏只看到旧数据 |
+
+- 只借用的规则简单，不需要生命周期标注，又覆盖了主要用途：把缓冲区借给函数读写。
+- "扩容后看到旧数据"只可能在同一个函数里发生（先取 `span`，再让原 `vector` 扩容），而且不会造成内存错误（见 4.5）。
+- 以后如果确实需要能存放的视图，可以像 C# 那样另加一个类型，不影响 `span`。
+- C++ 的 `std::ranges` 更通用：任何可遍历的东西都是 range，还能串起惰性的变换。它依赖泛型和接口，放在 Phase 6。到那时 `for x in ...` 可以扩展到任何可遍历的类型，`span` 是其中最简单的一种。
+
+### 4.5 生命周期：`span` 里的 owner
+
+`span` 内部是 24 字节的 `{ ptr, len, owner }`，`owner` 是持有这块内存的计数对象：
+
+| 取 `span` 的地方 | `owner` |
 |---|---|
 | `vector` | 它的元素缓冲区 |
 | `class` 对象里的定长数组 | 这个对象 |
-| 容器元素里的数组（例如 `v[i].data[..]`） | 容器的缓冲区 |
-| 局部变量里的定长数组 | 编译器把这个局部变量放进一个计数的"盒子"里，盒子就是 owner |
+| 容器元素里的数组（例如 `v[i].data.span()`） | 容器的缓冲区 |
 | 字符串的 `bytes()` | 这个字符串 |
+| 局部变量里的定长数组 | `NULL`：编译器保证 `span` 不比数组活得久（4.3） |
 
-局部变量只有在被切片时才装盒，代价只落在切片的地方。不装盒的话，切片一旦逃逸就会指向已经失效的栈内存；要防止这一点，只能做逃逸分析并限制切片的用法，规则会复杂得多。
+- 作参数的 `span` 是借用的，和 Phase 2 的引用参数一样，由调用方保证 owner 存活。
+- 局部变量的 `span` 持有 owner 的一个引用。所以即使原来的 `vector` 被重新赋值或扩容，旧缓冲区也还在，`span` 不会指向已释放的内存。
 
-### 4.4 对 Phase 2 的影响
+### 4.6 对 Phase 2 的影响
 
-[abi.md](abi.md) 第 5 节写着"`vector` 只在持有缓冲区的唯一引用时才写入它"，这是为写时复制准备的。共享语义需要把这条改成"`vector` 写入共享的缓冲区，只在扩容时更换"。改动只在运行时内部：编译出的代码调用的是 `vlang_vector_*` 函数，并不依赖这条规则，所以已有的程序不受影响，`VlangVector` 和 `VlangBuffer` 的布局也不变。`clear`、`resize` 缩小时，如果缓冲区还被切片引用，就换一个新的空缓冲区，而不是销毁切片还能看到的元素。
+[abi.md](abi.md) 第 5 节写着"`vector` 只在持有缓冲区的唯一引用时才写入它"，这是 Phase 2 为写时复制准备的。有了 `span`，要改成"`vector` 写入共享的缓冲区，只在扩容时更换"，否则函数通过 `span` 写入的内容，原来的 `vector` 就看不到了。
 
-### 4.5 表示
+- 改动只在运行时内部：编译出的代码调用的是 `vlang_vector_*` 函数，并不依赖这条规则。所以已有的程序不受影响，`VlangVector` 和 `VlangBuffer` 的布局也不变。
+- `clear`、`resize` 缩小时，如果缓冲区还被 `span` 引用，就换一个新的空缓冲区，而不是销毁 `span` 还能看到的元素。
+
+### 4.7 表示
 
 ```c
-typedef struct VlangSlice {
+typedef struct VlangSpan {
     void*    ptr;     // 第一个元素
     uint64_t len;
-    void*    owner;   // 计数对象，或者 NULL（指向静态数据，例如字符串字面量）
-} VlangSlice;         // 24 字节，在 vLang 函数之间按借用传递
+    void*    owner;   // 计数对象，或者 NULL（局部数组、字符串字面量）
+} VlangSpan;          // 24 字节，只出现在参数和局部变量里
 ```
 
-存进容器和字段时使用运行时提供的 `vlang_type_slice` 描述：drop 释放 owner，trace 访问 owner。
+`span` 永远不会存进堆，所以不需要类型描述。
 
 ## 五、带负载的 `enum` 和 `match`
 
@@ -226,12 +266,12 @@ if (err.kind() == os.Kind.NOT_FOUND) { ... }
 | 新增 | 内容 |
 |---|---|
 | `struct`、`union`、定长数组 | C 布局；受管时用已有的 kind `VALUE` |
-| 切片 | `VlangSlice` 24 字节，运行时新增 `vlang_type_slice` |
+| `span` | `VlangSpan` 24 字节，只出现在参数和局部变量里，不需要类型描述 |
 | 带负载 `enum` | `{u32 tag; 负载}`，用 kind `VALUE` |
 | 装盒的局部变量 | 普通计数对象，kind `VALUE` |
 | `vector` | 共享缓冲区的写入规则（4.4），只是行为说明，不改布局 |
 
-`abi.md` 会增加这些表示，`abi_layout_test.c` 会增加 `VlangSlice` 的检查。
+`abi.md` 会增加这些表示，`abi_layout_test.c` 会增加 `VlangSpan` 的检查。
 
 ## 八、迁移
 
@@ -247,9 +287,9 @@ if (err.kind() == os.Kind.NOT_FOUND) { ... }
 1. 有类型的 `enum`：限定名、显式取值、底层类型、`int` 和 `enum` 之间的转换。迁移测试、`os` 模块和 vOS。
 2. 定长数组扩展到任意元素类型；`sizeof`、`alignof`、`offsetof`。
 3. `struct`：布局、构造、零值、方法、复制和销毁、容器和字段里的存放、`@packed`、`@align`；`union`。
-4. 切片：运行时（`VlangSlice`，按 4.4 修改 `vector` 的规则）、局部变量装盒、`readonly`、`for-in`、`s.bytes()`、`string(bytes)`。
+4. `span`：运行时（按 4.6 修改 `vector` 的规则）、`span()` 和 `span(pos, count)`、`readonly`、`for-in`、只借用的编译期检查、`s.bytes()`、`string(bytes)`、`vector<T>(s)`。
 5. 带负载的 `enum` 和 `match`，包括穷举检查；`select` 去掉冒号。
-6. `os` 加上基于切片的接口：`File.read_into(buf: []byte) -> (int, error)`、`File.write_bytes(data: []readonly byte) -> error`。现有返回 `string` 的接口保留。
+6. `os` 加上基于 `span` 的接口：`File.read_into(buf: span<byte>) -> (int, error)`、`File.write_bytes(data: span<readonly byte>) -> error`。现有返回 `string` 的接口保留。
 7. 文档：`abi.md` 增量、README 和测试；跑 `make test`、ASan 和 vOS smoke 测试。
 
 每一步单独提交，每一步都能单独使用。
@@ -260,11 +300,10 @@ if (err.kind() == os.Kind.NOT_FOUND) { ... }
 |---|---|---|---|
 | 1 | `struct` 怎么构造 | **`Vec3(x: 1.0, y: 2.0)`**，必须写字段名，省略的为零 | `Vec3{x: 1.0}`（在 `for x in v {` 处有语法歧义）；或者按位置 `Vec3(1.0, 2.0, 3.0)` |
 | 2 | `struct` 能否有构造函数和析构函数 | **都没有**，构造只有一种写法，资源放在 `class` 里 | 允许构造函数；允许析构函数（需要移动语义，复杂很多） |
-| 3 | 切片和 `vector` 的关系 | **共享缓冲区（Go 语义）**，扩容时换缓冲区 | 切片只读，写入只能通过 `vector` |
-| 4 | 切片局部数组 | **被切片的局部变量自动装盒** | 不装盒，禁止这类切片逃逸（要做逃逸分析） |
-| 5 | 字符串 | **`s.bytes()` 是只读视图，`s[i..j]` 复制成新字符串** | `s[i..j]` 也是视图（`string` 的表示要加偏移，改 ABI） |
-| 6 | `enum` 成员的写法 | **一律 `Color.Red`**，`enum` 隐式转整数，整数转 `enum` 要显式 | 无负载的保留裸名字，带负载的才加类型名（两种写法） |
-| 7 | `match` 是语句还是表达式 | **只是语句**，和 `if` 一致 | 也可以做表达式：`let a = match s { ... }` |
-| 8 | `select` 的冒号 | **去掉，与 `match` 统一** | 保留；`match` 也写成 `case P: { }` |
-| 9 | `Option` / `Result` | **不加**，保持 `(T, error)` 和 `try` | 在标准库里加 `Result` |
-| 10 | `os` 的字节接口 | **Phase 3 就加**（第九节第 6 步） | 留到 Phase 4 |
+| 3 | 视图的写法和规则 | **已定**：`span<T>` 和 `span(pos, count)`，只能作参数和局部变量（第四节） | — |
+| 4 | 字符串的视图 | **`s.bytes()` 是只读视图，取子串仍用 `substr`** | 字符串也有可写的视图（字符串就不再是不可变的） |
+| 5 | `enum` 成员的写法 | **一律 `Color.Red`**，`enum` 隐式转整数，整数转 `enum` 要显式 | 无负载的保留裸名字，带负载的才加类型名（两种写法） |
+| 6 | `match` 是语句还是表达式 | **只是语句**，和 `if` 一致 | 也可以做表达式：`let a = match s { ... }` |
+| 7 | `select` 的冒号 | **去掉，与 `match` 统一** | 保留；`match` 也写成 `case P: { }` |
+| 8 | `Option` / `Result` | **不加**，保持 `(T, error)` 和 `try` | 在标准库里加 `Result` |
+| 9 | `os` 的字节接口 | **Phase 3 就加**（第九节第 6 步） | 留到 Phase 4 |

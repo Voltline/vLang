@@ -148,10 +148,10 @@ Vitra 和系统组件需要的能力分散在各个阶段里，第六节专门�
 
 - `struct`：值语义，按 C 布局，可以含受管字段（由编译器生成复制和销毁），支持 `@packed`、`@align(N)`。另有 `union`。
 - `sizeof`、`alignof`、`offsetof`，都是 `const usize`。
-- 切片 `[]T` 和 `[]byte`：
-  - 子切片语法 `a[i..j]`，带边界检查；
-  - 可以从 `vector`、定长数组、`string`（只读视图）零拷贝构造；
-  - `for x in s`。
+- 视图 `span<T>` 和 `span<readonly T>`：
+  - `v.span(pos, count)`，带边界检查；
+  - 可以从 `vector`、定长数组、`string`（只读，`s.bytes()`）零拷贝构造；
+  - 只能作参数和局部变量；`for x in s`。
 - 带负载的 `enum` 和 `match`：解构绑定、穷举检查。`Option` 和 `Result` 风格的错误处理，在方案里评估是否引入。
 - 无负载的 `enum` 保持整数表示。
 
