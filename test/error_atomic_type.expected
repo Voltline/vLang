@@ -1,0 +1,1 @@
+atomic<T> 只支持整数和 bool

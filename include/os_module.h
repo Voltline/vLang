@@ -13,7 +13,7 @@ enum Signal {
 }
 
 class Error extends error {
-    let number: int;
+    let number: readonly int;
     Error(what: string, number: int) {
         super(f"{what}: {__os_strerror(number)}");
         this.number = number;

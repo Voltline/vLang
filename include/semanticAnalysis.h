@@ -50,6 +50,14 @@ private:
     Scope* moduleScope = nullptr;  // 正在分析的源文件的顶层作用域
     std::map<Scope*, std::set<std::string>> moduleAliases; // 各文件导入的模块名
     ClassDecl* currentClass = nullptr;
+    bool inCtor = false; // 正在分析 currentClass 的构造函数
+    // 字段 name 在类 className（含父类）中的声明；owner 为声明它的类
+    const FieldDecl* findFieldDecl(const std::string& className, const std::string& name, std::string* owner = nullptr);
+    void checkReadonlyField(Expr& target);
+    void analyzeSyncMethod(MethodCallExpr& call, const TypeInfo& type);
+    bool isShareable(const TypeInfo& type, std::string& why);
+    bool isShareableClass(const std::string& className, std::string& why);
+    std::unordered_map<std::string, std::pair<bool, std::string>> shareableClasses; // 类名 → (可共享, 原因)
     const Expr* leadingSuper = nullptr; // 当前构造函数开头的 super(...)
     Scope* classScope = nullptr; // 当前类的字段作用域
 

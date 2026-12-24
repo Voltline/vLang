@@ -2,8 +2,9 @@
 import std;
 
 class Counter {
-    let base: int;
-    let out: channel<int, 64>;
+    // spawn 捕获 this：多个线程共享的对象只能有 readonly 字段
+    let base: readonly int;
+    let out: readonly channel<int, 64>;
     Counter(b: int) { this.base = b; }
     func start(n: int) {
         for (let i = 0; i < n; i += 1) { spawn { this.out.send(this.base + i); } }

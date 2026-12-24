@@ -39,6 +39,7 @@ enum {
     VLANG_KIND_CHANNEL = 10,
     VLANG_KIND_WEAK    = 11, /* weak cell */
     VLANG_KIND_VALUE   = 12, /* aggregate stored by value (compiler generated) */
+    VLANG_KIND_SYNC    = 13, /* atomic, mutex, rwlock, condvar, once, cancel_token (payload not public) */
 };
 
 /*

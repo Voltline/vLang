@@ -128,7 +128,7 @@ CC := $(shell \
   else echo clang; fi)
 RT_CFLAGS = -O2 -std=c11 -Wall -Wextra -I$(RUNTIME_DIR)
 CORE_OBJS = vlang_rc.o vlang_string.o vlang_vector.o vlang_deque.o vlang_map.o
-HOSTED_OBJS = vlang_cycles.o vlang_fmt.o vlang_thread.o vlang_channel.o vlang_clock.o vlang_stdlib.o vlang_net.o vlang_os.o
+HOSTED_OBJS = vlang_cycles.o vlang_fmt.o vlang_thread.o vlang_channel.o vlang_sync.o vlang_clock.o vlang_stdlib.o vlang_net.o vlang_os.o
 
 $(CORE_OBJS): vlang_%.o: $(RUNTIME_DIR)/vlang_%.c $(RUNTIME_HEADERS)
 	$(CC) $(RT_CFLAGS) -ffreestanding -c $< -o $@

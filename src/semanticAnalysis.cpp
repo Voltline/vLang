@@ -309,6 +309,15 @@ void SemanticAnalyzer::importBuiltinModule(const std::string& name)
         declareBuiltin("std.time",     "vlang_time",     {}, i64Type);
         declareBuiltin("std.format_time", "vlang_format_time", {i64Type, stringType}, stringType);
         declareBuiltin("std.sleep_ms", "vlang_sleep_ms", {intType}, voidType);
+        {
+            // std.after(ms)：ms 毫秒后收到一个 true 的 channel，用于 select 的超时分支
+            TypeInfo boolType{ SymbolKind::Int, {}, 0 };
+            boolType.intBits = 1;
+            boolType.isUnsigned = true;
+            TypeInfo timerChannel{ SymbolKind::Channel, {} };
+            timerChannel.typeParams.push_back(boolType);
+            declareBuiltin("std.after", "vlang_after", {i64Type}, timerChannel);
+        }
         declareBuiltin("std.rand",     "vlang_rand",     {},        intType);
         declareBuiltin("std.srand",    "vlang_srand",    {intType}, voidType);
     } else if (name == "net") {
@@ -606,6 +615,16 @@ void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool all
         if (type.kind != SymbolKind::Span && containsSpan(param)) {
             reportError(node, "span<T> 只能用作函数参数和局部变量，不能存放在容器、数组或元组中");
         }
+    }
+    if (type.kind == SymbolKind::Sync && type.className == "atomic" && !type.typeParams.empty()) {
+        const TypeInfo& value = type.typeParams[0];
+        if (value.kind != SymbolKind::Int || value.pointerLevel != 0 || value.intBits > 64) {
+            reportError(node, "atomic<T> 只支持整数和 bool，不支持 " + describeType(value)
+                              + "；其他类型请用 mutex<T>");
+        }
+    }
+    if (type.kind == SymbolKind::Sync && evalComptimeFlag("freestanding")) {
+        reportError(node, type.className + " 依赖线程，freestanding 模式下不可用");
     }
     if (type.kind == SymbolKind::Weak && !type.typeParams.empty() && structTypeNames.count(type.typeParams[0].className)) {
         reportError(node, "weak 只能用于 class 引用类型，不能用于值类型：" + type.typeParams[0].className);
@@ -1128,6 +1147,122 @@ void SemanticAnalyzer::analyzeSpawn(SpawnStmt& spawn)
         reportError(spawn, "--no-alloc 模式下禁止使用 spawn");
     }
     analyzeBody(spawn.bodyScope, spawn.captures, false, nullptr, spawn.body.get(), ReturnKind::Plain, voidType);
+    // 捕获的变量会被多个线程同时访问：只允许不可变的值，或由锁、原子量保护的对象。unsafe 中不检查
+    if (unsafeDepth > 0) return;
+    for (const SymbolInfo* capture : spawn.captures) {
+        std::string why;
+        const TypeInfo captureType = typeInfoFromSymbol(capture);
+        if (!isShareable(captureType, why)) {
+            reportError(spawn, "spawn 不能捕获 " + capture->name + "（" + describeType(captureType) + "）：" + why);
+        }
+    }
+}
+
+// 能否在线程之间共享：值会被复制，引用指向的对象不能被无保护地修改。
+// why 给出第一个原因，用于错误信息
+bool SemanticAnalyzer::isShareable(const TypeInfo& type, std::string& why)
+{
+    const std::string name = describeType(type);
+    if (isSyncType(type)) return true;
+    if (isStringType(type)) return true; // 字符串不可变
+    if (isFuncValueType(type)) {
+        why = "函数值可能捕获可变状态；请把需要的值直接写在 spawn 块里";
+        return false;
+    }
+    if (isSpanType(type)) {
+        why = "span 借用的存储在其他线程中可能失效";
+        return false;
+    }
+    if (isRawPtrType(type) || type.kind == SymbolKind::Pointer) {
+        why = "裸指针无法检查；确实需要时写在 unsafe { } 里";
+        return false;
+    }
+    if (type.kind == SymbolKind::Channel && type.pointerLevel == 0) {
+        // 经 channel 发送的值视为移交给接收方（发送后不应再修改），因此元素不必可共享；
+        // 只有借用（span）和裸指针不能跨线程移交，而它们本来就不能作为 channel 的元素
+        return true;
+    }
+    if (isContainerType(type)) {
+        why = name + " 可以被修改；请改用 channel 传递数据，或放进 mutex<" + name + ">";
+        return false;
+    }
+    if (type.kind == SymbolKind::Weak) {
+        return type.typeParams.empty() || isShareable(type.typeParams[0], why);
+    }
+    if (type.kind == SymbolKind::Array && type.pointerLevel == 0) return isShareable(arrayElemType(type), why);
+    if (isTupleType(type)) {
+        for (const auto& part : type.typeParams) if (!isShareable(part, why)) return false;
+        return true;
+    }
+    if (isTaggedEnumType(type)) {
+        for (const auto& v : taggedEnumLayouts[type.className].variants) {
+            for (const auto& [fn, ft] : v.fields) {
+                (void)fn;
+                if (!isShareable(ft, why)) return false;
+            }
+        }
+        return true;
+    }
+    if (type.kind == SymbolKind::Class && type.pointerLevel == 0) {
+        // struct、union 按值复制：每个字段可共享即可
+        auto it = classSymbols.find(type.className);
+        if (it == classSymbols.end()) return true;
+        for (const auto& [fieldName, fieldType] : it->second->classFields) {
+            if (!isShareable(fieldType, why)) {
+                why = "字段 " + fieldName + "：" + why;
+                return false;
+            }
+        }
+        return true;
+    }
+    if (isObjectRefType(type)) return isShareableClass(type.className, why);
+    return true; // 整数、浮点数、bool、枚举
+}
+
+// class 对象由多个线程共享：它和它的所有子类的字段都必须是 readonly 且可共享
+// （可变状态放进 readonly 的 mutex<T> / atomic<T> 字段）
+bool SemanticAnalyzer::isShareableClass(const std::string& className, std::string& why)
+{
+    if (auto it = shareableClasses.find(className); it != shareableClasses.end()) {
+        if (!it->second.first) why = it->second.second;
+        return it->second.first;
+    }
+    shareableClasses[className] = { true, "" }; // 递归引用自身时先假定可共享
+    bool ok = true;
+    std::string reason;
+    if (auto it = classSymbols.find(className); it != classSymbols.end()) {
+        for (const auto& [fieldName, fieldType] : it->second->classFields) {
+            std::string owner = className;
+            const FieldDecl* decl = findFieldDecl(className, fieldName, &owner);
+            if (decl && !decl->isReadonly) {
+                reason = owner + "." + fieldName + " 不是 readonly；多个线程共享的对象只能有 readonly 字段，"
+                         "可变状态请放进 readonly 的 mutex<T> 或 atomic<T> 字段";
+                ok = false;
+                break;
+            }
+            std::string inner;
+            if (!isShareable(fieldType, inner)) {
+                reason = owner + "." + fieldName + "：" + inner;
+                ok = false;
+                break;
+            }
+        }
+    }
+    if (ok) {
+        // 引用可能指向子类对象
+        for (const auto& [child, base] : classBases) {
+            if (base != className) continue;
+            std::string inner;
+            if (!isShareableClass(child, inner)) {
+                reason = "子类 " + inner;
+                ok = false;
+                break;
+            }
+        }
+    }
+    shareableClasses[className] = { ok, reason };
+    if (!ok) why = reason;
+    return ok;
 }
 
 void SemanticAnalyzer::analyzeLambda(LambdaExpr& lambda)
@@ -1161,7 +1296,9 @@ void SemanticAnalyzer::analyzeClass(ClassDecl& cls)
     }
     for (auto& ctor : cls.ctors) {
         analyzeCtorStart(*ctor);
+        inCtor = true;
         analyzeMember(*ctor, ctor->bodyScope, ctor->params.get(), ctor->body.get(), nullptr, ReturnKind::Plain);
+        inCtor = false;
         leadingSuper = nullptr;
     }
     if (cls.dtor) {
@@ -1213,6 +1350,72 @@ void SemanticAnalyzer::analyzeMember(ASTNode& member, Scope*& bodyScope, ParamLi
     exitScope();
 }
 
+const FieldDecl* SemanticAnalyzer::findFieldDecl(const std::string& className, const std::string& name, std::string* owner)
+{
+    std::string cls = className;
+    for (size_t guard = 0; guard < 256 && !cls.empty(); ++guard) {
+        auto it = classDecls.find(cls);
+        if (it == classDecls.end()) return nullptr;
+        for (const auto& field : it->second->fields) {
+            if (field->name->ident == name) {
+                if (owner) *owner = cls;
+                return field.get();
+            }
+        }
+        auto base = classBases.find(cls);
+        if (base == classBases.end()) return nullptr;
+        cls = base->second;
+    }
+    return nullptr;
+}
+
+// 给 readonly 字段赋值：只允许在声明它的类的构造函数里写 this.x；
+// 按值存放的 readonly 字段（struct、数组）连同其内部都不能修改
+void SemanticAnalyzer::checkReadonlyField(Expr& target)
+{
+    Expr* node = &target;
+    bool direct = true;
+    while (node) {
+        Expr* parent = nullptr;
+        std::string fieldName;
+        if (auto* member = dynamic_cast<MemberAccessExpr*>(node)) {
+            parent = member->target.get();
+            fieldName = member->member->ident;
+        } else if (auto* sub = dynamic_cast<ArraySubscriptExpr*>(node)) {
+            TypeInfo arrayType = evaluateExprType(sub->array.get());
+            if (arrayType.kind != SymbolKind::Array) return; // 容器元素：容器本身是引用
+            node = sub->array.get();
+            direct = false;
+            continue;
+        } else {
+            return;
+        }
+        TypeInfo parentType = evaluateExprType(parent);
+        if (parentType.kind != SymbolKind::Class || parentType.className.empty()) return;
+        std::string owner;
+        const FieldDecl* field = findFieldDecl(parentType.className, fieldName, &owner);
+        if (field && field->isReadonly) {
+            auto* self = dynamic_cast<IdentExpr*>(parent);
+            const bool inOwnCtor = direct && inCtor && currentClass && currentClass->name->ident == owner
+                && self && self->ident == "this";
+            if (!inOwnCtor) {
+                if (structTypeNames.count(owner)) {
+                    reportError(target, "不能修改只读字段 " + fieldName + "：struct 的 readonly 字段只能在构造时给出，例如 "
+                                        + owner + "(" + fieldName + ": ...)");
+                } else {
+                    reportError(target, "不能修改只读字段 " + fieldName + "：readonly 字段只能在 " + owner
+                                        + " 的构造函数里通过 this." + fieldName + " 赋值");
+                }
+                return;
+            }
+        }
+        // 父对象是引用时，修改的是另一个对象，不再向上检查
+        if (parentType.pointerLevel > 0) return;
+        node = parent;
+        direct = false;
+    }
+}
+
 void SemanticAnalyzer::analyzeTarget(Expr& target, const std::string& message)
 {
     analyzeExpr(target);
@@ -1220,6 +1423,7 @@ void SemanticAnalyzer::analyzeTarget(Expr& target, const std::string& message)
         reportError(target, message);
         return;
     }
+    checkReadonlyField(target);
     if (auto* sub = dynamic_cast<ArraySubscriptExpr*>(&target)) {
         TypeInfo baseType = evaluateExprType(sub->array.get());
         if (isSpanType(baseType) && spanElemType(baseType).isReadonly) {
@@ -1694,7 +1898,7 @@ void SemanticAnalyzer::analyzeSelect(SelectStmt& select)
         }
         c->bodyScope = enterScope();
         if (c->kind == SelectCaseKind::Recv) {
-            declareVariable(select, c->recvVarName, channelElemType(c->channelTypeInfo));
+            if (!c->recvVarName.empty()) declareVariable(select, c->recvVarName, channelElemType(c->channelTypeInfo));
         }
         analyzeStmts(c->body.get());
         exitScope();
@@ -1985,6 +2189,104 @@ static const std::map<std::string, std::pair<size_t, size_t>>* builtinMethods(Sy
     }
 }
 
+// 同步类型的方法：参数个数、参数类型，以及 atomic 的内存序
+void SemanticAnalyzer::analyzeSyncMethod(MethodCallExpr& call, const TypeInfo& type)
+{
+    const std::string& kind = type.className;
+    const std::string& name = call.method->ident;
+    const size_t argCount = call.args ? call.args->args.size() : 0;
+    const auto arg = [&](size_t i) { return call.args->args[i].get(); };
+    const TypeInfo intType{ SymbolKind::Int, {}, 0 };
+
+    // 方法名 → (值参数个数, 是否允许追加内存序)
+    struct Shape { size_t values; bool order; };
+    static const std::map<std::string, std::map<std::string, Shape>> tables{
+        { "atomic", { { "load", { 0, true } }, { "store", { 1, true } }, { "exchange", { 1, true } },
+                      { "compare_exchange", { 2, true } }, { "fetch_add", { 1, true } }, { "fetch_sub", { 1, true } },
+                      { "fetch_and", { 1, true } }, { "fetch_or", { 1, true } }, { "fetch_xor", { 1, true } } } },
+        { "mutex", { { "lock", { 0, false } }, { "unlock", { 0, false } }, { "try_lock", { 0, false } },
+                     { "get", { 0, false } }, { "set", { 1, false } } } },
+        { "rwlock", { { "lock", { 0, false } }, { "unlock", { 0, false } }, { "try_lock", { 0, false } },
+                      { "lock_shared", { 0, false } }, { "unlock_shared", { 0, false } },
+                      { "try_lock_shared", { 0, false } }, { "get", { 0, false } }, { "set", { 1, false } } } },
+        { "condvar", { { "wait", { 1, false } }, { "wait_for", { 2, false } }, { "notify_one", { 0, false } },
+                       { "notify_all", { 0, false } } } },
+        { "once", { { "call", { 1, false } }, { "done", { 0, false } } } },
+        { "cancel_token", { { "cancel", { 0, false } }, { "cancelled", { 0, false } }, { "done", { 0, false } },
+                            { "cancel_after", { 1, false } } } },
+    };
+    const auto& table = tables.at(kind);
+    auto it = table.find(name);
+    if (it == table.end()) {
+        std::vector<std::string> names;
+        for (const auto& kv : table) names.push_back(kv.first);
+        const std::string sug = bestSuggestion(name, names);
+        if (!sug.empty()) {
+            reportErrorWithFixIt(*call.method, "语义分析", kind + " 不存在方法：" + name + "（您是否想写 '" + sug + "'？）", sug);
+        } else {
+            reportError(*call.method, kind + " 不存在方法：" + name);
+        }
+        return;
+    }
+    const Shape shape = it->second;
+    // memory_order.X 不是普通的值，只在这里按名字识别
+    for (size_t i = 0; i < std::min(argCount, shape.values); ++i) analyzeExpr(*arg(i));
+    if (argCount < shape.values || argCount > shape.values + (shape.order ? 1 : 0)) {
+        reportError(call, kind + "." + name + " 参数数量不匹配：期望 " + std::to_string(shape.values)
+                          + (shape.order ? " 个（可再加一个 memory_order）" : " 个") + "，实际为 " + std::to_string(argCount) + " 个");
+        return;
+    }
+
+    if (kind == "atomic") {
+        const TypeInfo& value = type.typeParams[0];
+        if (value.intBits == 1 && name != "load" && name != "store" && name != "exchange" && name != "compare_exchange") {
+            reportError(call, "atomic<bool> 不支持 " + name + "，只有 load、store、exchange、compare_exchange");
+        }
+        for (size_t i = 0; i < shape.values; ++i) expectType(call, value, arg(i));
+        if (argCount > shape.values) {
+            // 内存序必须直接写 memory_order.X，代码生成时据此选择指令
+            auto* member = dynamic_cast<MemberAccessExpr*>(arg(shape.values));
+            auto* owner = member ? dynamic_cast<IdentExpr*>(member->target.get()) : nullptr;
+            if (!owner || owner->ident != "memory_order") {
+                reportError(*arg(shape.values), "内存序必须直接写成 memory_order.relaxed / acquire / release / acq_rel / seq_cst");
+                return;
+            }
+            const std::string& order = member->member->ident;
+            static const std::set<std::string> orders{ "relaxed", "acquire", "release", "acq_rel", "seq_cst" };
+            if (!orders.count(order)) {
+                reportError(*arg(shape.values), "不存在 memory_order." + order + "；可选 relaxed、acquire、release、acq_rel、seq_cst");
+                return;
+            }
+            const bool readOnly = name == "load", writeOnly = name == "store";
+            if ((readOnly && (order == "release" || order == "acq_rel"))
+                || (writeOnly && (order == "acquire" || order == "acq_rel"))) {
+                reportError(*arg(shape.values), "atomic." + name + " 不能使用 memory_order." + order
+                                                + (readOnly ? "：load 只能是 relaxed、acquire 或 seq_cst" : "：store 只能是 relaxed、release 或 seq_cst"));
+            }
+        }
+        return;
+    }
+    if ((name == "get" || name == "set") && type.typeParams.empty()) {
+        reportError(call, kind + " 没有保护任何值，不能 " + name + "()；需要保护值时写 " + kind + "<T>");
+        return;
+    }
+    if (name == "set") expectType(call, type.typeParams[0], arg(0));
+    if (kind == "condvar" && argCount > 0) {
+        TypeInfo mutexType = evaluateExprType(arg(0));
+        if (!isSyncType(mutexType) || mutexType.className != "mutex") {
+            reportError(*arg(0), "condvar." + name + " 需要一个 mutex，实际为 " + describeType(mutexType));
+        }
+        if (name == "wait_for") expectType(call, intType, arg(1));
+    }
+    if (kind == "once" && name == "call") {
+        TypeInfo fn = evaluateExprType(arg(0));
+        if (!isFuncValueType(fn) || fn.typeParams.size() != 1) {
+            reportError(*arg(0), "once.call 需要一个不带参数的函数，例如 once.call(func() { ... })");
+        }
+    }
+    if (kind == "cancel_token" && name == "cancel_after") expectType(call, intType, arg(0));
+}
+
 void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
 {
     const std::string name = call.method->ident;
@@ -2027,6 +2329,11 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
         }
     }
     size_t argCount = call.args ? call.args->args.size() : 0;
+
+    if (isSyncType(targetType)) {
+        analyzeSyncMethod(call, targetType);
+        return;
+    }
 
     std::string typeName;
     if (const auto* methods = targetType.pointerLevel == 0 ? builtinMethods(targetType.kind, typeName) : nullptr) {

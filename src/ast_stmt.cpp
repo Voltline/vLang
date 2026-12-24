@@ -813,7 +813,8 @@ llvm::Value* SelectStmt::codeGen(CodeGenContext& ctx) const
         }
         emitBlock(c.body.get(), afterBlock, ctx, [&] {
             if (!isRecv) return;
-            c.bodyScope->lookupLocal(c.recvVarName)->addr = buffers[i];
+            // 不绑定变量时收到的值也在分支结束时释放
+            if (!c.recvVarName.empty()) c.bodyScope->lookupLocal(c.recvVarName)->addr = buffers[i];
             bindVariable(buffers[i], elem, ctx);
             flushTemps(ctx);
         });

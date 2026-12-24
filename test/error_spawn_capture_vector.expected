@@ -1,0 +1,1 @@
+spawn 不能捕获 items（vector<int>）：vector<int> 可以被修改；请改用 channel 传递数据，或放进 mutex<vector<int>>

@@ -206,7 +206,7 @@ std::unique_ptr<Program> parsePrelude()
 {
     return parseText("error",
              "class error {\n"
-             "    let text: string;\n"
+             "    let text: readonly string;\n"
              "    error(text: string) { this.text = text; }\n"
              "    func message() -> string { return this.text; }\n"
              "    func kind() -> int { return 0; }\n"

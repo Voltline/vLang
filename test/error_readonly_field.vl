@@ -1,0 +1,6 @@
+class P {
+    let x: readonly int;
+    P() { this.x = 1; }
+    func move() { this.x = 2; }
+}
+func main() { let p = new P(); p.move(); }

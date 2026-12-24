@@ -1,0 +1,1 @@
+readonly 字段只能在 P 的构造函数里通过 this.x 赋值

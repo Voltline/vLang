@@ -60,7 +60,7 @@ static llvm::Type* declType(char code, llvm::LLVMContext& ctx)
     }
 }
 
-static void declareRuntime(CodeGenContext& ctx)
+void declareRuntime(CodeGenContext& ctx)
 {
     if (ctx.module.getFunction("vlang_retain")) return;
     for (const auto& decl : runtimeDecls) {
@@ -311,8 +311,8 @@ llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx,
     } else if (typeInfo.kind == SymbolKind::String || typeInfo.kind == SymbolKind::Weak
             || typeInfo.kind == SymbolKind::Vector || typeInfo.kind == SymbolKind::Map
             || typeInfo.kind == SymbolKind::Deque  || typeInfo.kind == SymbolKind::Queue
-            || typeInfo.kind == SymbolKind::Channel) {
-        // 字符串、容器与 weak 都是引用
+            || typeInfo.kind == SymbolKind::Channel || typeInfo.kind == SymbolKind::Sync) {
+        // 字符串、容器、同步类型与 weak 都是引用
         baseType = llvm::PointerType::getUnqual(ctx);
     }
 
@@ -353,7 +353,7 @@ llvm::Type* typeInfoToLLVMValueType(const TypeInfo& typeInfo, llvm::LLVMContext&
     } else if (typeInfo.kind == SymbolKind::String || typeInfo.kind == SymbolKind::Weak
             || typeInfo.kind == SymbolKind::Vector || typeInfo.kind == SymbolKind::Map
             || typeInfo.kind == SymbolKind::Deque  || typeInfo.kind == SymbolKind::Queue
-            || typeInfo.kind == SymbolKind::Channel) {
+            || typeInfo.kind == SymbolKind::Channel || typeInfo.kind == SymbolKind::Sync) {
         baseType = llvm::PointerType::getUnqual(ctx);
     } else {
         baseType = scalarType;
@@ -712,6 +712,27 @@ TypeInfo evaluateExprType(const Expr* expr)
         }
         if (methodCall->fieldCallee) return evaluateExprType(methodCall->fieldCallee.get()).typeParams[0];
         TypeInfo targetType = evaluateExprType(methodCall->target.get());
+        if (isSyncType(targetType)) {
+            const std::string& mname = methodCall->method->ident;
+            TypeInfo boolType{ SymbolKind::Int, {}, 0 };
+            boolType.intBits = 1;
+            boolType.isUnsigned = true;
+            if (targetType.className == "atomic" && !targetType.typeParams.empty()) {
+                if (mname == "compare_exchange") return boolType;
+                if (mname != "store") return targetType.typeParams[0];
+            }
+            if (mname == "get" && !targetType.typeParams.empty()) return targetType.typeParams[0];
+            if (mname.rfind("try_", 0) == 0 || mname == "wait_for" || mname == "cancelled"
+                || (mname == "done" && targetType.className == "once")) {
+                return boolType;
+            }
+            if (mname == "done") {
+                TypeInfo ch{ SymbolKind::Channel, {}, 0 };
+                ch.typeParams.push_back(boolType);
+                return ch;
+            }
+            return TypeInfo{ SymbolKind::Int, {}, 0 };
+        }
         // 容器方法返回类型：取元素的方法返回元素类型，keys 返回 vector<K>，其余为 int / bool
         if (isContainerType(targetType)) {
             static const std::set<std::string> elemMethods{
@@ -971,9 +992,20 @@ bool isWeakType(const TypeInfo& type)
     return type.kind == SymbolKind::Weak;
 }
 
+bool isSyncType(const TypeInfo& type)
+{
+    return type.kind == SymbolKind::Sync && type.pointerLevel == 0;
+}
+
+// 声明时自动创建的引用类型：容器、channel 和同步类型
+bool isAutoCreatedType(const TypeInfo& type)
+{
+    return isContainerType(type) || isSyncType(type);
+}
+
 bool isRefType(const TypeInfo& type)
 {
-    return isStringType(type) || isContainerType(type) || isObjectRefType(type) || isWeakType(type);
+    return isStringType(type) || isContainerType(type) || isObjectRefType(type) || isWeakType(type) || isSyncType(type);
 }
 
 static bool anyField(const std::string& className, const std::function<bool(const TypeInfo&)>& pred)
@@ -1024,6 +1056,7 @@ static std::vector<TypeInfo> strongEdges(const TypeInfo& type)
     std::vector<TypeInfo> out;
     if (isFuncValueType(type) || isWeakType(type) || isStringType(type)) return out;
     if (isContainerType(type)) return type.typeParams;
+    if (isSyncType(type)) return type.className == "atomic" ? out : type.typeParams; // mutex<T>、rwlock<T> 持有 T
     if (type.kind == SymbolKind::Array) { out.push_back(arrayElemType(type)); return out; }
     if (isTaggedEnumType(type)) {
         for (const auto& v : taggedEnumLayouts[type.className].variants) {
@@ -1046,7 +1079,7 @@ bool mayCycle(const TypeInfo& type)
 {
     if (isFuncValueType(type)) return true;
     if (type.kind == SymbolKind::Array) return mayCycle(arrayElemType(type));
-    if (!isContainerType(type) && type.kind != SymbolKind::Class && !isTaggedEnumType(type)) return false;
+    if (!isContainerType(type) && !isSyncType(type) && type.kind != SymbolKind::Class && !isTaggedEnumType(type)) return false;
     static std::unordered_map<std::string, bool> memo;
     const std::string key = describeType(type);
     if (auto it = memo.find(key); it != memo.end()) return it->second;
@@ -1120,7 +1153,7 @@ enum class FieldOp {
 static bool fieldNeeded(FieldOp op, const TypeInfo& type)
 {
     switch (op) {
-    case FieldOp::Init: return isContainerType(type);
+    case FieldOp::Init: return isAutoCreatedType(type);
     case FieldOp::Drop: case FieldOp::Copy: return isRefType(type);
     case FieldOp::Trace: return isRefType(type) && !isWeakType(type) && mayCycle(type);
     }
@@ -1623,7 +1656,7 @@ void emitDefaultInit(llvm::Value* addr, const TypeInfo& type, CodeGenContext& ct
 {
     llvm::Type* valueType = typeInfoToLLVMValueType(type, ctx.context);
     if (!valueType) return;
-    if (isContainerType(type) && createContainers) {
+    if (isAutoCreatedType(type) && createContainers) {
         ctx.builder.CreateStore(createContainer(type, ctx), addr);
     } else if (valueType->isAggregateType()) {
         ctx.builder.CreateMemSet(addr, ctx.builder.getInt8(0),
@@ -1696,6 +1729,9 @@ std::string describeType(const TypeInfo& type)
     }
     if (type.kind == SymbolKind::RawPtr) {
         return "rawptr<" + (type.typeParams.empty() ? std::string("?") : describeType(type.typeParams[0])) + ">";
+    }
+    if (type.kind == SymbolKind::Sync) {
+        return type.typeParams.empty() ? type.className : type.className + "<" + describeType(type.typeParams[0]) + ">";
     }
     if (type.isFloat || type.kind == SymbolKind::Float) return name + (type.floatBits == 64 ? "f64" : "float");
     if (type.kind == SymbolKind::Int || type.kind == SymbolKind::Pointer) {
@@ -2537,6 +2573,26 @@ llvm::Value* emitStringConcat(llvm::Value* lhs, llvm::Value* rhs, CodeGenContext
 llvm::Value* createContainer(const TypeInfo& type, CodeGenContext& ctx)
 {
     declareRuntime(ctx);
+    if (isSyncType(type)) {
+        const std::string& kind = type.className;
+        if (kind == "mutex" || kind == "rwlock") {
+            llvm::Value* value = type.typeParams.empty() ? static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptrTy(ctx)))
+                                                         : elemDescriptor(type.typeParams[0], ctx);
+            llvm::Value* obj = ctx.builder.CreateCall(ctx.module.getFunction("vlang_" + kind + "_create"), { value }, kind + ".new");
+            if (!type.typeParams.empty()) {
+                // 受保护的值按其类型初始化（容器自动创建）
+                ctx.builder.CreateCall(ctx.module.getFunction(kind == "mutex" ? "vlang_mutex_lock" : "vlang_rwlock_lock"), { obj });
+                llvm::Value* data = kind == "mutex"
+                    ? ctx.builder.CreateCall(ctx.module.getFunction("vlang_mutex_value"), { obj })
+                    : ctx.builder.CreateCall(ctx.module.getFunction("vlang_rwlock_value"), { obj, ctx.builder.getInt32(1) });
+                emitDefaultInit(data, type.typeParams[0], ctx);
+                ctx.builder.CreateCall(ctx.module.getFunction(kind == "mutex" ? "vlang_mutex_unlock" : "vlang_rwlock_unlock"), { obj });
+            }
+            return obj;
+        }
+        const std::string fn = kind == "cancel_token" ? "vlang_cancel_create" : "vlang_" + kind + "_create";
+        return ctx.builder.CreateCall(ctx.module.getFunction(fn), {}, kind + ".new");
+    }
     TypeInfo elem = containerElemType(type);
     std::vector<llvm::Value*> args{ elemDescriptor(elem, ctx) };
     std::string name;

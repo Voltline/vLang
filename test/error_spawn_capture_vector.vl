@@ -1,0 +1,4 @@
+func main() {
+    let items: vector<int>;
+    spawn { items.push(1); }
+}

@@ -281,7 +281,10 @@ void vlang_runtime_init(void) {
     vlang__buffer_full_hook = buffer_full;
 }
 
+void vlang__timers_shutdown(void);
+
 void vlang_runtime_shutdown(void) {
+    vlang__timers_shutdown(); /* drop timers that have not fired */
     vlang_collect_cycles();
     /* VLANG_LEAK_CHECK=1: report objects still alive after the final collection */
     const char* check = getenv("VLANG_LEAK_CHECK");

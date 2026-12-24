@@ -29,7 +29,9 @@
   - `const`/`readonly`。
   - `@if` 条件编译。
   - 容器 API、Clang 风格的诊断、`vlangc` 驱动。
-- Phase 2：统一的引用计数、`weak`、环回收器，ABI v1 冻结（见第四节）。下面"三套规则"一段描述的是 Phase 2 之前的状态，保留作为背景。
+- Phase 2：统一的引用计数、`weak`、环回收器，ABI v1 冻结（见第四节）。
+- Phase 3、4：值类型（`struct`/`union`、带负载 `enum` 与 `match`、`span<T>`）、`unsafe`、FFI、freestanding。
+- Phase 5：`atomic<T>`、`mutex<T>`、`rwlock<T>`、`condvar`、`once`、`cancel_token`、`std.after`，`readonly` 字段，`spawn` 的可共享检查。下面"三套规则"一段描述的是 Phase 2 之前的状态，保留作为背景。
 
 **Phase 2 之前，内存模型有三套规则**
 
@@ -161,11 +163,14 @@ Vitra 和系统组件需要的能力分散在各个阶段里，第六节专门�
 - `vlangc bindgen <header.h> [-o out.vl]` C 头文件绑定生成工具（`tools/vlang_bindgen.py`）。
 - `--freestanding` 与 `--no-alloc` 编译模式（独立链接 `libvlangrt-core.a`、无 libc/线程依赖、自定义 `VlangAllocator` 注入与编译期零堆分配校验）。
 
-### Phase 5：并发
-- `atomic<T>`，带显式内存序；`Mutex`、`RwLock`、`CondVar`、`Once`，配合 `defer` 使用。
-- 可共享类型规则：只有不可变的类型，或者由锁、原子保护的类型，才能被 `spawn` 和 `channel` 共享。编译期检查，规则类似 Rust 的 Send/Sync，但更简化。
-- 取消令牌和超时，与 `select` 集成。
-- 线程池式的 `spawn`（M:N 调度）放到以后，不影响 ABI。
+### Phase 5：并发（已完成，2026-12-24）
+- `atomic<T>`（整数和 `bool`），可选的 `memory_order.relaxed/acquire/release/acq_rel/seq_cst`，默认 `seq_cst`，编译为 LLVM 原子指令。
+- `mutex<T>`、`rwlock<T>`、`condvar`、`once`，与容器一样是声明即创建的引用类型，配合 `defer` 使用。受保护的值只能在持锁时用 `get()`/`set()` 访问；锁不可重入，误用（重复加锁、未持锁解锁或访问）在运行时 panic，而不是死锁或竞争。
+- `class`/`struct` 字段可以声明为 `readonly`，只能在构造时赋值。
+- 可共享类型规则：`spawn` 只能捕获可共享的值，编译期检查，`unsafe { }` 中跳过。可共享的是标量、枚举、字符串、`channel`、同步类型，以及由它们组成的数组、struct 和元组；对象要求它的类和所有子类的字段都是 `readonly` 且可共享。容器和函数值不可共享。
+  与原计划的差别：经 `channel` 发送的值视为移交给接收方，不要求元素类型可共享，否则“生产者创建对象、发送、不再使用”这种最常见的写法就无法表达；没有移动语义之前，发送后不再修改由程序员保证。
+- 取消与超时：`cancel_token`（`cancel`、`cancelled`、`cancel_after`、`done()` 返回取消时关闭的 channel）和 `std.after(ms)`；`select` 增加了不绑定变量的接收分支 `case ch.recv() { }`。
+- 尚未做：M:N 调度（不影响 ABI）；全局变量不在可共享检查的范围内。
 
 ### Phase 6：泛型与接口
 - 泛型函数和泛型 `struct`/`class`，编译期单态化。名字修饰规则在 Phase 2 已经定好。

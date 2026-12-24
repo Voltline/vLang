@@ -65,6 +65,7 @@ typedef struct VlangHeader {        // 位于 ref - 16
 | `CLOSURE` | 4 | `CHANNEL` | 10 |
 | `BUFFER` | 5 | `WEAK` | 11 |
 | | | `VALUE` | 12 |
+| | | `SYNC` | 13 |
 
 运行时导出的槽位描述：
 
@@ -88,6 +89,8 @@ typedef struct VlangHeader {        // 位于 ref - 16
 | `func(...) -> R` | 引用，指向函数值对象（第 6 节） | 8 |
 | `vector<T>` | 引用，载荷布局冻结（第 5 节） | 8 |
 | `map`、`deque`、`queue`、`channel` | 引用，载荷不公开 | 8 |
+| `atomic<T>` | 引用（kind = `SYNC`），载荷是 8 字节、按 8 对齐的整数槽位，`T` 放在低地址；编译器直接对它发出原子指令（`bool` 按 1 字节） | 8 |
+| `mutex<T>`、`rwlock<T>`、`condvar`、`once`、`cancel_token` | 引用（kind = `SYNC`），载荷不公开，只通过 `vlang_mutex_*` 等运行时函数访问 | 8 |
 | `error` | 引用（`error` 类的对象），成功时是 `NULL` | 8 |
 | 多返回值、元组 `(A, B)` | C 结构体 `{A; B;}`，按值传递和返回 | — |
 | `struct`、`union`、定长数组 `[N]T` | 按 C 规则布局的值类型；含受管字段时生成 `VALUE`（kind = 12）类型描述 | — |
@@ -145,7 +148,9 @@ struct { void* code; /* 捕获的变量 */ };
 ## 8. 运行时与版本
 
 - **`libvlangrt-core.a`**：`vlang_rc.c`、`vlang_string.c`、`vlang_vector.c`、`vlang_deque.c`、`vlang_map.c`。包括计数、weak、字符串、容器、panic 和分配器接口。
-- **`libvlangrt.a`**：core 加上 hosted 部分，即环回收器、格式化、线程和 `spawn`、`channel`、`os`、`net`。
+- **`libvlangrt.a`**：core 加上 hosted 部分，即环回收器、格式化、线程和 `spawn`、`channel`、同步类型与计时器（`vlang_sync.c`）、`os`、`net`。
+  `mutex<T>` 与 `rwlock<T>` 保护的值放在单独的块里，用创建时传入的 `VlangType` 释放和追踪；`vlang_mutex_value` / `vlang_rwlock_value` 在调用线程没有持锁时 panic。
+  `std.after` 和 `cancel_after` 的计时器在一个后台线程上触发；未触发的计时器算作活动任务，环回收器在它们触发之前不会运行，`vlang_runtime_shutdown` 会丢弃仍未触发的计时器。
 - 分配器接口：`vlang_set_allocator(&(VlangAllocator){alloc, free, ctx})`，只能在第一次分配之前调用。
 - 版本检查：
   - 运行时导出 `const int __vlang_abi_v1`，每个编译出的程序在 `main` 里引用它，链接到不匹配的运行时会直接失败。

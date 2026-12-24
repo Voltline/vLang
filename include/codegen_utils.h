@@ -117,6 +117,10 @@ bool isRawPtrType(const TypeInfo& type);
 TypeInfo rawPtrElemType(const TypeInfo& type);
 bool isStringType(const TypeInfo& type);
 bool isContainerType(const TypeInfo& type);
+bool isSyncType(const TypeInfo& type);
+// 声明全部运行时函数（来自 runtime_decls.inc）
+void declareRuntime(CodeGenContext& ctx);
+bool isAutoCreatedType(const TypeInfo& type);
 bool isClassValueType(const TypeInfo& type);   // 按值存放的元组
 bool isObjectRefType(const TypeInfo& type);    // 对象、error 与函数值的引用
 bool isWeakType(const TypeInfo& type);

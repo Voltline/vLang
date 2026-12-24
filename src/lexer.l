@@ -156,6 +156,8 @@ ident {letter}({letter}|[0-9])*
 "channel"   { return genericKeyword(CHANNEL); }
 "span"      { return genericKeyword(SPAN_KW); }
 "rawptr"    { return genericKeyword(RAWPTR_KW); }
+"atomic"|"mutex"|"rwlock" { int t = genericKeyword(SYNC_KW); yylval.ident = new std::string{ yytext }; return t; }
+"condvar"|"once"|"cancel_token" { updateLocationAndColumn(); yylval.ident = new std::string{ yytext }; return SYNC_KW; }
 "unsafe"    { updateLocationAndColumn(); return UNSAFE_KW; }
 "asm"       { updateLocationAndColumn(); return ASM_KW; }
 "spawn"     { updateLocationAndColumn(); return SPAWN; }

@@ -2,6 +2,7 @@
 #include "codegen_utils.h"
 #include "errorReporter.h"
 #include <llvm/IR/Type.h>
+#include <map>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/DataLayout.h>
@@ -648,6 +649,163 @@ static llvm::Value* emitContainerMethod(const MethodCallExpr& call, const TypeIn
     return result->getType()->isVoidTy() ? b.getInt32(0) : castValueToType(result, b.getInt32Ty(), ctx);
 }
 
+// ===== 同步类型的方法 =====
+
+// memory_order.X 字面量对应的 LLVM 内存序；省略时为 seq_cst（语义分析已检查只能写字面量）
+static llvm::AtomicOrdering atomicOrder(const Expr* expr)
+{
+    const auto* member = dynamic_cast<const MemberAccessExpr*>(expr);
+    const std::string name = member ? member->member->ident : "seq_cst";
+    if (name == "relaxed") return llvm::AtomicOrdering::Monotonic;
+    if (name == "acquire") return llvm::AtomicOrdering::Acquire;
+    if (name == "release") return llvm::AtomicOrdering::Release;
+    if (name == "acq_rel") return llvm::AtomicOrdering::AcquireRelease;
+    return llvm::AtomicOrdering::SequentiallyConsistent;
+}
+
+static llvm::AtomicOrdering failureOrder(llvm::AtomicOrdering order)
+{
+    if (order == llvm::AtomicOrdering::AcquireRelease) return llvm::AtomicOrdering::Acquire;
+    if (order == llvm::AtomicOrdering::Release) return llvm::AtomicOrdering::Monotonic;
+    return order;
+}
+
+static llvm::Value* emitAtomicMethod(const MethodCallExpr& call, const TypeInfo& type, llvm::Value* obj, CodeGenContext& ctx)
+{
+    auto& b = ctx.builder;
+    const std::string& name = call.method->ident;
+    const TypeInfo valueType = type.typeParams[0];
+    const bool isBool = valueType.intBits == 1;
+    // bool 以 i8 存放：原子指令需要至少一个字节
+    llvm::IntegerType* storeTy = b.getIntNTy(isBool ? 8 : std::max(8, valueType.intBits));
+    const llvm::Align align(storeTy->getBitWidth() / 8);
+    const size_t argCount = call.args ? call.args->args.size() : 0;
+    const auto arg = [&](size_t i) { return call.args->args[i].get(); };
+    const auto value = [&](size_t i) -> llvm::Value* {
+        llvm::Value* v = convertValue(call, arg(i), arg(i)->codeGen(ctx), valueType, ctx);
+        return v ? b.CreateZExtOrTrunc(v, storeTy) : nullptr;
+    };
+    const auto result = [&](llvm::Value* v) -> llvm::Value* {
+        return isBool ? b.CreateICmpNE(v, llvm::ConstantInt::get(storeTy, 0)) : v;
+    };
+    const auto orderArg = [&](size_t valueArgs) {
+        return atomicOrder(argCount > valueArgs ? arg(valueArgs) : nullptr);
+    };
+
+    if (name == "load") {
+        auto* load = b.CreateLoad(storeTy, obj, "atomic.load");
+        load->setAtomic(orderArg(0));
+        load->setAlignment(align);
+        return result(load);
+    }
+    if (name == "store") {
+        llvm::Value* v = value(0);
+        if (!v) return nullptr;
+        auto* store = b.CreateStore(v, obj);
+        store->setAtomic(orderArg(1));
+        store->setAlignment(align);
+        return b.getInt32(0);
+    }
+    if (name == "compare_exchange") {
+        llvm::Value* expected = value(0);
+        llvm::Value* desired = value(1);
+        if (!expected || !desired) return nullptr;
+        const llvm::AtomicOrdering order = orderArg(2);
+        auto* cas = b.CreateAtomicCmpXchg(obj, expected, desired, align, order, failureOrder(order));
+        return b.CreateExtractValue(cas, 1, "cas.ok");
+    }
+    static const std::map<std::string, llvm::AtomicRMWInst::BinOp> ops{
+        { "exchange", llvm::AtomicRMWInst::Xchg }, { "fetch_add", llvm::AtomicRMWInst::Add },
+        { "fetch_sub", llvm::AtomicRMWInst::Sub }, { "fetch_and", llvm::AtomicRMWInst::And },
+        { "fetch_or", llvm::AtomicRMWInst::Or },   { "fetch_xor", llvm::AtomicRMWInst::Xor },
+    };
+    auto op = ops.find(name);
+    if (op == ops.end()) {
+        call.reportError("atomic 不存在方法：" + name);
+        return nullptr;
+    }
+    llvm::Value* v = value(0);
+    if (!v) return nullptr;
+    return result(b.CreateAtomicRMW(op->second, obj, v, align, orderArg(1)));
+}
+
+static llvm::Value* emitSyncMethod(const MethodCallExpr& call, const TypeInfo& type, CodeGenContext& ctx)
+{
+    declareRuntime(ctx);
+    auto& b = ctx.builder;
+    const std::string& kind = type.className;
+    const std::string& name = call.method->ident;
+    const size_t argCount = call.args ? call.args->args.size() : 0;
+    const auto arg = [&](size_t i) { return call.args->args[i].get(); };
+    bool argsRun = false;
+    for (size_t i = 0; i < argCount; ++i) argsRun = argsRun || mayRunCode(arg(i));
+    llvm::Value* obj = call.target->codeGen(ctx);
+    if (!obj) return nullptr;
+    // 方法执行期间对象必须存活（例如 lock 阻塞时其他线程把字段改掉）
+    obj = stabilize(obj, call.target.get(), true, ctx);
+    const auto rt = [&](const std::string& fn, std::vector<llvm::Value*> args) {
+        return b.CreateCall(ctx.module.getFunction(fn), args);
+    };
+    const auto asBool = [&](llvm::Value* v) { return b.CreateICmpNE(v, b.getInt32(0)); };
+    const auto toI64 = [&](size_t i) { return castValueToType(arg(i)->codeGen(ctx), b.getInt64Ty(), ctx); };
+
+    if (kind == "atomic") return emitAtomicMethod(call, type, obj, ctx);
+
+    if (kind == "mutex" || kind == "rwlock") {
+        const std::string prefix = "vlang_" + kind + "_";
+        if (name == "get" || name == "set") {
+            const TypeInfo valueType = type.typeParams[0];
+            llvm::Value* slot = kind == "mutex" ? rt("vlang_mutex_value", { obj })
+                                                : rt("vlang_rwlock_value", { obj, b.getInt32(name == "set") });
+            if (name == "get") return loadValue(slot, valueType, ctx);
+            llvm::Value* v = arg(0)->codeGen(ctx);
+            v = takeOwned(convertValue(call, arg(0), v, valueType, ctx), valueType, ctx);
+            if (!v) return nullptr;
+            emitReplace(slot, v, valueType, nullptr, ctx);
+            return b.getInt32(0);
+        }
+        llvm::Value* r = rt(prefix + name, { obj });
+        if (name.rfind("try_", 0) == 0) return asBool(r);
+        return b.getInt32(0);
+    }
+    if (kind == "condvar") {
+        if (name == "notify_one" || name == "notify_all") {
+            rt("vlang_condvar_" + name, { obj });
+            return b.getInt32(0);
+        }
+        llvm::Value* mutex = arg(0)->codeGen(ctx);
+        if (!mutex) return nullptr;
+        mutex = stabilize(mutex, arg(0), argCount > 1, ctx);
+        if (name == "wait") {
+            rt("vlang_condvar_wait", { obj, mutex });
+            return b.getInt32(0);
+        }
+        return asBool(rt("vlang_condvar_wait_for", { obj, mutex, toI64(1) }));
+    }
+    if (kind == "once") {
+        if (name == "done") return asBool(rt("vlang_once_done", { obj }));
+        // once.call(f)：只有第一个调用者执行 f，其余调用者等它执行完
+        llvm::Function* fn = ctx.currentFunction;
+        auto* run = llvm::BasicBlock::Create(ctx.context, "once.run", fn);
+        auto* after = llvm::BasicBlock::Create(ctx.context, "once.after", fn);
+        b.CreateCondBr(asBool(rt("vlang_once_begin", { obj })), run, after);
+        b.SetInsertPoint(run);
+        if (!emitValueCall(call, arg(0), nullptr, ctx)) return nullptr;
+        rt("vlang_once_end", { obj });
+        b.CreateBr(after);
+        b.SetInsertPoint(after);
+        return b.getInt32(0);
+    }
+    if (kind == "cancel_token") {
+        if (name == "cancel") { rt("vlang_cancel_cancel", { obj }); return b.getInt32(0); }
+        if (name == "cancelled") return asBool(rt("vlang_cancel_cancelled", { obj }));
+        if (name == "cancel_after") { rt("vlang_cancel_after", { obj, toI64(0) }); return b.getInt32(0); }
+        if (name == "done") return trackOwned(rt("vlang_cancel_done", { obj }), evaluateExprType(&call), ctx);
+    }
+    call.reportError(kind + " 不存在方法：" + name);
+    return nullptr;
+}
+
 static llvm::Value* emitStringMethod(const MethodCallExpr& call, CodeGenContext& ctx)
 {
     ensureStringRuntimeDeclared(ctx);
@@ -829,6 +987,7 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
             return sp;
         }
     }
+    if (isSyncType(type)) return emitSyncMethod(*this, type, ctx);
     if (isContainerType(type)) return emitContainerMethod(*this, type, ctx);
     if (isStringType(type)) return emitStringMethod(*this, ctx);
 

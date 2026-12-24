@@ -14,6 +14,7 @@
   - Functions, classes, and methods may be used before they are declared, within and across files.
 - **Errors as Values**: multiple return values, a built-in `error` type, `try` to propagate, and block-scoped `defer`.
 - **Functions as Values**: `func(int) -> int` types and anonymous functions that capture by value.
+- **Concurrency**: `spawn`, channels and `select`, plus `atomic<T>`, `mutex<T>`, `rwlock<T>`, `condvar`, `once` and cancellation tokens; the compiler rejects sharing unsynchronized mutable data between tasks.
 - **Inheritance**: single inheritance with `extends`, mandatory `override`, and `super`.
 - **Multiple Files**: `import net.http;` loads `net/http.vl`.
 - **Static Typing & Inference**:
@@ -255,10 +256,63 @@ func main() {
     println(child.parent.get() == nil);   // true
 }
 ```
-- **`spawn { ... }`** captures outer variables by value: strings and arrays are copied, containers and channels are shared. `return;` ends the block. The program waits for all spawned tasks before exiting.
-- **`channel<T>`** is an unbuffered rendezvous and `channel<T, N>` holds up to `N` elements. Receiving from a closed, drained channel yields the zero value (`let v, ok = ch.recv();` sets `ok` to `false`). Sending on, or closing, a closed channel aborts the program.
-- Containers are not synchronized; coordinate concurrent access through channels.
+- **`spawn { ... }`** captures outer variables by value: strings, arrays and structs are copied, while references (objects, channels, locks) are shared. `return;` ends the block. The program waits for all spawned tasks before exiting.
+- **`channel<T>`** is an unbuffered rendezvous and `channel<T, N>` holds up to `N` elements. Receiving from a closed, drained channel yields the zero value (`let v, ok = ch.recv();` sets `ok` to `false`). Sending on, or closing, a closed channel aborts the program. A value sent on a channel is handed over to the receiver: do not change it after sending.
+- **Only shareable values may be captured by `spawn`**, which the compiler checks: scalars, enums, strings, `channel<T>`, the synchronization types below, and arrays, structs and tuples made of those. An object is shareable when every field of its class, and of each subclass, is `readonly` and shareable, so mutable shared state lives in a `readonly` `mutex<T>` or `atomic<T>` field. `vector`, `map`, `deque` and `queue` are not synchronized and cannot be captured: pass data through a channel, or put the container in a `mutex<T>`. Function values are refused too, since they may capture mutable state. Inside `unsafe { }` the check is skipped.
 - Out-of-range indexing of `vector` and `deque` aborts with a runtime panic.
+
+### Synchronization
+
+Like containers, these types are references created on declaration (`let m: mutex<int>;`) and are shared by `spawn`:
+
+| Type | Operations |
+| --- | --- |
+| `atomic<T>` (integers, `bool`) | `load()`, `store(v)`, `exchange(v)`, `compare_exchange(expected, desired) -> bool`, `fetch_add/sub/and/or/xor(v)` (return the old value; not for `bool`) |
+| `mutex<T>`, `mutex` | `lock()`, `unlock()`, `try_lock() -> bool`; `get()` and `set(v)` reach the protected value while the lock is held |
+| `rwlock<T>`, `rwlock` | `lock()` / `unlock()` (exclusive), `lock_shared()` / `unlock_shared()`, `try_lock()`, `try_lock_shared()`; `get()` under either lock, `set(v)` under `lock()` |
+| `condvar` | `wait(m)`, `wait_for(m, ms) -> bool` (`false` on timeout), `notify_one()`, `notify_all()` |
+| `once` | `call(f)` runs `f` the first time only; other callers wait until it has finished; `done()` |
+| `cancel_token` | `cancel()`, `cancelled()`, `cancel_after(ms)`, `done()`: a `channel<bool>` closed on cancel |
+
+Atomic operations take an optional last argument, `memory_order.relaxed`, `acquire`, `release`, `acq_rel` or `seq_cst` (the default). Locks are not recursive: locking a lock the thread already holds, unlocking one it does not hold, or calling `get()` without the lock aborts with a runtime panic rather than deadlocking or racing. Pair `lock()` with `defer unlock()`.
+
+`std.after(ms)` returns a `channel<bool>` that receives `true` once after `ms` milliseconds, which gives `select` a timeout. A `select` case may receive without binding a variable:
+
+```vlang
+import std;
+
+class Stats {
+    let hits: readonly atomic<i64>;
+    let names: readonly mutex<vector<string>>;
+}
+
+func main() {
+    let stats = new Stats();
+    let stop: cancel_token;
+    let done: channel<bool>;
+    for (let i = 0; i < 4; i += 1) {
+        spawn {
+            while (!stop.cancelled()) {
+                stats.hits.fetch_add(1, memory_order.relaxed);
+                std.sleep_ms(1);
+            }
+            stats.names.lock();
+            defer stats.names.unlock();
+            stats.names.get().push(f"worker {i}");
+            done.send(true);
+        }
+    }
+    stop.cancel_after(50);
+    select {
+        case stop.done().recv() { println("stopped"); }
+        case std.after(1000).recv() { println("timed out"); }
+    }
+    for (let i = 0; i < 4; i += 1) { done.recv(); }
+    stats.names.lock();
+    println(stats.names.get().len(), stats.hits.load() > 0);   // 4 true
+    stats.names.unlock();
+}
+```
 
 ## Build
 

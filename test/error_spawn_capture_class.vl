@@ -1,0 +1,6 @@
+class Box { let n: readonly int; Box() { this.n = 1; } }
+class Sub extends Box { let extra: int; }
+func main() {
+    let b: Box = new Sub();
+    spawn { println(b.n); }
+}

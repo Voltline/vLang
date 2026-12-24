@@ -249,6 +249,7 @@ struct FieldDecl: public ASTNode
 {
     std::unique_ptr<IdentExpr> name;
     TypeInfo type;
+    bool isReadonly = false; // 只能在所属类的构造函数里给 this.x 赋值
 
     FieldDecl(std::unique_ptr<IdentExpr> name, TypeInfo type);
 

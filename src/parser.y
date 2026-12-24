@@ -244,6 +244,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %token <strval> STRING_LITERAL FSTR_TEXT FSTR_SPEC
 %token <num> CHAR_LITERAL
 %token <ident> IDENT
+%token <ident> SYNC_KW /* atomic mutex rwlock condvar once cancel_token */
 
 %token FUNC EXTERN EXPORT_KW AT_SECTION AT_LINK_NAME ELLIPSIS LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT MATCH_KW CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE SIZEOF_KW ALIGNOF_KW OFFSETOF_KW
@@ -661,9 +662,17 @@ class_member
     ;
 
 field_decl
-    : LET IDENT COLON type_info
+    : LET IDENT COLON qualified_type
     {
+        /* readonly 字段只能在构造函数里赋值；字段类型本身不带 readonly */
+        const bool readonlyField = $4->isReadonly;
+        if ($4->isConst) {
+            reportErrorAt("语法分析", @4.first_line, @4.first_column, "字段不能是 const；只在构造时赋值的字段请写 readonly");
+        }
+        $4->isReadonly = false;
+        $4->isConst = false;
         $$ = new FieldDecl(std::make_unique<IdentExpr>(*$2, *$4), *$4);
+        $$->isReadonly = readonlyField;
         $$->lineno = @1.first_line;
         $$->column = @1.first_column;
         delete $2;
@@ -1233,10 +1242,18 @@ select_case:
     }
     | CASE expr LBRACE stmt_list RBRACE
     {
-        /* case ch.send(expr) { ... } */
+        /* case ch.send(expr) { ... }，或不绑定变量的接收 case ch.recv() { ... } */
         auto* call = dynamic_cast<MethodCallExpr*>($2);
+        if (call && call->method->ident == "recv" && !call->args) {
+            $$ = new SelectCase();
+            $$->kind = SelectCaseKind::Recv;
+            $$->channel = std::move(call->target);
+            $$->body = std::unique_ptr<StmtList>($4);
+            delete $2;
+            break;
+        }
         if (!call || call->method->ident != "send" || !call->args || call->args->args.size() != 1) {
-            reportErrorAt("语法分析", @2.first_line, @2.first_column, "select 的发送分支应写作 case ch.send(x) { ... }");
+            reportErrorAt("语法分析", @2.first_line, @2.first_column, "select 的分支应写作 case ch.send(x) { ... }、case v = ch.recv() { ... } 或 case ch.recv() { ... }");
             YYERROR;
         }
         $$ = new SelectCase();
@@ -1731,6 +1748,25 @@ base_type:
     | DEQUE LT type_info GT                  { $$ = genericType(SymbolKind::Deque, $3); }
     | QUEUE LT type_info GT                  { $$ = genericType(SymbolKind::Queue, $3); }
     | CHANNEL LT type_info GT                { $$ = genericType(SymbolKind::Channel, $3); }
+    | SYNC_KW
+    {
+        /* 同步类型：className 记录是哪一种；mutex、rwlock 不带类型参数时不保护值 */
+        $$ = new TypeInfo(makeType(SymbolKind::Sync));
+        $$->className = *$1;
+        if (*$1 == "atomic") {
+            reportErrorSpan("语法分析", @1.first_line, @1.first_column, @1.last_line, @1.last_column, "atomic 需要类型参数，例如 atomic<int>", "atomic<int>");
+        }
+        delete $1;
+    }
+    | SYNC_KW LT type_info GT
+    {
+        $$ = genericType(SymbolKind::Sync, $3);
+        $$->className = *$1;
+        if (*$1 != "atomic" && *$1 != "mutex" && *$1 != "rwlock") {
+            reportErrorSpan("语法分析", @1.first_line, @1.first_column, @4.last_line, @4.last_column, *$1 + " 不带类型参数", *$1);
+        }
+        delete $1;
+    }
     | CHANNEL LT type_info COMMA NUMBER GT
     {
         $$ = genericType(SymbolKind::Channel, $3);

@@ -1,0 +1,168 @@
+// 同步原语：atomic、mutex、rwlock、condvar、once、cancel_token、std.after
+import std;
+
+// 多个线程共享的对象：字段全部 readonly，可变状态放在 mutex / atomic 里
+class Account {
+    let name: readonly string;
+    let balance: readonly mutex<int>;
+    let ops: readonly atomic<i64>;
+    Account(name: string) { this.name = name; }
+    func deposit(n: int) {
+        this.balance.lock();
+        defer this.balance.unlock();
+        this.balance.set(this.balance.get() + n);
+        this.ops.fetch_add(1, memory_order.relaxed);
+    }
+}
+
+func atomics() {
+    let counter: atomic<int>;
+    let done: channel<bool>;
+    for (let i = 0; i < 8; i += 1) {
+        spawn {
+            for (let k = 0; k < 1000; k += 1) { counter.fetch_add(1); }
+            done.send(true);
+        }
+    }
+    for (let i = 0; i < 8; i += 1) { done.recv(); }
+    println(counter.load(memory_order.acquire));
+    println(counter.exchange(5), counter.load());
+    println(counter.compare_exchange(5, 9), counter.load());
+    println(counter.compare_exchange(5, 1), counter.load());
+    println(counter.fetch_sub(4), counter.fetch_or(2), counter.fetch_and(3), counter.fetch_xor(1), counter.load());
+    let small: atomic<u8>;
+    small.store(250, memory_order.release);
+    small.fetch_add(10);
+    println(small.load());
+    let flag: atomic<bool>;
+    println(flag.load(), flag.exchange(true), flag.load());
+}
+
+func mutexes() {
+    let acct = new Account("main");
+    let done: channel<bool>;
+    for (let i = 0; i < 4; i += 1) {
+        spawn {
+            for (let k = 0; k < 500; k += 1) { acct.deposit(2); }
+            done.send(true);
+        }
+    }
+    for (let i = 0; i < 4; i += 1) { done.recv(); }
+    acct.balance.lock();
+    println(acct.name, acct.balance.get(), acct.ops.load());
+    acct.balance.unlock();
+
+    let log: mutex<vector<string>>;
+    let plain: mutex;
+    plain.lock();
+    println(plain.try_lock());
+    plain.unlock();
+    println(plain.try_lock());
+    plain.unlock();
+    for (let i = 0; i < 3; i += 1) {
+        spawn {
+            log.lock();
+            defer log.unlock();
+            log.get().push(f"task{i}");
+            done.send(true);
+        }
+    }
+    for (let i = 0; i < 3; i += 1) { done.recv(); }
+    log.lock();
+    println(log.get().len());
+    log.set(["reset"]);
+    println(log.get()[0]);
+    log.unlock();
+}
+
+func rwlocks() {
+    let table: rwlock<map<string, int>>;
+    table.lock();
+    table.get()["a"] = 1;
+    table.unlock();
+    let done: channel<int>;
+    for (let i = 0; i < 4; i += 1) {
+        spawn {
+            table.lock_shared();
+            let v = table.get()["a"];
+            table.unlock_shared();
+            done.send(v);
+        }
+    }
+    let sum = 0;
+    for (let i = 0; i < 4; i += 1) { sum += done.recv(); }
+    println(sum);
+    table.lock_shared();
+    println(table.try_lock(), table.try_lock_shared());
+    table.unlock_shared();
+    println(table.try_lock());
+    table.unlock();
+}
+
+func condvars() {
+    let ready: mutex<int>;
+    let changed: condvar;
+    spawn {
+        std.sleep_ms(10);
+        ready.lock();
+        ready.set(42);
+        ready.unlock();
+        changed.notify_all();
+    }
+    ready.lock();
+    while (ready.get() == 0) { changed.wait(ready); }
+    println(ready.get());
+    println(changed.wait_for(ready, 5));
+    ready.unlock();
+}
+
+func onces() {
+    let init: once;
+    let runs: atomic<int>;
+    let done: channel<bool>;
+    for (let i = 0; i < 4; i += 1) {
+        spawn {
+            init.call(func() { runs.fetch_add(1); });
+            done.send(true);
+        }
+    }
+    for (let i = 0; i < 4; i += 1) { done.recv(); }
+    println(runs.load(), init.done());
+}
+
+func cancellation() {
+    let token: cancel_token;
+    let results: channel<int, 8>;
+    spawn {
+        let n = 0;
+        while (!token.cancelled()) {
+            n += 1;
+            std.sleep_ms(1);
+        }
+        results.send(n);
+    }
+    token.cancel_after(20);
+    select {
+        case token.done().recv() { println("cancelled"); }
+        case std.after(2000).recv() { println("timeout"); }
+    }
+    println(token.cancelled(), results.recv() > 0);
+    token.cancel(); // 重复取消没有效果
+
+    let never: channel<int>;
+    select {
+        case v = never.recv() { println(v); }
+        case fired = std.after(10).recv() { println("after", fired); }
+    }
+    let t = std.after(1);
+    println(t.recv(), t.recv());
+}
+
+func main() {
+    atomics();
+    mutexes();
+    rwlocks();
+    condvars();
+    onces();
+    cancellation();
+}

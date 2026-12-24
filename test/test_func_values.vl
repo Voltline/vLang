@@ -126,8 +126,11 @@ func main() {
     println(ga(), arr[1]);
     let ch: channel<int, 4>;
     let k = f;
-    spawn {
-        ch.send(k(20, 22));
+    // 函数值可能捕获可变状态，编译器不允许 spawn 直接捕获；确认安全时写在 unsafe 里
+    unsafe {
+        spawn {
+            ch.send(k(20, 22));
+        }
     }
 
     println(ch.recv());

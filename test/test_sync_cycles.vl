@@ -1,0 +1,18 @@
+// mutex<T> 里的引用也参与环回收
+class Node {
+    let next: readonly mutex<Node>;
+    let data: vector<int>;
+}
+func build() {
+    let a = new Node();
+    let b = new Node();
+    a.next.lock(); a.next.set(b); a.next.unlock();
+    b.next.lock(); b.next.set(a); b.next.unlock();
+}
+func main() {
+    let before = live_objects();
+    for (let i = 0; i < 100; i += 1) { build(); }
+    println(live_objects() - before > 0);
+    collect_cycles();
+    println(live_objects() - before);
+}

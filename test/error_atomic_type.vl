@@ -1,0 +1,1 @@
+func main() { let a: atomic<string>; }

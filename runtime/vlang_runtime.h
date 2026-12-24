@@ -135,6 +135,37 @@ int32_t vlang_channel_try_recv(void* ch, void* out);         /* 1 = ready */
 void    vlang_select_idle(int32_t round);
 
 /* ===== Thread pool ===== */
+/* ===== Synchronization (vlang_sync.c) ===== */
+void*   vlang_atomic_create(void);                     /* 8 zeroed bytes; the compiler emits atomic instructions */
+void*   vlang_mutex_create(const VlangType* value);    /* value: descriptor of the protected value, or NULL */
+void    vlang_mutex_lock(void* m);
+int32_t vlang_mutex_try_lock(void* m);
+void    vlang_mutex_unlock(void* m);
+void*   vlang_mutex_value(void* m);                    /* slot of the protected value; panics unless held */
+void*   vlang_rwlock_create(const VlangType* value);
+void    vlang_rwlock_lock(void* l);
+int32_t vlang_rwlock_try_lock(void* l);
+void    vlang_rwlock_unlock(void* l);
+void    vlang_rwlock_lock_shared(void* l);
+int32_t vlang_rwlock_try_lock_shared(void* l);
+void    vlang_rwlock_unlock_shared(void* l);
+void*   vlang_rwlock_value(void* l, int32_t write);    /* write: needs the exclusive lock */
+void*   vlang_condvar_create(void);
+void    vlang_condvar_wait(void* cv, void* m);
+int32_t vlang_condvar_wait_for(void* cv, void* m, int64_t ms);   /* 0 = timed out */
+void    vlang_condvar_notify_one(void* cv);
+void    vlang_condvar_notify_all(void* cv);
+void*   vlang_once_create(void);
+int32_t vlang_once_begin(void* o);                     /* 1 = run the body, then call vlang_once_end */
+void    vlang_once_end(void* o);
+int32_t vlang_once_done(void* o);
+void*   vlang_cancel_create(void);
+void    vlang_cancel_cancel(void* c);
+int32_t vlang_cancel_cancelled(void* c);
+void*   vlang_cancel_done(void* c);                    /* channel<bool> closed on cancel, one reference */
+void    vlang_cancel_after(void* c, int64_t ms);
+void*   vlang_after(int64_t ms);                       /* channel<bool>: true once after ms, then closed */
+
 void    vlang_thread_pool_init(void);
 void    vlang_thread_spawn(void (*fn)(void*), void* arg);
 void    vlang_thread_pool_shutdown(void);
