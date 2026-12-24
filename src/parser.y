@@ -556,7 +556,44 @@ enum_value_list
     ;
 
 class_def:
-    CLASS IDENT LBRACE class_member_list RBRACE
+    CLASS GENERIC_IDENT LT type_param_list GT LBRACE class_member_list RBRACE
+    {
+        $$ = at(@$, new ClassDecl(std::make_unique<IdentExpr>(*$2), nullptr, std::move($7->fields), std::move($7->methods), std::move($7->ctors), std::move($7->dtor)));
+        $$->typeParams = std::move(*$4);
+        delete $2;
+        delete $4;
+        delete $7;
+    }
+    | CLASS GENERIC_IDENT LT type_param_list GT EXTENDS dotted_name LBRACE class_member_list RBRACE
+    {
+        $$ = at(@$, new ClassDecl(std::make_unique<IdentExpr>(*$2), std::unique_ptr<IdentExpr>(at(@7, new IdentExpr(*$7))), std::move($9->fields), std::move($9->methods), std::move($9->ctors), std::move($9->dtor)));
+        $$->typeParams = std::move(*$4);
+        delete $2;
+        delete $4;
+        delete $7;
+        delete $9;
+    }
+    | CLASS GENERIC_IDENT LT type_param_list GT EXTENDS generic_name LT type_list GT LBRACE class_member_list RBRACE
+    {
+        $$ = at(@$, new ClassDecl(std::make_unique<IdentExpr>(*$2), std::unique_ptr<IdentExpr>(at(@7, new IdentExpr(*$7))), std::move($12->fields), std::move($12->methods), std::move($12->ctors), std::move($12->dtor)));
+        $$->typeParams = std::move(*$4);
+        $$->baseTypeArgs = std::move(*$9);
+        delete $2;
+        delete $4;
+        delete $7;
+        delete $9;
+        delete $12;
+    }
+    | CLASS IDENT EXTENDS generic_name LT type_list GT LBRACE class_member_list RBRACE
+    {
+        $$ = at(@1, new ClassDecl(std::make_unique<IdentExpr>(*$2), std::unique_ptr<IdentExpr>(at(@4, new IdentExpr(*$4))), std::move($9->fields), std::move($9->methods), std::move($9->ctors), std::move($9->dtor)));
+        $$->baseTypeArgs = std::move(*$6);
+        delete $2;
+        delete $4;
+        delete $6;
+        delete $9;
+    }
+    | CLASS IDENT LBRACE class_member_list RBRACE
     {
         $$ = at(@1, new ClassDecl(std::make_unique<IdentExpr>(*$2), nullptr, std::move($4->fields), std::move($4->methods), std::move($4->ctors), std::move($4->dtor)));
         delete $2;
@@ -572,7 +609,16 @@ class_def:
     ;
 
 struct_def:
-    STRUCT_KW IDENT LBRACE class_member_list RBRACE
+    STRUCT_KW GENERIC_IDENT LT type_param_list GT LBRACE class_member_list RBRACE
+    {
+        $$ = at(@$, new ClassDecl(std::make_unique<IdentExpr>(*$2), nullptr, std::move($7->fields), std::move($7->methods), std::move($7->ctors), std::move($7->dtor)));
+        $$->isStruct = true;
+        $$->typeParams = std::move(*$4);
+        delete $2;
+        delete $4;
+        delete $7;
+    }
+    | STRUCT_KW IDENT LBRACE class_member_list RBRACE
     {
         $$ = at(@1, new ClassDecl(std::make_unique<IdentExpr>(*$2), nullptr, std::move($4->fields), std::move($4->methods), std::move($4->ctors), std::move($4->dtor)));
         $$->isStruct = true;
@@ -1474,6 +1520,25 @@ expr:
         delete $3;
         delete $5;
     }
+    | GENERIC_IDENT LT type_list GT LPAREN named_arg_list opt_comma RPAREN
+    {
+        /* 泛型 struct 的具名构造：Pair<int, string>(first: 1, second: "a") */
+        auto* init = new StructInitExpr(nullptr, *$1, std::move(*$6));
+        init->typeArgs = std::move(*$3);
+        $$ = at(@$, init);
+        delete $1;
+        delete $3;
+        delete $6;
+    }
+    | expr DOT GENERIC_IDENT LT type_list GT LPAREN named_arg_list opt_comma RPAREN %prec DOT
+    {
+        auto* init = new StructInitExpr(std::unique_ptr<Expr>($1), *$3, std::move(*$8));
+        init->typeArgs = std::move(*$5);
+        $$ = at(@$, init);
+        delete $3;
+        delete $5;
+        delete $8;
+    }
     | GENERIC_IDENT LT type_list GT LPAREN opt_args RPAREN
     {
         /* 显式给出类型实参的泛型函数调用：max<i64>(a, b) */
@@ -1527,6 +1592,14 @@ expr:
     {
         $$ = at(@1, new LambdaExpr(std::unique_ptr<ParamList>($3), std::unique_ptr<StmtList>($7), *$5));
         delete $5;
+    }
+    | NEW generic_name LT type_list GT LPAREN opt_args RPAREN
+    {
+        auto* expr = new NewExpr(std::make_unique<IdentExpr>(*$2), std::unique_ptr<ArgList>($7));
+        expr->typeArgs = std::move(*$4);
+        $$ = at(@1, expr);
+        delete $2;
+        delete $4;
     }
     | NEW dotted_name LPAREN opt_args RPAREN
     {

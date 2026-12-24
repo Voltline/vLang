@@ -522,6 +522,18 @@ void SemanticAnalyzer::declareModule(Program& module)
         }
         if (isTaken(*cls, shortName, cls->isUnion ? "联合体" : cls->isStruct ? "结构体" : "类")) continue;
         cls->name->ident = prefix + shortName; // 此后使用全局唯一的名称
+        if (!cls->typeParams.empty()) {
+            // 泛型模板：只登记名字，按类型实参实例化
+            SymbolInfo templ{ SymbolKind::Class, cls->name->ident };
+            templ.genericClass = cls.get();
+            declareSymbol(shortName, templ);
+            genericClassModules[cls.get()] = &module;
+            std::set<std::string> seen;
+            for (const auto& param : cls->typeParams) {
+                if (!seen.insert(param.className).second) reportError(*cls, "类型参数重名：" + param.className);
+            }
+            continue;
+        }
         if (cls->isStruct) {
             structTypeNames.insert(cls->name->ident);
             if (cls->isUnion) unionTypeNames.insert(cls->name->ident);
@@ -597,7 +609,7 @@ void SemanticAnalyzer::linkImports(Program& module)
 SymbolInfo* SemanticAnalyzer::resolveClass(const std::string& name)
 {
     SymbolInfo* symbol = moduleScope->lookup(name);
-    return symbol && symbol->kind == SymbolKind::Class ? symbol : nullptr;
+    return symbol && symbol->kind == SymbolKind::Class && !symbol->genericClass ? symbol : nullptr;
 }
 
 void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool allowTuple)
@@ -649,6 +661,38 @@ void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool all
         reportError(node, "weak 只能用于 class 引用类型，不能用于值类型：" + type.typeParams[0].className);
     }
     if (type.kind != SymbolKind::Class) return;
+    SymbolInfo* templ = moduleScope->lookup(type.className);
+    const ClassDecl* templDecl = !templ || templ->kind != SymbolKind::Class ? nullptr
+                                 : templ->genericClass                     ? templ->genericClass
+                                 : !type.typeParams.empty()                ? templ->instanceOf
+                                                                           : nullptr;
+    if (templDecl) {
+        const ClassDecl& decl = *templDecl;
+        if (type.typeParams.size() != decl.typeParams.size()) {
+            const std::string shortName = type.className;
+            reportError(node, type.typeParams.empty()
+                                  ? shortName + " 是泛型类型，需要写出类型实参，例如 " + shortName + "<int>"
+                                  : shortName + " 需要 " + std::to_string(decl.typeParams.size()) + " 个类型实参，实际给出 "
+                                        + std::to_string(type.typeParams.size()) + " 个");
+            return;
+        }
+        for (const auto& arg : type.typeParams) {
+            if (arg.isVoid) {
+                reportError(node, "类型实参不能是 void");
+                return;
+            }
+        }
+        const std::string name = instantiateClass(node, decl, type.typeParams);
+        if (name.empty()) return;
+        type.className = name;
+        type.typeParams.clear();
+        type.pointerLevel = structTypeNames.count(name) ? 0 : level;
+        return;
+    }
+    if (!type.typeParams.empty()) {
+        reportError(node, type.className + " 不是泛型类型，不能给出类型实参");
+        return;
+    }
     if (SymbolInfo* cls = resolveClass(type.className)) {
         type.className = cls->className;
         if (structTypeNames.count(cls->className)) type.pointerLevel = 0;
@@ -681,8 +725,8 @@ void SemanticAnalyzer::registerClasses(const std::vector<Program*>& modules)
             if (known == classDecls.end() || known->second != cls.get()) continue; // 重定义
             classes.push_back(cls.get());
             if (!cls->baseClass) continue;
-            if (SymbolInfo* base = resolveClass(cls->baseClass->ident)) classBases[name] = base->className;
-            else reportError(*cls->baseClass, "未知的父类：" + cls->baseClass->ident);
+            const std::string base = resolveBaseClass(*cls);
+            if (!base.empty()) classBases[name] = base;
         }
     }
     for (auto* cls : classes) {
@@ -701,16 +745,54 @@ void SemanticAnalyzer::registerClasses(const std::vector<Program*>& modules)
         if (base != classBases.end()) classChildren[base->second].push_back(cls->name->ident);
     }
 
-    std::map<std::string, bool> done;
-    std::function<void(ClassDecl&)> visit = [&](ClassDecl& cls) {
-        if (std::exchange(done[cls.name->ident], true)) return;
-        auto base = classBases.find(cls.name->ident);
-        if (base != classBases.end()) visit(*classDecls[base->second]);
-        currentScope = moduleScope = cls.scope;
-        registerClass(cls);
-    };
-    for (auto* cls : classes) visit(*cls);
+    for (auto* cls : classes) registerClassOnce(*cls);
+    // 登记过程中实例化的泛型类型（实例化时它们的父类已经先实例化）
+    classesRegistered = true;
+    for (size_t i = 0; i < classInstances.size(); ++i) {
+        registerClassOnce(*classInstances[i].cls);
+        classes.push_back(classInstances[i].cls.get());
+    }
     checkClassLayouts(classes);
+}
+
+// 按父类在前的顺序登记一个类
+void SemanticAnalyzer::registerClassOnce(ClassDecl& cls)
+{
+    if (!registeredClassNames.insert(cls.name->ident).second) return;
+    auto base = classBases.find(cls.name->ident);
+    if (base != classBases.end() && classDecls.count(base->second)) registerClassOnce(*classDecls[base->second]);
+    Scope* savedModule = moduleScope;
+    Scope* savedCurrent = currentScope;
+    const int savedFile = currentFileId;
+    currentScope = moduleScope = cls.scope;
+    currentFileId = cls.fileId;
+    registerClass(cls);
+    moduleScope = savedModule;
+    currentScope = savedCurrent;
+    currentFileId = savedFile;
+}
+
+std::string SemanticAnalyzer::resolveBaseClass(ClassDecl& cls)
+{
+    const std::string& baseName = cls.baseClass->ident;
+    if (!cls.baseTypeArgs.empty()) {
+        TypeInfo base{ SymbolKind::Class, {}, 1, false, baseName };
+        base.typeParams = cls.baseTypeArgs;
+        resolveType(*cls.baseClass, base);
+        if (base.kind != SymbolKind::Class || !classSymbols.count(base.className)) return "";
+        if (structTypeNames.count(base.className)) {
+            reportError(*cls.baseClass, "不能继承 struct：" + describeType(base));
+            return "";
+        }
+        return base.className;
+    }
+    if (SymbolInfo* base = resolveClass(baseName)) return base->className;
+    if (SymbolInfo* templ = moduleScope->lookup(baseName); templ && templ->genericClass) {
+        reportError(*cls.baseClass, baseName + " 是泛型类型，需要写出类型实参，例如 " + baseName + "<int>");
+    } else {
+        reportError(*cls.baseClass, "未知的父类：" + baseName);
+    }
+    return "";
 }
 
 // 登记类的字段布局、方法表与构造函数；父类已登记
@@ -2116,8 +2198,8 @@ bool SemanticAnalyzer::isGenericFunc(const SymbolInfo* symbol)
 }
 
 // 从实参类型推断类型参数：在形参类型里找到类型参数出现的位置
-static void unifyType(const TypeInfo& pattern, const TypeInfo& actual, const std::set<std::string>& params,
-                      std::map<std::string, TypeInfo>& bound)
+void SemanticAnalyzer::unifyType(const TypeInfo& pattern, const TypeInfo& actual, const std::set<std::string>& params,
+                                 std::map<std::string, TypeInfo>& bound)
 {
     if (pattern.kind == SymbolKind::Class && pattern.typeParams.empty() && params.count(pattern.className)) {
         if (bound.count(pattern.className) || actual.kind == SymbolKind::Invalid) return;
@@ -2126,6 +2208,17 @@ static void unifyType(const TypeInfo& pattern, const TypeInfo& actual, const std
         value.isInferred = false;
         if (value.className == "nil") return; // nil 不能确定类型
         bound.emplace(pattern.className, value);
+        return;
+    }
+    // 形参是泛型类型的实例（Stack<T>），实参是已实例化的类型（Stack<int>）
+    if (pattern.kind == SymbolKind::Class && !pattern.typeParams.empty() && actual.kind == SymbolKind::Class) {
+        auto inst = classInstanceArgs.find(actual.className);
+        SymbolInfo* templ = moduleScope->lookup(pattern.className);
+        const ClassDecl* decl = !templ ? nullptr : templ->genericClass ? templ->genericClass : templ->instanceOf;
+        if (inst == classInstanceArgs.end() || !decl || inst->second.first != decl) return;
+        for (size_t i = 0; i < pattern.typeParams.size() && i < inst->second.second.size(); ++i) {
+            unifyType(pattern.typeParams[i], inst->second.second[i], params, bound);
+        }
         return;
     }
     if (pattern.typeParams.size() != actual.typeParams.size()) return;
@@ -2161,7 +2254,12 @@ SymbolInfo* SemanticAnalyzer::analyzeGenericCall(const ASTNode& call, const std:
         resolveType(call, explicitArgs[i]);
         bound[tmpl.typeParams[i].className] = explicitArgs[i];
     }
-    for (size_t i = 0; i < paramCount; ++i) unifyType(tmpl.params->params[i]->type, argTypes[i], params, bound);
+    {
+        // 形参类型中的名字属于模板所在的源文件
+        Scope* saved = std::exchange(moduleScope, tmpl.scope);
+        for (size_t i = 0; i < paramCount; ++i) unifyType(tmpl.params->params[i]->type, argTypes[i], params, bound);
+        moduleScope = saved;
+    }
     std::vector<TypeInfo> typeArgs;
     for (const auto& p : tmpl.typeParams) {
         auto it = bound.find(p.className);
@@ -2252,19 +2350,104 @@ SymbolInfo* SemanticAnalyzer::instantiateFunc(const ASTNode& node, SymbolInfo& g
     return symbol;
 }
 
-// 分析实例的函数体（其中可能产生新的实例），完成后交给所属源文件生成代码
+std::string SemanticAnalyzer::instantiateClass(const ASTNode& node, const ClassDecl& tmpl, const std::vector<TypeInfo>& typeArgs)
+{
+    const std::string& templName = tmpl.name->ident; // 带模块前缀的唯一名称
+    const size_t dot = templName.rfind('.');
+    const std::string shortName = dot == std::string::npos ? templName : templName.substr(dot + 1);
+    const std::string desc = instanceName(templName, typeArgs);
+    if (auto it = classInstanceNames.find(desc); it != classInstanceNames.end()) return it->second;
+    if (classInstances.size() > 2000) {
+        reportError(node, "泛型实例过多（可能是无限递归的实例化）：" + desc);
+        return "";
+    }
+    std::unique_ptr<Program> parsed = parseSnippet(tmpl.fileId, paddedSourceRange(tmpl.fileId, tmpl.lineno, tmpl.column,
+                                                                                    tmpl.endLine, tmpl.endColumn));
+    if (!parsed || parsed->classes.size() != 1) {
+        reportError(node, "无法实例化 " + desc);
+        return "";
+    }
+    std::unique_ptr<ClassDecl> cls = std::move(parsed->classes[0]);
+    cls->typeParams.clear();
+    cls->name->ident = desc;
+    cls->isPacked = tmpl.isPacked;
+    cls->customAlign = tmpl.customAlign;
+    Scope* scope = createInstanceScope(tmpl.scope, tmpl.typeParams, typeArgs);
+    cls->scope = scope;
+    // 类体中直接写类名（不带类型实参）指的就是这个实例
+    SymbolInfo self{ SymbolKind::Class, desc };
+    self.instanceOf = &tmpl;
+    scope->declare(shortName, self);
+    classInstanceNames[desc] = desc;
+    classInstanceArgs[desc] = { &tmpl, typeArgs };
+    if (cls->isStruct) {
+        structTypeNames.insert(desc);
+        if (cls->isUnion) unionTypeNames.insert(desc);
+        if (cls->isPacked) structPackedMap[desc] = true;
+        if (cls->customAlign > 0) structAlignMap[desc] = cls->customAlign;
+    }
+    classSymbols[desc] = scope->lookupLocal(shortName);
+    classDecls[desc] = cls.get();
+    ClassDecl* decl = cls.get();
+    classInstances.push_back({ std::move(cls), genericClassModules[&tmpl], node.fileId, node.lineno, node.column });
+
+    Scope* savedModule = moduleScope;
+    Scope* savedCurrent = currentScope;
+    const int savedFile = currentFileId;
+    moduleScope = currentScope = scope;
+    currentFileId = tmpl.fileId;
+    pushErrorContext(node.fileId, node.lineno, node.column, "在此处实例化 " + desc);
+    if (decl->baseClass) {
+        const std::string base = resolveBaseClass(*decl);
+        if (!base.empty()) {
+            classBases[desc] = base;
+            classChildren[base].push_back(desc);
+        }
+    }
+    if (classesRegistered) {
+        registerClassOnce(*decl);
+        checkClassLayouts({ decl });
+    }
+    popErrorContext();
+    moduleScope = savedModule;
+    currentScope = savedCurrent;
+    currentFileId = savedFile;
+    return desc;
+}
+
+// 分析实例的代码体（其中可能产生新的实例），完成后交给所属源文件生成代码
 void SemanticAnalyzer::analyzeInstances()
 {
-    for (size_t i = 0; i < pendingInstances.size(); ++i) {
-        FuncInstance& inst = pendingInstances[i];
-        enterModule(*inst.module);
-        moduleScope = currentScope = inst.scope;
-        pushErrorContext(inst.callFile, inst.callLine, inst.callColumn, "在此处实例化 " + inst.func->name->ident);
-        analyzeFunc(*pendingInstances[i].func);
-        popErrorContext();
+    bool progress = true;
+    while (progress) {
+        progress = false;
+        for (size_t i = 0; i < classInstances.size(); ++i) {
+            if (classInstances[i].analyzed) continue;
+            classInstances[i].analyzed = progress = true;
+            ClassDecl& cls = *classInstances[i].cls;
+            enterModule(*classInstances[i].module);
+            moduleScope = currentScope = cls.scope;
+            pushErrorContext(classInstances[i].callFile, classInstances[i].callLine, classInstances[i].callColumn,
+                             "在此处实例化 " + cls.name->ident);
+            analyzeClass(cls);
+            popErrorContext();
+        }
+        for (size_t i = 0; i < pendingInstances.size(); ++i) {
+            FuncInstance& inst = pendingInstances[i];
+            if (!inst.module) continue;
+            progress = true;
+            enterModule(*inst.module);
+            moduleScope = currentScope = inst.scope;
+            pushErrorContext(inst.callFile, inst.callLine, inst.callColumn, "在此处实例化 " + inst.func->name->ident);
+            analyzeFunc(*pendingInstances[i].func);
+            popErrorContext();
+            pendingInstances[i].module->functions.push_back(std::move(pendingInstances[i].func));
+            pendingInstances[i].module = nullptr;
+        }
     }
-    for (auto& inst : pendingInstances) inst.module->functions.push_back(std::move(inst.func));
+    for (auto& inst : classInstances) inst.module->classes.push_back(std::move(inst.cls));
     pendingInstances.clear();
+    classInstances.clear();
 }
 
 void SemanticAnalyzer::analyzeFunctionCall(const ASTNode& node, SymbolInfo& function, const std::string& name, const ArgList* args)
@@ -2856,7 +3039,18 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
             }
         } else {
         SymbolInfo* sym = nullptr;
-        if (sinit->target) {
+        if (!sinit->typeArgs.empty()) {
+            // Pair<int, string>(...)：先实例化
+            std::string name = sinit->name;
+            if (auto* mod = dynamic_cast<IdentExpr*>(sinit->target.get())) name = mod->ident + "." + name;
+            TypeInfo type{ SymbolKind::Class, {}, 1, false, name };
+            type.typeParams = sinit->typeArgs;
+            resolveType(*sinit, type);
+            if (type.kind == SymbolKind::Class && classSymbols.count(type.className)) {
+                sym = classSymbols[type.className];
+                sinit->name = type.className;
+            }
+        } else if (sinit->target) {
             sym = moduleMember(sinit->target.get(), sinit->name);
         } else {
             sym = currentScope->lookup(sinit->name);
@@ -3045,10 +3239,27 @@ void SemanticAnalyzer::analyzeNew(NewExpr& expr)
         reportError(expr, "--no-alloc 模式下禁止使用 new 进行堆分配");
     }
     const size_t argCount = expr.args ? expr.args->args.size() : 0;
-    SymbolInfo* cls = resolveClass(expr.className->ident);
+    SymbolInfo* cls = nullptr;
+    if (!expr.typeArgs.empty()) {
+        // new Stack<int>()：先实例化
+        TypeInfo type{ SymbolKind::Class, {}, 1, false, expr.className->ident };
+        type.typeParams = expr.typeArgs;
+        resolveType(expr, type);
+        if (type.kind == SymbolKind::Class && type.typeParams.empty() && classSymbols.count(type.className)) {
+            cls = classSymbols[type.className];
+        } else {
+            analyzeArgs(expr, expr.args.get(), nullptr);
+            return;
+        }
+    } else {
+        cls = resolveClass(expr.className->ident);
+    }
     if (!cls) {
         analyzeArgs(expr, expr.args.get(), nullptr);
-        reportError(expr, "未知的类：" + expr.className->ident);
+        SymbolInfo* templ = moduleScope->lookup(expr.className->ident);
+        reportError(expr, templ && templ->genericClass
+                              ? expr.className->ident + " 是泛型类型，请写出类型实参，例如 new " + expr.className->ident + "<int>()"
+                              : "未知的类：" + expr.className->ident);
         return;
     }
     if (structTypeNames.count(cls->className)) {

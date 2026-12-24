@@ -319,6 +319,8 @@ struct ClassDecl: public ASTNode
     uint64_t customAlign = 0;
     std::vector<std::unique_ptr<CtorDecl>> ctors;
     std::unique_ptr<DtorDecl> dtor;
+    std::vector<TypeInfo> typeParams;   // 泛型类型参数（同 Func::typeParams）；为空表示普通类型
+    std::vector<TypeInfo> baseTypeArgs; // extends Base<T> 中父类的类型实参
 
     ClassDecl(std::unique_ptr<IdentExpr> name,
               std::unique_ptr<IdentExpr> baseClass,
@@ -796,6 +798,7 @@ struct StructInitExpr: public Expr
     std::string name;
     std::vector<std::pair<std::string, std::unique_ptr<Expr>>> fields;
     TypeInfo resolvedType;
+    std::vector<TypeInfo> typeArgs; // Pair<int, string>(first: 1, second: "a")
     int64_t resolvedVariantTag = -1; // >= 0 时表示带负载枚举变体构造
 
     StructInitExpr(std::unique_ptr<Expr> target, std::string name,
@@ -840,6 +843,7 @@ struct NewExpr: public Expr
 {
     std::unique_ptr<IdentExpr> className;
     std::unique_ptr<ArgList> args; // Nullable
+    std::vector<TypeInfo> typeArgs; // new Stack<int>()
 
     NewExpr(std::unique_ptr<IdentExpr> className, std::unique_ptr<ArgList> args);
 

@@ -59,6 +59,7 @@ struct TypeInfo
     TypeInfo(SymbolKind kind, std::vector<int> dims, int pointerLevel = 0, bool isFloat = false, std::string className = "");
 };
 struct Func;
+struct ClassDecl;
 
 struct SymbolInfo
 {
@@ -66,6 +67,8 @@ struct SymbolInfo
     std::string name;                   // 对应ident节点的name
     std::vector<int> dimensions;        // 展平后的数组维度信息
     std::vector<TypeInfo> paramTypes;   // 函数参数类型信息
+    const ClassDecl* genericClass = nullptr; // 泛型 class/struct 的模板
+    const ClassDecl* instanceOf = nullptr;   // 实例中注入的类名（不带类型实参时指实例本身）所属的模板
     const Func* funcDef = nullptr;      // 函数定义指针（用于闭包捕获）
     llvm::Value* value = nullptr;       // LLVM变量或函数指针
     llvm::Value* addr = nullptr;        // LLVM变量栈地址

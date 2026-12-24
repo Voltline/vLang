@@ -53,7 +53,8 @@ test: all
 
 # AST 拆分后的目标文件
 AST_OBJS = codegen_utils.o ast_node.o ast_class.o ast_func.o ast_stmt.o ast_expr.o ast_string.o ast_reflect.o ast_spawn.o
-AST_HEADERS = $(INCDIR)/ast.h $(INCDIR)/symbol.h $(INCDIR)/codegen_utils.h
+# 每个目标都依赖全部头文件：结构体布局变化时必须全部重编（例如 SemanticAnalyzer 在 main.cpp 中构造）
+AST_HEADERS = $(wildcard $(INCDIR)/*.h)
 
 # 链接
 vlangc: lexer.o parser.o $(AST_OBJS) symbol.o semanticAnalysis.o errorReporter.o main.o

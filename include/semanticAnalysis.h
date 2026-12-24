@@ -78,6 +78,25 @@ private:
     SymbolInfo* instantiateFunc(const ASTNode& node, SymbolInfo& generic, const std::vector<TypeInfo>& typeArgs);
     Scope* createInstanceScope(Scope* moduleScope, const std::vector<TypeInfo>& params, const std::vector<TypeInfo>& args);
     void analyzeInstances();
+    // 泛型 class/struct 的实例
+    struct ClassInstance {
+        std::unique_ptr<ClassDecl> cls;
+        Program* module;
+        int callFile, callLine, callColumn;
+        bool analyzed = false;
+    };
+    std::unordered_map<const ClassDecl*, Program*> genericClassModules;
+    std::map<std::string, std::string> classInstanceNames; // 模板与类型实参 → 实例的唯一名称
+    std::map<std::string, std::pair<const ClassDecl*, std::vector<TypeInfo>>> classInstanceArgs; // 实例 → 模板与类型实参
+    void unifyType(const TypeInfo& pattern, const TypeInfo& actual, const std::set<std::string>& params,
+                   std::map<std::string, TypeInfo>& bound);
+    std::vector<ClassInstance> classInstances;
+    std::set<std::string> registeredClassNames;
+    bool classesRegistered = false; // registerClasses 已完成：新实例立即登记
+    std::string instantiateClass(const ASTNode& node, const ClassDecl& tmpl, const std::vector<TypeInfo>& typeArgs);
+    void registerClassOnce(ClassDecl& cls);
+    // 解析 extends 后的父类（可以是泛型实例），返回唯一名称，失败时为空
+    std::string resolveBaseClass(ClassDecl& cls);
     const Expr* leadingSuper = nullptr; // 当前构造函数开头的 super(...)
     Scope* classScope = nullptr; // 当前类的字段作用域
 

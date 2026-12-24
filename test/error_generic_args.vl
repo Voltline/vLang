@@ -1,0 +1,2 @@
+class Box<T> { let v: T; }
+func main() { let a: Box; let b: Box<int, int>; }

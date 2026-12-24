@@ -130,7 +130,9 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
     units.push_back(this);
     auto forEachClass = [&](const std::function<void(const ClassDecl&)>& action) {
         for (auto* unit : units) {
-            for (const auto& cls : unit->classes) action(*cls);
+            for (const auto& cls : unit->classes) {
+                if (cls->typeParams.empty()) action(*cls); // 泛型模板只生成实例
+            }
         }
     };
     for (auto* unit : units) {

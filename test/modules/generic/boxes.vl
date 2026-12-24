@@ -1,0 +1,9 @@
+// 被导入模块里的泛型 class 与 struct
+class Box<T> {
+    let v: T;
+    Box(v: T) { this.v = v; }
+    ~Box() { println("drop box"); }
+    func get() -> T { return this.v; }
+}
+struct Vec2<T> { let x: T; let y: T; }
+func unbox<T>(b: Box<T>) -> T { return b.get(); }

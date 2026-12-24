@@ -1,0 +1,88 @@
+// 泛型 class 与 struct：实例化、自引用、继承实例、跨模块、析构与环回收
+import modules.generic.boxes;
+class Stack<T> {
+    let items: vector<T>;
+    func push(x: T) { this.items.push(x); }
+    func pop() -> T { return this.items.pop(); }
+    func size() -> int { return this.items.len(); }
+    func copy() -> Stack<T> {
+        let s = new Stack();
+        for x in this.items { s.push(x); }
+        return s;
+    }
+}
+
+struct Pair<A, B> {
+    let first: A;
+    let second: B;
+}
+
+class Node<T> {
+    let value: T;
+    let next: Node<T>;
+    Node(v: T) { this.value = v; }
+}
+
+class Named<T> extends Stack<T> {
+    let name: string;
+}
+
+func sum<T>(s: Stack<T>) -> T {
+    let t: T;
+    for x in s.items { t += x; }
+    return t;
+}
+
+func part1() {
+    let s = new Stack<int>();
+    s.push(1); s.push(2); s.push(3);
+    let c = s.copy();
+    println(s.pop(), s.size(), c.size(), sum(c));
+    let names: Stack<string> = new Stack<string>();
+    names.push("a");
+    println(names.pop());
+    let p = Pair<int, string>(first: 1, second: "one");
+    let q = p;
+    q.first = 2;
+    println(p.first, p.second, q.first);
+    let n = new Node<f64>(1.5);
+    n.next = new Node<f64>(2.5);
+    println(n.next.value);
+    let nm = new Named<int>();
+    nm.name = "x";
+    nm.push(7);
+    println(nm.name, nm.pop());
+    let pairs: vector<Pair<string, int>>;
+    pairs.push(Pair<string, int>(first: "k", second: 9));
+    println(pairs[0].first, pairs[0].second);
+}
+
+class IntStack extends Stack<int> {
+    func top() -> int { return this.items[this.items.len() - 1]; }
+}
+struct Rect { let min: boxes.Vec2<f64>; let max: boxes.Vec2<f64>; }
+class Holder { let b: boxes.Box<string>; }
+class Link<T> {
+    let value: T;
+    let next: Link<T>;
+}
+func part2() {
+    let s = new IntStack();
+    s.push(4); s.push(5);
+    println(s.top());
+    let r = Rect(min: boxes.Vec2<f64>(x: 0.0, y: 0.0), max: boxes.Vec2<f64>(x: 2.0, y: 3.0));
+    println(r.max.x * r.max.y);
+    let h = new Holder();
+    h.b = new boxes.Box<string>("hi");
+    println(h.b.get(), boxes.unbox(h.b));
+    h = nil;
+    let before = live_objects();
+    for (let i = 0; i < 10; i += 1) {
+        let a = new Link<int>();
+        let b = new Link<int>();
+        a.next = b; b.next = a;
+    }
+    collect_cycles();
+    println(live_objects() - before);
+}
+func main() { part1(); part2(); }
