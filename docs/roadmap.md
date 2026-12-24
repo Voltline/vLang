@@ -31,7 +31,8 @@
   - 容器 API、Clang 风格的诊断、`vlangc` 驱动。
 - Phase 2：统一的引用计数、`weak`、环回收器，ABI v1 冻结（见第四节）。
 - Phase 3、4：值类型（`struct`/`union`、带负载 `enum` 与 `match`、`span<T>`）、`unsafe`、FFI、freestanding。
-- Phase 5：`atomic<T>`、`mutex<T>`、`rwlock<T>`、`condvar`、`once`、`cancel_token`、`std.after`，`readonly` 字段，`spawn` 的可共享检查。下面"三套规则"一段描述的是 Phase 2 之前的状态，保留作为背景。
+- Phase 5：`atomic<T>`、`mutex<T>`、`rwlock<T>`、`condvar`、`once`、`cancel_token`、`std.after`，`readonly` 字段，`spawn` 的可共享检查。
+- Phase 6：泛型函数、泛型 `class`/`struct`、`interface` 与 `implements`、泛型约束、接口值的动态分发、运算符重载，容器名不再是关键字。顺带：省略返回类型现在表示不返回值（原先默认 `int`，旧代码用 `tools/migrate_return_types.py` 迁移）。下面"三套规则"一段描述的是 Phase 2 之前的状态，保留作为背景。
 
 **Phase 2 之前，内存模型有三套规则**
 
@@ -78,7 +79,7 @@ flowchart LR
 | Phase 3 | `struct`、切片、带负载的 `enum` 与 `match`、布局控制 | 在 v1 内定义（Phase 2 就预先确定它们的表示） |
 | Phase 4 | `unsafe` 与裸指针、C FFI、freestanding 配置、分配器 | 增量 |
 | Phase 5 | 原子类型、锁、可共享类型规则、取消 | 增量 |
-| Phase 6 | 用户泛型（单态化）、`interface`、用 vLang 重写容器 | 增量（容器表示在 Phase 2 已冻结） |
+| Phase 6 | 用户泛型（单态化）、`interface`、运算符重载（已完成） | 增量：类型描述多了接口表 |
 | Phase 7 | DWARF、`pub`、增量编译、`vlangc test`、`vlangfmt`、LSP | 模块元数据格式单独版本化 |
 | Phase 8 | 在 vOS 上推广：工具、系统服务、图形服务、Vitra | 只用不改 |
 | Phase 9 | 完整的语言参考文档 | — |
@@ -172,7 +173,7 @@ Vitra 和系统组件需要的能力分散在各个阶段里，第六节专门�
 - 取消与超时：`cancel_token`（`cancel`、`cancelled`、`cancel_after`、`done()` 返回取消时关闭的 channel）和 `std.after(ms)`；`select` 增加了不绑定变量的接收分支 `case ch.recv() { }`。
 - 尚未做：M:N 调度（不影响 ABI）；全局变量不在可共享检查的范围内。
 
-### Phase 6：泛型与接口
+### Phase 6：泛型与接口（已完成，2026-12-24）
 - 泛型函数和泛型 `struct`/`class`，编译期单态化。名字修饰规则在 Phase 2 已经定好。
 - `interface`：既可以做泛型约束（`<T: Shape>`），也可以做动态分发。类和 struct 用 `implements` 显式声明实现哪些接口。
   接口值就是对象引用本身，不是 `{ 数据, vtable }` 胖指针：每个类的类型描述在原先保留的槽位里多了一张接口表，调用时按接口查到方法表再按下标调用（ABI 增量，见 `docs/abi.md`）。这样接口值和类引用的表示相同，赋值、容器、`weak` 都不用改。struct 是值类型，只能用于泛型约束，不能直接当作接口值。

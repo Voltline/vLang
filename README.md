@@ -16,6 +16,7 @@
 - **Functions as Values**: `func(int) -> int` types and anonymous functions that capture by value.
 - **Concurrency**: `spawn`, channels and `select`, plus `atomic<T>`, `mutex<T>`, `rwlock<T>`, `condvar`, `once` and cancellation tokens; the compiler rejects sharing unsynchronized mutable data between tasks.
 - **Inheritance**: single inheritance with `extends`, mandatory `override`, and `super`.
+- **Generics and Interfaces**: generic functions, classes and structs (monomorphized), `interface` with `implements`, constraints (`<T: Shape>`), dynamic dispatch through interface types, and operator overloading for arithmetic and subscripts.
 - **Multiple Files**: `import net.http;` loads `net/http.vl`.
 - **Static Typing & Inference**:
   - Built-in scalar types: `int` (`i32`), `i64`, `bool` (`i1`), `byte` (`i8`), `float` (`f32`), `void`, `string`, arrays, classes (always references), `weak T`, enums, and generic containers (`vector<T>`, `map<K, V>`, `deque<T>`, `queue<T>`, `channel<T>`).
@@ -178,6 +179,67 @@ func main() {
 - Destructors run from the derived class to the base class.
 - A derived object can be assigned to a variable of a base class; method calls are dispatched on the dynamic type. There is no downcast.
 - `typename`, `fieldcount`, `methodcount`, `fieldname`, `methodname`, and `invoke` use the dynamic type of the object.
+
+### Generics and interfaces
+
+Functions, classes and structs can take type parameters. Each use with different type arguments compiles a separate copy, so generic code runs as fast as code written for one type.
+
+```vlang
+interface Shape {
+    func area() -> f64;
+    func name() -> string;
+}
+
+class Circle implements Shape {
+    let r: f64;
+    Circle(r: f64) { this.r = r; }
+    func area() -> f64 { return 3.0 * this.r * this.r; }
+    func name() -> string { return "circle"; }
+}
+
+class Rect implements Shape {
+    let w: f64;
+    let h: f64;
+    Rect(w: f64, h: f64) { this.w = w; this.h = h; }
+    func area() -> f64 { return this.w * this.h; }
+    func name() -> string { return "rect"; }
+}
+
+func max<T>(a: T, b: T) -> T {
+    if (a > b) { return a; }
+    return b;
+}
+
+class Stack<T> {
+    let items: vector<T>;
+    func push(x: T) { this.items.push(x); }
+    func pop() -> T { return this.items.pop(); }
+}
+
+func largest<T: Shape>(items: vector<T>) -> string {
+    let best = items[0];
+    for x in items { if (x.area() > best.area()) { best = x; } }
+    return best.name();
+}
+
+func main() {
+    println(max(3, 7), max<f64>(2, 1.5), max("a", "b"));   // 7 2.000000 b
+    let s = new Stack<string>();
+    s.push("x");
+    println(s.pop());                                       // x
+    let shapes: vector<Shape> = [new Circle(1.0), new Rect(2.0, 2.0)];
+    let total = 0.0;
+    for sh in shapes { total += sh.area(); }                // dispatched at run time
+    println(total, largest(shapes));                        // 7.000000 rect
+}
+```
+
+- Type arguments are inferred from the arguments (`max(3, 7)`, `sum(stack)` for a `Stack<int>`); write them out when they cannot be (`max<f64>(2, 1.5)`, `new Stack<string>()`). Inside `Stack<T>`, `new Stack()` means `new Stack<T>()`.
+- Generic classes can extend other classes, generic or not (`class Named<T> extends Stack<T>`), and generic code can be imported from another module.
+- An `interface` lists methods. A class or struct says which interfaces it implements with `implements A, B`; the compiler checks that every method is there with the same signature. Interfaces a base class implements are implemented by its subclasses.
+- A constraint `<T: Shape>` lets generic code call the interface's methods on `T`, and checks each type argument. Without a constraint, a generic body may use any operation and is checked when it is instantiated.
+- An interface type (`Shape`, `vector<Shape>`) holds a reference to any class object that implements it, and its method calls are dispatched on the object's type. A struct can satisfy a constraint but cannot be stored as an interface value, since it is not a reference.
+- Container and sync names (`vector`, `map`, `span`, `mutex`, ...) are only types when type arguments follow, so they can also be used as ordinary names: `let map = 3;`, `func queue()`.
 
 ### Operator overloading
 
