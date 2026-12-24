@@ -1,5 +1,5 @@
-func tt(a, d:[3,4,5]int) {
-    func aaa() {
+func tt(a, d:[3,4,5]int) -> int {
+    func aaa() -> int {
         let a = 1;
         return 1;
     };

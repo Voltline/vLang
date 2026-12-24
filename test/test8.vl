@@ -1,8 +1,8 @@
-func add(a, b) {
+func add(a, b) -> int {
     let sum = a + b;
     return sum;
 } 
-func square(x) { 
+func square(x) -> int { 
     let result = x * x;
     return result; 
 } 

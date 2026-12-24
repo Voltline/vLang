@@ -1,4 +1,4 @@
-func random(seed){
+func random(seed) -> int{
     let res = seed;
     let a = (seed * seed) % 6759658;
     let c = (8675 * seed) % 47655;

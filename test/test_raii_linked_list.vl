@@ -34,7 +34,7 @@ class List {
         };
     }
 
-    func push_front(v) {
+    func push_front(v) -> int {
         let n: Node = new Node(v);
         n.next = this.head;
         this.head = n;

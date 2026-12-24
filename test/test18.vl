@@ -51,7 +51,7 @@ class List {
         };
     }
 
-    func sum() {
+    func sum() -> int {
         let cur: Node;
         cur = this.head;
         let acc = 0;

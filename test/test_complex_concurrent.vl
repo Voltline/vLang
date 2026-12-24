@@ -1,4 +1,4 @@
-func random(seed) {
+func random(seed) -> int {
     let res = seed;
     let a = 1103515245;
     let c = 12345;

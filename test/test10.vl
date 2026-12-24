@@ -1,4 +1,4 @@
-func gcd(a, b) {
+func gcd(a, b) -> int {
     let res;
     if (b == 0) {
         res = a;

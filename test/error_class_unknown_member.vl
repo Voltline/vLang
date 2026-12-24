@@ -1,6 +1,6 @@
 class Box {
     let value: int;
-    func get() {
+    func get() -> int {
         return this.value;
     }
 }

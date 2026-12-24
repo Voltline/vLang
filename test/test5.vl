@@ -1,4 +1,4 @@
-func fibs(n) {
+func fibs(n) -> int {
     let tmp:[3]int; // 用于保存三个值
     tmp[0] = 0;
     tmp[1] = 1;

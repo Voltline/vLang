@@ -1,7 +1,7 @@
 // 验证 spawn 块内可以安全使用 new（GC 线程安全）
 class Counter {
     let value: int;
-    func getValue() {
+    func getValue() -> int {
         return this.value;
     }
 }

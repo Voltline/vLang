@@ -1,5 +1,5 @@
-func processArray(arr: [2, 3]int) {
-    func sumElements(a, b) {
+func processArray(arr: [2, 3]int) -> int {
+    func sumElements(a, b) -> int {
         let res = a + b;
         return res;
     };

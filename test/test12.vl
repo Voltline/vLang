@@ -1,8 +1,8 @@
-func f() {
+func f() -> int {
     let a = 0;
     let res;
     while (a < 20) {
-        func inner(a) {
+        func inner(a) -> int {
             let res = 5;
             return a + res;
         };
@@ -11,7 +11,7 @@ func f() {
         res = res + a;
     };
     if (a > 20) {
-        func inner(a, b) {
+        func inner(a, b) -> int {
             while (a < 100) {
                 a = a + 20;
                 println(a);

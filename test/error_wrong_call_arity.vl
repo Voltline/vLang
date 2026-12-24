@@ -1,4 +1,4 @@
-func add2(x: int, y: int) {
+func add2(x: int, y: int) -> int {
     let tmp = 0;
     return x + y;
 }

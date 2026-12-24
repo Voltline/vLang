@@ -1,6 +1,6 @@
-func makeAdder(base: int) {
+func makeAdder(base: int) -> int {
     let current: int = base;
-    func add(step: int) {
+    func add(step: int) -> int {
         current = current + step;
         println(current);
         return current;

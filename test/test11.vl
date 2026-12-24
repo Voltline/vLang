@@ -1,5 +1,5 @@
-func f1(a, b: [2, 2]int) {
-    func f2(a, b) {
+func f1(a, b: [2, 2]int) -> int {
+    func f2(a, b) -> int {
         let res = (-a) + (+b) + a + b + (a - b) + a * b + a / b + a % b;
         return res;
     };

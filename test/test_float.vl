@@ -1,4 +1,4 @@
-func toint(v: float) {
+func toint(v: float) -> float {
     let tmp: float;
     tmp = v;
     return v;

@@ -3,15 +3,15 @@ class Animal {
     let age: int;
     let weight: int;
 
-    func speak() {
+    func speak() -> int {
         return 1;
     }
 
-    func eat() {
+    func eat() -> int {
         return 2;
     }
 
-    func sleep() {
+    func sleep() -> int {
         return 3;
     }
 }

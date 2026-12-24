@@ -73,7 +73,7 @@ func main() {
 
 - `print` and `println` separate their arguments with a space; `eprint` and `eprintln` write to stderr. Numbers, `bool`, `string`, object references, and `error` (its message) can be printed.
 - Only strings prefixed with `f` interpolate `{expr}`; write `{{` and `}}` for literal braces. A format is `{expr:[<|>][0][width][.precision][type]}`, where the type is one of `d x X o b c` (integers), `f e` (numbers), or `s` (strings). Numbers are right-aligned by default, everything else left-aligned.
-- `main` may omit its return type; falling off the end returns 0.
+- A function or method without `-> T` returns nothing; returning a value from it is an error. `func main()` exits with status 0, and `func main() -> int` exits with the value it returns. (Code written when an omitted type meant `int` can be updated with `tools/migrate_return_types.py`.)
 
 ### Lists, loops, and strings
 

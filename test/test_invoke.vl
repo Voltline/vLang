@@ -7,21 +7,21 @@ class Calculator {
 
     ~Calculator() {}
 
-    func add(x) {
+    func add(x) -> int {
         this.value = this.value + x;
         return this.value;
     }
 
-    func sub(x) {
+    func sub(x) -> int {
         this.value = this.value - x;
         return this.value;
     }
 
-    func get() {
+    func get() -> int {
         return this.value;
     }
 
-    func reset() {
+    func reset() -> int {
         this.value = 0;
         return 0;
     }

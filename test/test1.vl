@@ -1,9 +1,9 @@
                                                            
-func f1(a, b: int, c: [3,4]int, d) {
+func f1(a, b: int, c: [3,4]int, d) -> int {
     let e: [30]int;
     return a + b + d;
 }
-func f2(a, b, c: int) {
+func f2(a, b, c: int) -> int {
     let d: [3, 4]int;
     return a + b + f1(a, b, d, c);
 }

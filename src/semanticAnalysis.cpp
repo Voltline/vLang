@@ -1915,6 +1915,13 @@ void SemanticAnalyzer::analyzeReturn(ReturnStmt& stmt)
     if (!stmt.value) return;
     analyzeExpr(*stmt.value);
     if (returnKind != ReturnKind::Value) return;
+    if (returnType.isVoid) {
+        TypeInfo type = evaluateExprType(stmt.value.get());
+        type.isInferred = type.isConst = type.isReadonly = false;
+        reportError(stmt, "函数没有声明返回类型，不能返回值；要返回 " + describeType(type) + " 请在参数列表后写 -> "
+                          + describeType(type));
+        return;
+    }
     expectType(stmt, returnType, stmt.value.get());
 
     const size_t expected = isTupleType(returnType) ? returnType.typeParams.size() : 1;

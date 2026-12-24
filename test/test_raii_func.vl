@@ -12,7 +12,7 @@ class Counter {
         return this.count;
     }
 
-    func inc() {
+    func inc() -> int {
         this.count = this.count + 1;
         return 0;
     }
@@ -49,7 +49,7 @@ func make_counter() -> Counter {
     return c;
 }
 
-func use_and_discard() {
+func use_and_discard() -> int {
     let c: Counter = new Counter();
     let tmp = c.inc();
     let s: string = "local_string";

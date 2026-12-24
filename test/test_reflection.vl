@@ -9,15 +9,15 @@ class Point {
 
     ~Point() {}
 
-    func getX() {
+    func getX() -> int {
         return this.x;
     }
 
-    func getY() {
+    func getY() -> int {
         return this.y;
     }
 
-    func setX(v) {
+    func setX(v) -> int {
         this.x = v;
         return 0;
     }

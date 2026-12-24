@@ -3,24 +3,24 @@ class PCB {
     let state: int;
     let priority: int;
 
-    func init(pid: int, state: int, priority: int) {
+    func init(pid: int, state: int, priority: int) -> int {
         this.pid = pid;
         this.state = state;
         this.priority = priority;
         return 0;
     }
 
-    func display() {
+    func display() -> int {
         println(this.pid, this.state, this.priority);
         return 0;
     }
 
-    func setState(newState: int) {
+    func setState(newState: int) -> int {
         this.state = newState;
         return this.state;
     }
 
-    func setPriority(newPriority: int) {
+    func setPriority(newPriority: int) -> int {
         this.priority = newPriority;
         return this.priority;
     }

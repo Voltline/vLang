@@ -1,7 +1,7 @@
 class Point {
     let x: int;
     let y: int;
-    func sum() {
+    func sum() -> int {
         let tmp = this.x + this.y;
         return tmp;
     }

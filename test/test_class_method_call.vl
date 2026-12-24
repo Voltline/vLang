@@ -1,6 +1,6 @@
 class Counter {
     let val: int;
-    func inc(delta) {
+    func inc(delta) -> int {
         this.val = this.val + delta;
         return this.val;
     }

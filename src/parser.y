@@ -928,7 +928,9 @@ nested_func_stmt:
 opt_return_type:
     %empty
     {
-        $$ = new TypeInfo{ SymbolKind::Int, {} };
+        /* 省略返回类型表示不返回值 */
+        $$ = new TypeInfo(makeType(SymbolKind::Invalid));
+        $$->isVoid = true;
     }
     | ARROW type_info
     {

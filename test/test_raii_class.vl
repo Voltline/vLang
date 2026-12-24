@@ -12,7 +12,7 @@ class Box {
         return this.value;
     }
 
-    func set_value(v) {
+    func set_value(v) -> int {
         this.value = v;
         return 0;
     }

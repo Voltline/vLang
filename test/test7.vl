@@ -1,6 +1,6 @@
-func f(n) {
+func f(n) -> int {
     let m = n + 1;
-    func f2(m) {
+    func f2(m) -> int {
         let x = m + 1;
         return x;
     };
