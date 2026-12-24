@@ -103,7 +103,72 @@ llvm::Type* buildArrayType(llvm::Type* elementType, const std::vector<int>& dims
 }
 
 std::unordered_map<std::string, std::vector<int64_t>> enumValidValues;
+std::unordered_map<std::string, TaggedEnumLayout> taggedEnumLayouts;
 std::unordered_set<std::string> structTypeNames;
+
+bool isTaggedEnumType(const TypeInfo& type)
+{
+    return type.kind == SymbolKind::Enum && type.pointerLevel == 0 && taggedEnumLayouts.count(type.className) > 0;
+}
+
+llvm::StructType* getTaggedEnumStructType(const std::string& enumName, llvm::LLVMContext& ctx)
+{
+    auto it = taggedEnumLayouts.find(enumName);
+    if (it == taggedEnumLayouts.end()) return nullptr;
+    auto& info = it->second;
+    if (info.enumStructTy && !info.enumStructTy->isOpaque()) return info.enumStructTy;
+    if (!info.enumStructTy) info.enumStructTy = llvm::StructType::create(ctx, "enum." + enumName);
+
+    // 计算所有变体负载的最大大小与最大对齐
+    uint64_t maxSize = 0, maxAlign = 1;
+    // 使用标准 64 位 C ABI 估算，避免 DataLayout 依赖
+    auto alignUp = [](uint64_t v, uint64_t a) -> uint64_t { return a > 1 ? ((v + a - 1) / a) * a : v; };
+    std::function<std::pair<uint64_t, uint64_t>(llvm::Type*)> llvmSizeAlign = [&](llvm::Type* t) -> std::pair<uint64_t, uint64_t> {
+        if (t->isPointerTy()) return { 8, 8 };
+        if (t->isDoubleTy()) return { 8, 8 };
+        if (t->isFloatTy()) return { 4, 4 };
+        if (t->isIntegerTy()) {
+            uint64_t b = t->getIntegerBitWidth() <= 8 ? 1 : t->getIntegerBitWidth() / 8;
+            return { b, b };
+        }
+        if (auto* at = llvm::dyn_cast<llvm::ArrayType>(t)) {
+            auto [es, ea] = llvmSizeAlign(at->getElementType());
+            return { es * at->getNumElements(), ea };
+        }
+        if (auto* st = llvm::dyn_cast<llvm::StructType>(t)) {
+            uint64_t off = 0, ma = 1;
+            for (unsigned i = 0; i < st->getNumElements(); ++i) {
+                auto [fs, fa] = llvmSizeAlign(st->getElementType(i));
+                if (!st->isPacked()) off = alignUp(off, fa);
+                off += fs;
+                if (!st->isPacked() && fa > ma) ma = fa;
+            }
+            return { alignUp(off, ma), ma };
+        }
+        return { 8, 8 };
+    };
+    for (auto& v : info.variants) {
+        if (v.fields.empty()) continue;
+        std::vector<llvm::Type*> ftys;
+        for (const auto& [fn, ft] : v.fields) {
+            (void)fn;
+            llvm::Type* lt = typeInfoToLLVMValueType(ft, ctx);
+            ftys.push_back(lt ? lt : llvm::Type::getInt32Ty(ctx));
+        }
+        v.payloadStructTy = llvm::StructType::get(ctx, ftys, false);
+        auto [sz, al] = llvmSizeAlign(v.payloadStructTy);
+        if (sz > maxSize) maxSize = sz;
+        if (al > maxAlign) maxAlign = al;
+    }
+    info.payloadSize = maxSize;
+    info.payloadAlign = maxAlign;
+    uint64_t total = alignUp(std::max<uint64_t>(maxSize, 1), maxAlign);
+    uint64_t unit = maxAlign >= 8 ? 8 : maxAlign >= 4 ? 4 : maxAlign >= 2 ? 2 : 1;
+    llvm::Type* unitTy = llvm::Type::getIntNTy(ctx, static_cast<unsigned>(unit * 8));
+    llvm::Type* payloadArr = llvm::ArrayType::get(unitTy, total / unit);
+    info.enumStructTy->setBody({ llvm::Type::getInt32Ty(ctx), payloadArr }, false);
+    return info.enumStructTy;
+}
 std::unordered_set<std::string> unionTypeNames;
 std::unordered_map<std::string, bool> structPackedMap;
 std::unordered_map<std::string, uint64_t> structAlignMap;
@@ -191,7 +256,7 @@ llvm::StructType* vlangSpanType(llvm::LLVMContext& ctx)
 
 static bool isValueAggregate(const TypeInfo& type)
 {
-    return isClassValueType(type) || (type.kind == SymbolKind::Array && type.pointerLevel == 0);
+    return isClassValueType(type) || (type.kind == SymbolKind::Array && type.pointerLevel == 0) || isTaggedEnumType(type);
 }
 
 static llvm::Type* scalarLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx)
@@ -215,8 +280,10 @@ llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx,
     llvm::Type* baseType = nullptr;
     llvm::Type* scalarType = scalarLLVMType(typeInfo, ctx);
 
-    if (typeInfo.kind == SymbolKind::Int || typeInfo.kind == SymbolKind::Float || typeInfo.kind == SymbolKind::Enum) {
+    if (typeInfo.kind == SymbolKind::Int || typeInfo.kind == SymbolKind::Float) {
         baseType = scalarType;
+    } else if (typeInfo.kind == SymbolKind::Enum) {
+        baseType = isTaggedEnumType(typeInfo) ? static_cast<llvm::Type*>(getTaggedEnumStructType(typeInfo.className, ctx)) : scalarType;
     } else if (typeInfo.kind == SymbolKind::Array) {
         (void)decayArrayToPointer;
         llvm::Type* elemTy = typeInfoToLLVMValueType(arrayElemType(typeInfo), ctx);
@@ -225,6 +292,8 @@ llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx,
         baseType = scalarType;
     } else if (typeInfo.kind == SymbolKind::Class) {
         baseType = classStruct(typeInfo, ctx);
+    } else if (typeInfo.kind == SymbolKind::Enum) {
+        baseType = isTaggedEnumType(typeInfo) ? static_cast<llvm::Type*>(getTaggedEnumStructType(typeInfo.className, ctx)) : scalarType;
     } else if (typeInfo.kind == SymbolKind::Span) {
         baseType = vlangSpanType(ctx);
     } else if (typeInfo.kind == SymbolKind::String || typeInfo.kind == SymbolKind::Weak
@@ -263,6 +332,8 @@ llvm::Type* typeInfoToLLVMValueType(const TypeInfo& typeInfo, llvm::LLVMContext&
         baseType = elemTy ? buildArrayType(elemTy, typeInfo.dims) : nullptr;
     } else if (typeInfo.kind == SymbolKind::Class) {
         baseType = classStruct(typeInfo, ctx);
+    } else if (typeInfo.kind == SymbolKind::Enum) {
+        baseType = isTaggedEnumType(typeInfo) ? static_cast<llvm::Type*>(getTaggedEnumStructType(typeInfo.className, ctx)) : scalarType;
     } else if (typeInfo.kind == SymbolKind::Span) {
         baseType = vlangSpanType(ctx);
     } else if (typeInfo.kind == SymbolKind::String || typeInfo.kind == SymbolKind::Weak
@@ -877,6 +948,13 @@ bool ownsResource(const TypeInfo& type)
 {
     if (isRefType(type) || isSpanType(type)) return true;
     if (type.kind == SymbolKind::Array && type.pointerLevel == 0) return ownsResource(arrayElemType(type));
+    if (isTaggedEnumType(type)) {
+        const auto& info = taggedEnumLayouts[type.className];
+        for (const auto& v : info.variants) {
+            for (const auto& [fn, ft] : v.fields) { (void)fn; if (ownsResource(ft)) return true; }
+        }
+        return false;
+    }
     if (!isClassValueType(type)) return false;
     const auto& fields = valueFields(type);
     return std::any_of(fields.begin(), fields.end(), [](const auto& f) { return ownsResource(f.second); });
@@ -896,6 +974,12 @@ static std::vector<TypeInfo> strongEdges(const TypeInfo& type)
     if (isFuncValueType(type) || isWeakType(type) || isStringType(type)) return out;
     if (isContainerType(type)) return type.typeParams;
     if (type.kind == SymbolKind::Array) { out.push_back(arrayElemType(type)); return out; }
+    if (isTaggedEnumType(type)) {
+        for (const auto& v : taggedEnumLayouts[type.className].variants) {
+            for (const auto& [fn, ft] : v.fields) { (void)fn; out.push_back(ft); }
+        }
+        return out;
+    }
     if (type.kind != SymbolKind::Class) return out;
     for (const auto& [name, field] : valueFields(type)) out.push_back(field);
     if (type.pointerLevel == 1) {
@@ -911,7 +995,7 @@ bool mayCycle(const TypeInfo& type)
 {
     if (isFuncValueType(type)) return true;
     if (type.kind == SymbolKind::Array) return mayCycle(arrayElemType(type));
-    if (!isContainerType(type) && type.kind != SymbolKind::Class) return false;
+    if (!isContainerType(type) && type.kind != SymbolKind::Class && !isTaggedEnumType(type)) return false;
     static std::unordered_map<std::string, bool> memo;
     const std::string key = describeType(type);
     if (auto it = memo.find(key); it != memo.end()) return it->second;
@@ -998,6 +1082,16 @@ static bool anyValueField(const TypeInfo& type, FieldOp op)
         const TypeInfo elem = arrayElemType(type);
         return isValueAggregate(elem) ? anyValueField(elem, op) : fieldNeeded(op, elem);
     }
+    if (isTaggedEnumType(type)) {
+        if (op == FieldOp::Init) return false; // 枚举零值是 tag=0，不自动创建容器
+        for (const auto& v : taggedEnumLayouts[type.className].variants) {
+            for (const auto& [fn, ft] : v.fields) {
+                (void)fn;
+                if (isValueAggregate(ft) ? anyValueField(ft, op) : fieldNeeded(op, ft)) return true;
+            }
+        }
+        return false;
+    }
     for (const auto& [name, field] : valueFields(type)) {
         if (isValueAggregate(field) ? anyValueField(field, op) : fieldNeeded(op, field)) return true;
     }
@@ -1076,6 +1170,36 @@ static llvm::Function* getFieldFn(CodeGenContext& ctx, const TypeInfo type, Fiel
         emitElemOp(elemAddr, elem);
         b.CreateStore(b.CreateAdd(idx, b.getInt64(1)), idxSlot);
         b.CreateBr(condBB);
+        b.SetInsertPoint(doneBB);
+        b.CreateRetVoid();
+        return fn;
+    }
+
+    if (isTaggedEnumType(type)) {
+        llvm::StructType* enumTy = getTaggedEnumStructType(type.className, ctx.context);
+        llvm::Value* tagPtr = b.CreateStructGEP(enumTy, obj, 0, "enum.tag.ptr");
+        llvm::Value* tag = b.CreateLoad(i32Ty(ctx), tagPtr, "enum.tag");
+        llvm::Value* payloadPtr = b.CreateStructGEP(enumTy, obj, 1, "enum.payload");
+        auto* doneBB = llvm::BasicBlock::Create(ctx.context, "enum.op.done", fn);
+        const auto& info = taggedEnumLayouts[type.className];
+        llvm::SwitchInst* sw = b.CreateSwitch(tag, doneBB, static_cast<unsigned>(info.variants.size()));
+        for (const auto& v : info.variants) {
+            if (!v.payloadStructTy) continue;
+            bool variantNeeds = false;
+            for (const auto& [fnName, ft] : v.fields) {
+                (void)fnName;
+                if (isValueAggregate(ft) ? anyValueField(ft, op) : fieldNeeded(op, ft)) { variantNeeds = true; break; }
+            }
+            if (!variantNeeds) continue;
+            auto* vBB = llvm::BasicBlock::Create(ctx.context, "enum.v." + v.name, fn);
+            sw->addCase(b.getInt32(v.tag), vBB);
+            b.SetInsertPoint(vBB);
+            for (size_t i = 0; i < v.fields.size(); ++i) {
+                llvm::Value* faddr = b.CreateStructGEP(v.payloadStructTy, payloadPtr, static_cast<unsigned>(i), v.fields[i].first);
+                emitElemOp(faddr, v.fields[i].second);
+            }
+            b.CreateBr(doneBB);
+        }
         b.SetInsertPoint(doneBB);
         b.CreateRetVoid();
         return fn;
@@ -1647,7 +1771,7 @@ static llvm::Value* convertChecked(const ASTNode& node, const TypeInfo& source, 
         } else if (type.kind == SymbolKind::Enum) {
             compatible = source.kind == SymbolKind::Enum && source.className == type.className;
         } else if (source.kind == SymbolKind::Enum && type.kind == SymbolKind::Int) {
-            compatible = true; // 枚举隐式转为整数
+            compatible = !isTaggedEnumType(source); // 无负载枚举隐式转为整数；带负载枚举不可转整数
         } else if (!type.className.empty() && !source.className.empty()) {
             // 子类对象的指针可以当作父类指针使用
             compatible = type.pointerLevel == source.pointerLevel

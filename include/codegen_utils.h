@@ -8,6 +8,24 @@
 extern std::unordered_map<std::string, std::vector<int64_t>> enumValidValues;
 llvm::Value* emitEnumCast(const ASTNode& node, const SymbolInfo* enumSym, const ArgList* args, CodeGenContext& ctx);
 
+// 带负载枚举布局元数据
+struct TaggedEnumVariantLayout {
+    std::string name;
+    uint32_t tag = 0;
+    std::vector<std::pair<std::string, TypeInfo>> fields;
+    llvm::StructType* payloadStructTy = nullptr;
+};
+struct TaggedEnumLayout {
+    std::string name;
+    std::vector<TaggedEnumVariantLayout> variants;
+    llvm::StructType* enumStructTy = nullptr;
+    uint64_t payloadSize = 0;
+    uint64_t payloadAlign = 1;
+};
+extern std::unordered_map<std::string, TaggedEnumLayout> taggedEnumLayouts;
+bool isTaggedEnumType(const TypeInfo& type);
+llvm::StructType* getTaggedEnumStructType(const std::string& enumName, llvm::LLVMContext& ctx);
+
 // struct / union 元数据
 extern std::unordered_set<std::string> structTypeNames; // struct 与 union 均为值类型（pointerLevel == 0）
 extern std::unordered_set<std::string> unionTypeNames;

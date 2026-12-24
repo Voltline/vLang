@@ -491,6 +491,11 @@ llvm::Value* MemberAccessExpr::getPointer(CodeGenContext& ctx, llvm::Value** own
 
 static llvm::Value* emitConstSymbolValue(const SymbolInfo* symbol, CodeGenContext& ctx)
 {
+    if (symbol->kind == SymbolKind::Enum && taggedEnumLayouts.count(symbol->className)) {
+        llvm::StructType* enumTy = getTaggedEnumStructType(symbol->className, ctx.context);
+        llvm::Value* val = llvm::ConstantAggregateZero::get(enumTy);
+        return ctx.builder.CreateInsertValue(val, ctx.builder.getInt32(static_cast<uint32_t>(symbol->constIntValue)), 0);
+    }
     if (symbol->kind == SymbolKind::String) {
         return stringLiteral(symbol->constStrValue, ctx);
     }
@@ -870,6 +875,28 @@ void StructInitExpr::print(int indent) const
 
 llvm::Value* StructInitExpr::codeGen(CodeGenContext& ctx) const
 {
+    if (resolvedVariantTag >= 0 && isTaggedEnumType(resolvedType)) {
+        const auto& info = taggedEnumLayouts[resolvedType.className];
+        llvm::StructType* enumTy = getTaggedEnumStructType(resolvedType.className, ctx.context);
+        const auto& variant = info.variants[static_cast<size_t>(resolvedVariantTag)];
+        llvm::AllocaInst* slot = createEntryAlloca(ctx, enumTy, resolvedType.className + ".init");
+        ctx.builder.CreateMemSet(slot, ctx.builder.getInt8(0),
+                                 ctx.module.getDataLayout().getTypeAllocSize(enumTy), llvm::MaybeAlign());
+        ctx.builder.CreateStore(ctx.builder.getInt32(variant.tag), ctx.builder.CreateStructGEP(enumTy, slot, 0, "tag.ptr"));
+        llvm::Value* payloadPtr = ctx.builder.CreateStructGEP(enumTy, slot, 1, "payload.ptr");
+        for (const auto& [fn, fexpr] : fields) {
+            auto fit = std::find_if(variant.fields.begin(), variant.fields.end(), [&](const auto& f) { return f.first == fn; });
+            if (fit == variant.fields.end()) { reportError("枚举变体不存在字段：" + fn); return nullptr; }
+            llvm::Value* raw = fexpr->codeGen(ctx);
+            if (!raw) return nullptr;
+            llvm::Value* val = takeOwned(convertValue(*fexpr, fexpr.get(), raw, fit->second, ctx), fit->second, ctx);
+            if (!val) return nullptr;
+            llvm::Value* fptr = ctx.builder.CreateStructGEP(variant.payloadStructTy, payloadPtr,
+                                                            static_cast<unsigned>(fit - variant.fields.begin()), fn + ".ptr");
+            ctx.builder.CreateStore(val, fptr);
+        }
+        return trackOwned(ctx.builder.CreateLoad(enumTy, slot, resolvedType.className + ".val"), resolvedType, ctx);
+    }
     const std::string& sname = resolvedType.className;
     llvm::StructType* sty = classStructTypes[sname];
     auto layoutIt = classFieldLayouts.find(sname);

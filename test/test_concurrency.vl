@@ -75,8 +75,8 @@ func main() -> int {
         let sent = 0;
         while (sent < 100) {
             select {
-                case a.send(sent): { sent += 1; }
-                case b.send(f"s{sent}"): { sent += 1; }
+                case a.send(sent) { sent += 1; }
+                case b.send(f"s{sent}") { sent += 1; }
             }
         }
         quit.close();
@@ -85,9 +85,9 @@ func main() -> int {
     let running = 1;
     while (running == 1) {
         select {
-            case v = a.recv(): { got += 1; }
-            case s = b.recv(): { if (s == "") { got += 1000; } got += 1; }
-            case q = quit.recv(): { running = 0; }
+            case v = a.recv() { got += 1; }
+            case s = b.recv() { if (s == "") { got += 1000; } got += 1; }
+            case q = quit.recv() { running = 0; }
         }
     }
     println(got);

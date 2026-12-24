@@ -83,6 +83,7 @@ private:
     void analyzeBody(Scope*& bodyScope, std::vector<SymbolInfo*>& captures, bool shared, const ParamList* params,
                      const StmtList* body, ReturnKind kind, const TypeInfo& type);
     void analyzeSelect(SelectStmt& select);
+    void analyzeMatch(MatchStmt& match);
     void analyzeReturn(ReturnStmt& stmt);
     void analyzeMultiDeclare(MultiDeclareStmt& stmt);
     void analyzeMultiAssign(MultiAssignStmt& stmt);

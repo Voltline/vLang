@@ -549,6 +549,119 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
     return nullptr;
 }
 
+// ===== match 语句节点 =====
+MatchStmt::MatchStmt(std::unique_ptr<Expr> subject, std::vector<MatchArm> arms)
+    : subject(std::move(subject)), arms(std::move(arms)) {}
+
+void MatchStmt::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "MatchStmt" << std::endl;
+    if (subject) subject->print(indent + 2);
+}
+
+llvm::Value* MatchStmt::codeGen(CodeGenContext& ctx) const
+{
+    auto& b = ctx.builder;
+    llvm::Function* fn = b.GetInsertBlock()->getParent();
+    ctx.pushCleanupScope();
+    llvm::AllocaInst* subjSlot = holdValue(subject.get(), subjectType, ctx);
+    if (!subjSlot) { emitScopeCleanup(ctx); return nullptr; }
+    flushTemps(ctx);
+
+    auto* afterBB = llvm::BasicBlock::Create(ctx.context, "match.after", fn);
+    std::vector<llvm::BasicBlock*> armBBs;
+    llvm::BasicBlock* defaultBB = afterBB;
+    for (size_t i = 0; i < arms.size(); ++i) {
+        auto* bb = llvm::BasicBlock::Create(ctx.context, arms[i].isDefault ? "match.default" : "match.arm", fn);
+        armBBs.push_back(bb);
+        if (arms[i].isDefault) defaultBB = bb;
+    }
+
+    if (isStringType(subjectType)) {
+        llvm::Value* subjStr = b.CreateLoad(b.getPtrTy(), subjSlot, "match.str");
+        for (size_t i = 0; i < arms.size(); ++i) {
+            if (arms[i].isDefault) continue;
+            for (const auto& pat : arms[i].patterns) {
+                llvm::Value* pv = pat.expr->codeGen(ctx);
+                if (!pv) continue;
+                llvm::Value* eq = b.CreateCall(
+                    runtimeFn(ctx, "vlang_string_eq", b.getInt32Ty(), { b.getPtrTy(), b.getPtrTy() }),
+                    { subjStr, pv }, "match.streq");
+                flushTemps(ctx);
+                auto* nextBB = llvm::BasicBlock::Create(ctx.context, "match.next", fn);
+                b.CreateCondBr(b.CreateIsNotNull(eq), armBBs[i], nextBB);
+                b.SetInsertPoint(nextBB);
+            }
+        }
+        b.CreateBr(defaultBB);
+    } else if (isTaggedEnumType(subjectType)) {
+        llvm::StructType* enumTy = getTaggedEnumStructType(subjectType.className, ctx.context);
+        llvm::Value* tag = b.CreateLoad(b.getInt32Ty(), b.CreateStructGEP(enumTy, subjSlot, 0, "tag.ptr"), "match.tag");
+        llvm::SwitchInst* sw = b.CreateSwitch(tag, defaultBB, static_cast<unsigned>(arms.size()));
+        for (size_t i = 0; i < arms.size(); ++i) {
+            if (arms[i].isDefault) continue;
+            for (const auto& pat : arms[i].patterns) {
+                if (pat.resolvedTag >= 0) {
+                    sw->addCase(b.getInt32(static_cast<uint32_t>(pat.resolvedTag)), armBBs[i]);
+                }
+            }
+        }
+    } else {
+        llvm::Value* val = b.CreateLoad(subjSlot->getAllocatedType(), subjSlot, "match.val");
+        auto* intTy = llvm::cast<llvm::IntegerType>(val->getType());
+        llvm::SwitchInst* sw = b.CreateSwitch(val, defaultBB, static_cast<unsigned>(arms.size()));
+        for (size_t i = 0; i < arms.size(); ++i) {
+            if (arms[i].isDefault) continue;
+            for (const auto& pat : arms[i].patterns) {
+                if (subjectType.kind == SymbolKind::Enum) {
+                    sw->addCase(llvm::ConstantInt::get(intTy, static_cast<uint64_t>(pat.resolvedTag), !subjectType.isUnsigned), armBBs[i]);
+                } else if (pat.expr) {
+                    llvm::Value* pv = pat.expr->codeGen(ctx);
+                    if (auto* ci = llvm::dyn_cast_or_null<llvm::ConstantInt>(pv)) {
+                        sw->addCase(llvm::ConstantInt::get(intTy, ci->getZExtValue(), !subjectType.isUnsigned), armBBs[i]);
+                    }
+                }
+            }
+        }
+    }
+
+    for (size_t i = 0; i < arms.size(); ++i) {
+        b.SetInsertPoint(armBBs[i]);
+        ctx.pushCleanupScope();
+        if (!arms[i].isDefault && isTaggedEnumType(subjectType) && arms[i].patterns.size() == 1
+            && arms[i].patterns[0].isVariantBinding && arms[i].patterns[0].resolvedTag >= 0) {
+            const auto& pat = arms[i].patterns[0];
+            const auto& info = taggedEnumLayouts[subjectType.className];
+            const auto& variant = info.variants[static_cast<size_t>(pat.resolvedTag)];
+            llvm::StructType* enumTy = getTaggedEnumStructType(subjectType.className, ctx.context);
+            llvm::Value* payloadPtr = b.CreateStructGEP(enumTy, subjSlot, 1, "payload.ptr");
+            for (size_t f = 0; f < pat.bindings.size() && f < variant.fields.size(); ++f) {
+                if (pat.bindings[f] == "_") continue;
+                const TypeInfo& ftype = variant.fields[f].second;
+                llvm::Value* fptr = b.CreateStructGEP(variant.payloadStructTy, payloadPtr, static_cast<unsigned>(f), pat.bindings[f] + ".src");
+                llvm::Value* fval = takeOwned(loadValue(fptr, ftype, ctx), ftype, ctx);
+                llvm::AllocaInst* bslot = createEntryAlloca(ctx, fval->getType(), pat.bindings[f]);
+                b.CreateStore(fval, bslot);
+                if (SymbolInfo* sym = arms[i].bodyScope ? arms[i].bodyScope->lookupLocal(pat.bindings[f]) : nullptr) {
+                    sym->addr = bslot;
+                }
+                bindVariable(bslot, ftype, ctx);
+            }
+        }
+        if (arms[i].body) arms[i].body->codeGen(ctx);
+        if (b.GetInsertBlock()->hasTerminator()) {
+            ctx.cleanupStack.pop_back();
+        } else {
+            emitScopeCleanup(ctx);
+            b.CreateBr(afterBB);
+        }
+    }
+
+    b.SetInsertPoint(afterBB);
+    emitScopeCleanup(ctx);
+    return nullptr;
+}
+
 // ===== delete 语句 =====
 DeleteStmt::DeleteStmt(std::unique_ptr<Expr> target)
     : target(std::move(target)) {}

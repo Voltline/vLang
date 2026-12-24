@@ -1,0 +1,7 @@
+circle(2.5) true
+rect(3.0x4.0) false
+label(hi:12) true
+empty false
+color: G
+low low mid high 
+cmd: list

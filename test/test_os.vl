@@ -73,7 +73,7 @@ func signals() -> error {
     println(received.recv() == os.Signal.SIGUSR1);
     try os.kill(os.pid(), os.Signal.SIGINT);
     select {
-        case s = received.recv(): { println(s); }
+        case s = received.recv() { println(s); }
     }
     return nil;
 }

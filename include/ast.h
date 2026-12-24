@@ -166,12 +166,13 @@ struct ASTNode
     void reportError(const std::string& msg) const;
 };
 
-// 枚举成员定义
+// 枚举成员定义（无负载或带负载）
 struct EnumVariant
 {
     std::string name;
-    std::unique_ptr<Expr> valueExpr; // 可选显式取值表达式
-    int64_t value = 0;               // 语义分析计算后的整数值
+    std::unique_ptr<Expr> valueExpr; // 可选显式取值表达式（仅无负载枚举）
+    std::vector<std::pair<std::string, TypeInfo>> fields; // 负载字段（带负载枚举）
+    int64_t value = 0;               // 语义分析计算后的整数值或 tag 序号
     int lineno = 0;
     int column = 0;
 };
@@ -182,6 +183,7 @@ struct EnumDecl: public ASTNode
     std::string name;
     TypeInfo underlyingType; // 底层整数类型（默认 i32）
     std::vector<EnumVariant> variants;
+    bool hasPayload = false; // 是否包含带负载的变体
 
     EnumDecl(const std::string& name, TypeInfo underlyingType, std::vector<EnumVariant> variants);
     void print(int indent = 0) const override;
@@ -539,6 +541,39 @@ struct ForInStmt: public Stmt
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
+// match 语句的模式与分支
+struct MatchPattern
+{
+    bool isVariantBinding = false; // Circle(r) / Rect(w, h)
+    std::string variantName;
+    std::vector<std::string> bindings;
+    std::unique_ptr<Expr> expr;    // 单元变体名、整数或字符串字面量
+    int64_t resolvedTag = -1;      // 语义分析解析出的枚举 tag/值
+    int lineno = 0;
+    int column = 0;
+};
+
+struct MatchArm
+{
+    bool isDefault = false;
+    std::vector<MatchPattern> patterns;
+    std::unique_ptr<StmtList> body;
+    Scope* bodyScope = nullptr;
+    int lineno = 0;
+    int column = 0;
+};
+
+struct MatchStmt: public Stmt
+{
+    std::unique_ptr<Expr> subject;
+    TypeInfo subjectType;
+    std::vector<MatchArm> arms;
+
+    MatchStmt(std::unique_ptr<Expr> subject, std::vector<MatchArm> arms);
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
 // select case 类型
 enum class SelectCaseKind {
     Recv,    // case val = ch.recv(): { ... }
@@ -722,13 +757,14 @@ struct MethodCallExpr: public Expr
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
-// 结构体/联合体/枚举变体具名构造表达式: Vec3(x: 1.0, y: 2.0), mod.Vec3(x: 1.0)
+// 结构体/联合体/枚举变体具名构造表达式: Vec3(x: 1.0, y: 2.0), mod.Vec3(x: 1.0), Shape.Circle(radius: 1.0)
 struct StructInitExpr: public Expr
 {
-    std::unique_ptr<Expr> target; // 可为空（如 Vec3(...)），非空时为模块或枚举名（如 mod.Vec3(...)）
+    std::unique_ptr<Expr> target; // 可为空（如 Vec3(...)），非空时为模块或枚举名（如 mod.Vec3(...) / Shape.Circle(...)）
     std::string name;
     std::vector<std::pair<std::string, std::unique_ptr<Expr>>> fields;
     TypeInfo resolvedType;
+    int64_t resolvedVariantTag = -1; // >= 0 时表示带负载枚举变体构造
 
     StructInitExpr(std::unique_ptr<Expr> target, std::string name,
                    std::vector<std::pair<std::string, std::unique_ptr<Expr>>> fields);

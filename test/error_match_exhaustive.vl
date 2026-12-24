@@ -1,0 +1,19 @@
+// Phase 3 Step 5: match 穷举检查与缺少 default 报错
+
+enum Shape {
+    Circle(radius: f32),
+    Rect(w: f32, h: f32),
+    Empty,
+}
+
+func main() {
+    let s = Shape.Empty;
+    match s {
+        case Circle(r) { println(r); }
+    }
+
+    let n = 1;
+    match n {
+        case 1 { println("one"); }
+    }
+}

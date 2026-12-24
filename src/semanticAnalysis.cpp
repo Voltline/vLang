@@ -380,6 +380,40 @@ void SemanticAnalyzer::declareModule(Program& module)
         enumSymbols[enumDecl->name] = currentScope->lookupLocal(shortName);
         enumDecls[enumDecl->name] = enumDecl.get();
 
+        // 检查是否包含带负载的变体
+        enumDecl->hasPayload = std::any_of(enumDecl->variants.begin(), enumDecl->variants.end(),
+                                           [](const EnumVariant& v) { return !v.fields.empty(); });
+        if (enumDecl->hasPayload) {
+            TaggedEnumLayout tlayout;
+            tlayout.name = enumDecl->name;
+            uint32_t tag = 0;
+            std::set<std::string> seenVariants;
+            auto& vmap = enumVariantSymbols[enumDecl->name];
+            for (auto& v : enumDecl->variants) {
+                if (!seenVariants.insert(v.name).second) {
+                    reportErrorAt("语义分析", v.lineno, v.column, "枚举 " + shortName + " 成员重定义：" + v.name);
+                    continue;
+                }
+                if (v.valueExpr) {
+                    reportErrorAt("语义分析", v.lineno, v.column, "带负载的枚举不支持显式指定整数值：" + v.name);
+                }
+                v.value = static_cast<int64_t>(tag);
+                tlayout.variants.push_back({ v.name, tag, v.fields, nullptr });
+                if (v.fields.empty()) {
+                    SymbolInfo vinfo(SymbolKind::Enum, v.name);
+                    vinfo.className = enumDecl->name;
+                    vinfo.intBits = 32;
+                    vinfo.isConst = true;
+                    vinfo.hasConstValue = true;
+                    vinfo.constIntValue = static_cast<int64_t>(tag);
+                    vmap.emplace(v.name, std::move(vinfo));
+                }
+                tag += 1;
+            }
+            taggedEnumLayouts[enumDecl->name] = std::move(tlayout);
+            continue;
+        }
+
         std::set<std::string> seenVariants;
         int64_t nextVal = 0;
         std::vector<int64_t> validVals;
@@ -735,6 +769,20 @@ void SemanticAnalyzer::registerClass(ClassDecl& cls)
 void SemanticAnalyzer::resolveSignatures(Program& module)
 {
     enterModule(module);
+    for (auto& enumDecl : module.enums) {
+        if (!enumDecl->hasPayload) continue;
+        auto& tlayout = taggedEnumLayouts[enumDecl->name];
+        for (size_t i = 0; i < enumDecl->variants.size() && i < tlayout.variants.size(); ++i) {
+            for (size_t f = 0; f < enumDecl->variants[i].fields.size(); ++f) {
+                auto& ftype = enumDecl->variants[i].fields[f].second;
+                resolveType(*enumDecl, ftype);
+                if (ftype.kind == SymbolKind::Enum && ftype.className == enumDecl->name) {
+                    reportError(*enumDecl, "带负载的枚举不能按值包含自身：" + enumDecl->name + "（递归结构请使用 class）");
+                }
+                tlayout.variants[i].fields[f].second = ftype;
+            }
+        }
+    }
     for (auto& ext : module.externFuncs) {
         resolveParams(ext->params.get());
         resolveType(*ext, ext->returnType);
@@ -1310,6 +1358,8 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
         analyzeMultiAssign(*multiAssign);
     } else if (auto forIn = dynamic_cast<ForInStmt*>(&stmt)) {
         analyzeForIn(*forIn);
+    } else if (auto matchStmt = dynamic_cast<MatchStmt*>(&stmt)) {
+        analyzeMatch(*matchStmt);
     } else if (auto selectStmt = dynamic_cast<SelectStmt*>(&stmt)) {
         analyzeSelect(*selectStmt);
     }
@@ -1485,6 +1535,116 @@ void SemanticAnalyzer::analyzeMultiAssign(MultiAssignStmt& stmt)
 }
 
 // select { case val = ch.recv(): { ... } case ch.send(x): { ... } default: { ... } }
+void SemanticAnalyzer::analyzeMatch(MatchStmt& match)
+{
+    analyzeExpr(*match.subject);
+    match.subjectType = evaluateExprType(match.subject.get());
+    const TypeInfo& subj = match.subjectType;
+    const bool isTagged = isTaggedEnumType(subj);
+    const bool isPlainEnum = subj.kind == SymbolKind::Enum && !isTagged;
+    const bool isInt = subj.kind == SymbolKind::Int && subj.pointerLevel == 0;
+    const bool isStr = isStringType(subj);
+    if (!isTagged && !isPlainEnum && !isInt && !isStr && subj.kind != SymbolKind::Invalid) {
+        reportError(match, "match 仅支持枚举、整数与字符串类型，实际为 " + describeType(subj));
+    }
+
+    bool hasDefault = false;
+    std::set<std::string> coveredVariants;
+
+    for (auto& arm : match.arms) {
+        if (arm.isDefault) {
+            if (hasDefault) reportErrorAt("语义分析", arm.lineno, arm.column, "match 中只能有一个 default 分支");
+            hasDefault = true;
+            arm.bodyScope = enterScope();
+            analyzeStmts(arm.body.get());
+            exitScope();
+            continue;
+        }
+        arm.bodyScope = enterScope();
+        for (auto& pat : arm.patterns) {
+            if (isTagged) {
+                const auto& info = taggedEnumLayouts[subj.className];
+                std::string vname = pat.isVariantBinding ? pat.variantName : "";
+                if (!pat.isVariantBinding) {
+                    if (auto* id = dynamic_cast<IdentExpr*>(pat.expr.get())) vname = id->ident;
+                    else if (auto* ma = dynamic_cast<MemberAccessExpr*>(pat.expr.get())) vname = ma->member->ident;
+                }
+                auto vit = std::find_if(info.variants.begin(), info.variants.end(),
+                                        [&](const TaggedEnumVariantLayout& v) { return v.name == vname; });
+                if (vit == info.variants.end()) {
+                    reportErrorAt("语义分析", pat.lineno, pat.column, "枚举 " + subj.className + " 不存在变体：" + vname);
+                    continue;
+                }
+                pat.resolvedTag = static_cast<int64_t>(vit->tag);
+                coveredVariants.insert(vit->name);
+                if (pat.isVariantBinding) {
+                    if (pat.bindings.size() != vit->fields.size()) {
+                        reportErrorAt("语义分析", pat.lineno, pat.column,
+                                      "变体 " + vit->name + " 需要 " + std::to_string(vit->fields.size())
+                                      + " 个绑定，实际为 " + std::to_string(pat.bindings.size()) + " 个");
+                    } else if (arm.patterns.size() > 1) {
+                        for (const auto& bname : pat.bindings) {
+                            if (bname != "_") {
+                                reportErrorAt("语义分析", pat.lineno, pat.column,
+                                              "多模式分支中不能绑定具名变量（请使用 _ 忽略）：" + bname);
+                            }
+                        }
+                    } else {
+                        for (size_t f = 0; f < pat.bindings.size(); ++f) {
+                            if (pat.bindings[f] == "_") continue;
+                            declareVariable(match, pat.bindings[f], vit->fields[f].second);
+                        }
+                    }
+                } else if (!vit->fields.empty()) {
+                    reportErrorAt("语义分析", pat.lineno, pat.column,
+                                  "变体 " + vit->name + " 带有负载，请写作 " + vit->name + "(...) 解构");
+                }
+            } else if (isPlainEnum) {
+                if (pat.isVariantBinding) {
+                    reportErrorAt("语义分析", pat.lineno, pat.column, "无负载枚举变体不支持解构绑定：" + pat.variantName);
+                    continue;
+                }
+                std::string vname;
+                if (auto* id = dynamic_cast<IdentExpr*>(pat.expr.get())) vname = id->ident;
+                else if (auto* ma = dynamic_cast<MemberAccessExpr*>(pat.expr.get())) vname = ma->member->ident;
+                auto& vmap = enumVariantSymbols[subj.className];
+                auto vit = vmap.find(vname);
+                if (vit == vmap.end()) {
+                    reportErrorAt("语义分析", pat.lineno, pat.column, "枚举 " + subj.className + " 不存在成员：" + vname);
+                } else {
+                    pat.resolvedTag = vit->second.constIntValue;
+                    coveredVariants.insert(vname);
+                }
+            } else if (pat.expr) {
+                analyzeExpr(*pat.expr);
+                expectType(match, subj, pat.expr.get());
+            }
+        }
+        analyzeStmts(arm.body.get());
+        exitScope();
+    }
+
+    if ((isInt || isStr) && !hasDefault) {
+        reportError(match, "对整数或字符串做 match 必须包含 default 分支");
+    } else if ((isTagged || isPlainEnum) && !hasDefault) {
+        std::vector<std::string> missing;
+        if (isTagged) {
+            for (const auto& v : taggedEnumLayouts[subj.className].variants) {
+                if (!coveredVariants.count(v.name)) missing.push_back(v.name);
+            }
+        } else if (enumDecls.count(subj.className)) {
+            for (const auto& v : enumDecls[subj.className]->variants) {
+                if (!coveredVariants.count(v.name)) missing.push_back(v.name);
+            }
+        }
+        if (!missing.empty()) {
+            std::string list;
+            for (size_t i = 0; i < missing.size(); ++i) list += (i ? ", " : "") + missing[i];
+            reportError(match, "match 未穷举枚举 " + subj.className + " 的所有变体，缺少：" + list);
+        }
+    }
+}
+
 void SemanticAnalyzer::analyzeSelect(SelectStmt& select)
 {
     bool hasDefault = false;
@@ -2079,6 +2239,52 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
             }
         }
     } else if (auto sinit = dynamic_cast<StructInitExpr*>(&expr)) {
+        // 先检查是否为带负载枚举变体构造: Shape.Circle(radius: 1.0) 或 mod.Shape.Circle(radius: 1.0)
+        SymbolInfo* enumSym = nullptr;
+        if (sinit->target) {
+            if (auto* tid = dynamic_cast<IdentExpr*>(sinit->target.get())) {
+                if (SymbolInfo* s = currentScope->lookup(tid->ident); s && s->kind == SymbolKind::Enum
+                    && enumSymbols.count(s->className) && enumSymbols[s->className] == s) {
+                    enumSym = s;
+                }
+            } else if (auto* inner = dynamic_cast<MemberAccessExpr*>(sinit->target.get())) {
+                if (SymbolInfo* s = moduleMember(inner->target.get(), inner->member->ident); s && s->kind == SymbolKind::Enum) {
+                    enumSym = s;
+                }
+            }
+        }
+        if (enumSym && taggedEnumLayouts.count(enumSym->className)) {
+            sinit->resolvedType = TypeInfo{ SymbolKind::Enum, {}, 0, false, enumSym->className };
+            const auto& info = taggedEnumLayouts[enumSym->className];
+            auto vit = std::find_if(info.variants.begin(), info.variants.end(),
+                                    [&](const TaggedEnumVariantLayout& v) { return v.name == sinit->name; });
+            if (vit == info.variants.end()) {
+                for (auto& [fn, fe] : sinit->fields) { (void)fn; if (fe) analyzeExpr(*fe); }
+                reportError(*sinit, "枚举 " + enumSym->className + " 不存在变体：" + sinit->name);
+            } else {
+                sinit->resolvedVariantTag = static_cast<int64_t>(vit->tag);
+                std::set<std::string> seenFields;
+                for (auto& [fn, fe] : sinit->fields) {
+                    if (fe) analyzeExpr(*fe);
+                    if (!seenFields.insert(fn).second) {
+                        reportError(*sinit, "枚举变体 " + vit->name + " 构造中字段重复：" + fn);
+                        continue;
+                    }
+                    auto fit = std::find_if(vit->fields.begin(), vit->fields.end(), [&](const auto& f) { return f.first == fn; });
+                    if (fit == vit->fields.end()) {
+                        reportError(*sinit, "枚举变体 " + vit->name + " 不存在字段：" + fn);
+                    } else if (fe) {
+                        expectType(*fe, fit->second, fe.get());
+                    }
+                }
+                for (const auto& [reqName, reqType] : vit->fields) {
+                    (void)reqType;
+                    if (!seenFields.count(reqName)) {
+                        reportError(*sinit, "枚举变体 " + vit->name + " 缺少必需字段：" + reqName);
+                    }
+                }
+            }
+        } else {
         SymbolInfo* sym = nullptr;
         if (sinit->target) {
             sym = moduleMember(sinit->target.get(), sinit->name);
@@ -2116,6 +2322,7 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
                     expectType(*fe, fit->second, fe.get());
                 }
             }
+        }
         }
     } else if (auto castExpr = dynamic_cast<CastExpr*>(&expr)) {
         resolveType(*castExpr, castExpr->targetType);

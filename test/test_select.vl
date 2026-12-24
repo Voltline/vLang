@@ -4,10 +4,10 @@ func main() {
     ch1.send(42);
 
     select {
-        case v = ch1.recv(): {
+        case v = ch1.recv() {
             println(v);
         }
-        default: {
+        default {
             println(0);
         }
     };
@@ -16,10 +16,10 @@ func main() {
     let ch2: channel<int, 4>;
 
     select {
-        case v = ch2.recv(): {
+        case v = ch2.recv() {
             println(v);
         }
-        default: {
+        default {
             println(-1);
         }
     };
@@ -28,10 +28,10 @@ func main() {
     let ch3: channel<int, 2>;
 
     select {
-        case ch3.send(100): {
+        case ch3.send(100) {
             println(100);
         }
-        default: {
+        default {
             println(-2);
         }
     };
@@ -47,13 +47,13 @@ func main() {
     chB.send(20);
 
     select {
-        case a = chA.recv(): {
+        case a = chA.recv() {
             println(a);
         }
-        case b = chB.recv(): {
+        case b = chB.recv() {
             println(b);
         }
-        default: {
+        default {
             println(-3);
         }
     };
@@ -63,10 +63,10 @@ func main() {
     ch4.send(77);
 
     select {
-        case ch4.send(88): {
+        case ch4.send(88) {
             println(88);
         }
-        default: {
+        default {
             println(-4);
         }
     };

@@ -176,6 +176,10 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
     std::pair<std::string, std::unique_ptr<Expr>>* namedArg;
     SelectCase* selectCase;
     std::vector<std::unique_ptr<SelectCase>>* selectCaseList;
+    MatchPattern* matchPattern;
+    std::vector<MatchPattern>* matchPatternList;
+    MatchArm* matchArm;
+    std::vector<MatchArm>* matchArmList;
 }
 
 %debug
@@ -218,6 +222,11 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %type <nestedFuncStmt> nested_func_stmt
 %type <selectCase> select_case
 %type <selectCaseList> select_case_list
+%type <stmt> match_stmt
+%type <matchArm> match_arm
+%type <matchArmList> match_arm_list
+%type <matchPattern> match_pattern
+%type <matchPatternList> match_pattern_list
 
 %type <expr> expr
 %type <format> fstring_parts
@@ -236,7 +245,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %token <num> CHAR_LITERAL
 %token <ident> IDENT
 
-%token FUNC EXTERN LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT CASE DEFAULT
+%token FUNC EXTERN LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT MATCH_KW CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE SIZEOF_KW ALIGNOF_KW OFFSETOF_KW
 %token VECTOR MAP DEQUE QUEUE CHANNEL SPAN_KW SPAWN IN WEAK
 %token FSTR_BEGIN FSTR_OPEN FSTR_CLOSE FSTR_END
@@ -494,13 +503,23 @@ enum_def
 enum_variant
     : IDENT
     {
-        $$ = new EnumVariant{ *$1, nullptr, 0, @1.first_line, @1.first_column };
+        $$ = new EnumVariant{ *$1, nullptr, {}, 0, @1.first_line, @1.first_column };
         delete $1;
     }
     | IDENT ASSIGN expr
     {
-        $$ = new EnumVariant{ *$1, std::unique_ptr<Expr>($3), 0, @1.first_line, @1.first_column };
+        $$ = new EnumVariant{ *$1, std::unique_ptr<Expr>($3), {}, 0, @1.first_line, @1.first_column };
         delete $1;
+    }
+    | IDENT LPAREN param_list opt_comma RPAREN
+    {
+        std::vector<std::pair<std::string, TypeInfo>> fields;
+        for (const auto& p : $3->params) {
+            fields.emplace_back(p->ident, p->type);
+        }
+        $$ = new EnumVariant{ *$1, nullptr, std::move(fields), 0, @1.first_line, @1.first_column };
+        delete $1;
+        delete $3;
     }
     ;
 
@@ -737,7 +756,7 @@ param_list:
     ;
 
 block_stmt:
-    if_stmt | while_stmt | for_stmt | for_in_stmt
+    if_stmt | while_stmt | for_stmt | for_in_stmt | match_stmt
     | SELECT LBRACE select_case_list RBRACE
     {
         $$ = new SelectStmt(std::move(*$3));
@@ -1054,41 +1073,150 @@ select_case_list:
     }
     ;
 
-select_case:
-    CASE IDENT ASSIGN expr COLON LBRACE stmt_list RBRACE
+match_stmt:
+    MATCH_KW expr LBRACE match_arm_list RBRACE
     {
-        /* case val = ch.recv(): { ... } */
+        $$ = at(@1, new MatchStmt(std::unique_ptr<Expr>($2), std::move(*$4)));
+        delete $4;
+    }
+    ;
+
+match_arm_list:
+    match_arm
+    {
+        $$ = new std::vector<MatchArm>();
+        $$->push_back(std::move(*$1));
+        delete $1;
+    }
+    | match_arm_list match_arm
+    {
+        $$ = $1;
+        $$->push_back(std::move(*$2));
+        delete $2;
+    }
+    ;
+
+match_arm:
+    CASE match_pattern_list LBRACE stmt_list RBRACE
+    {
+        $$ = new MatchArm{ false, std::move(*$2), std::unique_ptr<StmtList>($4), nullptr, @1.first_line, @1.first_column };
+        delete $2;
+    }
+    | DEFAULT LBRACE stmt_list RBRACE
+    {
+        $$ = new MatchArm{ true, {}, std::unique_ptr<StmtList>($3), nullptr, @1.first_line, @1.first_column };
+    }
+    ;
+
+match_pattern_list:
+    match_pattern
+    {
+        $$ = new std::vector<MatchPattern>();
+        $$->push_back(std::move(*$1));
+        delete $1;
+    }
+    | match_pattern_list COMMA match_pattern
+    {
+        $$ = $1;
+        $$->push_back(std::move(*$3));
+        delete $3;
+    }
+    ;
+
+match_pattern:
+    expr
+    {
+        if (auto* call = dynamic_cast<FuncCallExpr*>($1)) {
+            std::vector<std::string> bindings;
+            bool allIdents = true;
+            if (call->args) {
+                for (const auto& a : call->args->args) {
+                    if (auto* id = dynamic_cast<IdentExpr*>(a.get())) bindings.push_back(id->ident);
+                    else { allIdents = false; break; }
+                }
+            }
+            if (allIdents && !bindings.empty()) {
+                $$ = new MatchPattern{ true, call->name->ident, std::move(bindings), nullptr, -1, @1.first_line, @1.first_column };
+                delete $1;
+            } else {
+                $$ = new MatchPattern{ false, "", {}, std::unique_ptr<Expr>($1), -1, @1.first_line, @1.first_column };
+            }
+        } else {
+            $$ = new MatchPattern{ false, "", {}, std::unique_ptr<Expr>($1), -1, @1.first_line, @1.first_column };
+        }
+    }
+    ;
+
+select_case:
+    CASE IDENT ASSIGN expr LBRACE stmt_list RBRACE
+    {
+        /* case val = ch.recv() { ... } */
         auto* call = dynamic_cast<MethodCallExpr*>($4);
         if (!call || call->method->ident != "recv" || call->args) {
-            reportErrorAt("语法分析", @4.first_line, @4.first_column, "select 的接收分支应写作 case v = ch.recv(): { ... }");
+            reportErrorAt("语法分析", @4.first_line, @4.first_column, "select 的接收分支应写作 case v = ch.recv() { ... }");
             YYERROR;
         }
         $$ = new SelectCase();
         $$->kind = SelectCaseKind::Recv;
         $$->recvVarName = *$2;
         $$->channel = std::move(call->target);
+        $$->body = std::unique_ptr<StmtList>($6);
+        delete $2;
+        delete $4;
+    }
+    | CASE IDENT ASSIGN expr COLON LBRACE stmt_list RBRACE
+    {
+        reportErrorSpan("语法分析", @5.first_line, @5.first_column, @5.last_line, @5.last_column,
+                        "select 分支不再使用冒号，请去掉 ':'", "");
+        auto* call = dynamic_cast<MethodCallExpr*>($4);
+        $$ = new SelectCase();
+        $$->kind = SelectCaseKind::Recv;
+        $$->recvVarName = *$2;
+        if (call) $$->channel = std::move(call->target);
         $$->body = std::unique_ptr<StmtList>($7);
         delete $2;
         delete $4;
     }
-    | CASE expr COLON LBRACE stmt_list RBRACE
+    | CASE expr LBRACE stmt_list RBRACE
     {
-        /* case ch.send(expr): { ... } */
+        /* case ch.send(expr) { ... } */
         auto* call = dynamic_cast<MethodCallExpr*>($2);
         if (!call || call->method->ident != "send" || !call->args || call->args->args.size() != 1) {
-            reportErrorAt("语法分析", @2.first_line, @2.first_column, "select 的发送分支应写作 case ch.send(x): { ... }");
+            reportErrorAt("语法分析", @2.first_line, @2.first_column, "select 的发送分支应写作 case ch.send(x) { ... }");
             YYERROR;
         }
         $$ = new SelectCase();
         $$->kind = SelectCaseKind::Send;
         $$->channel = std::move(call->target);
         $$->sendValue = std::move(call->args->args[0]);
+        $$->body = std::unique_ptr<StmtList>($4);
+        delete $2;
+    }
+    | CASE expr COLON LBRACE stmt_list RBRACE
+    {
+        reportErrorSpan("语法分析", @3.first_line, @3.first_column, @3.last_line, @3.last_column,
+                        "select 分支不再使用冒号，请去掉 ':'", "");
+        auto* call = dynamic_cast<MethodCallExpr*>($2);
+        $$ = new SelectCase();
+        $$->kind = SelectCaseKind::Send;
+        if (call && call->args && !call->args->args.empty()) {
+            $$->channel = std::move(call->target);
+            $$->sendValue = std::move(call->args->args[0]);
+        }
         $$->body = std::unique_ptr<StmtList>($5);
         delete $2;
     }
+    | DEFAULT LBRACE stmt_list RBRACE
+    {
+        /* default { ... } */
+        $$ = new SelectCase();
+        $$->kind = SelectCaseKind::Default;
+        $$->body = std::unique_ptr<StmtList>($3);
+    }
     | DEFAULT COLON LBRACE stmt_list RBRACE
     {
-        /* default: { ... } */
+        reportErrorSpan("语法分析", @2.first_line, @2.first_column, @2.last_line, @2.last_column,
+                        "select 的 default 分支不再使用冒号，请去掉 ':'", "");
         $$ = new SelectCase();
         $$->kind = SelectCaseKind::Default;
         $$->body = std::unique_ptr<StmtList>($4);

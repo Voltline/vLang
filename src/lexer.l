@@ -105,6 +105,7 @@ ident {letter}({letter}|[0-9])*
 "enum"      { updateLocationAndColumn(); return ENUM; }
 "import"    { updateLocationAndColumn(); return IMPORT; }
 "select"    { updateLocationAndColumn(); return SELECT; }
+"match"     { updateLocationAndColumn(); return MATCH_KW; }
 "case"      { updateLocationAndColumn(); return CASE; }
 "default"   { updateLocationAndColumn(); return DEFAULT; }
 "return"    { updateLocationAndColumn(); return RETURN; }

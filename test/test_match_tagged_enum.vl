@@ -1,0 +1,66 @@
+// Phase 3 Step 5: 带负载枚举（Tagged Enum）、受管负载 RC 与 match 语句
+
+enum Shape {
+    Circle(radius: f32),
+    Rect(w: f32, h: f32),
+    Label(text: string, size: int),
+    Empty,
+}
+
+enum Color { Red, Green, Blue }
+
+func describe(s: Shape) -> string {
+    match s {
+        case Circle(r) { return f"circle({r:.1f})"; }
+        case Rect(w, h) { return f"rect({w:.1f}x{h:.1f})"; }
+        case Label(t, n) { return f"label({t}:{n})"; }
+        case Empty { return "empty"; }
+    }
+    return "";
+}
+
+func is_blank(s: Shape) -> bool {
+    match s {
+        case Empty, Rect(_, _) { return false; }
+        default { return true; }
+    }
+    return false;
+}
+
+func main() {
+    let shapes: vector<Shape> = [
+        Shape.Circle(radius: 2.5),
+        Shape.Rect(w: 3.0, h: 4.0),
+        Shape.Label(text: "hi", size: 12),
+        Shape.Empty,
+    ];
+    for s in shapes {
+        println(describe(s), is_blank(s));
+    }
+
+    // 无负载 enum match
+    let c = Color.Green;
+    match c {
+        case Red { println("color: R"); }
+        case Green { println("color: G"); }
+        case Blue { println("color: B"); }
+    }
+
+    // 整数 match（多模式 + default）
+    for (let i = 0; i < 4; i += 1) {
+        match i {
+            case 0, 1 { print("low "); }
+            case 2 { print("mid "); }
+            default { print("high "); }
+        }
+    }
+    println("");
+
+    // 字符串 match
+    let cmd = "ls";
+    match cmd {
+        case "cd" { println("cmd: cd"); }
+        case "ls", "dir" { println("cmd: list"); }
+        default { println("cmd: other"); }
+    }
+}

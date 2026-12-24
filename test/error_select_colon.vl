@@ -1,0 +1,9 @@
+// Phase 3 Step 5: select 冒号旧写法报错与 Fix-It
+
+func main() {
+    let ch: channel<int, 1>;
+    select {
+        case v = ch.recv(): { println(v); }
+        default: { println(0); }
+    }
+}

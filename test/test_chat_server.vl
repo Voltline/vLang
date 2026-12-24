@@ -25,7 +25,7 @@ func main() {
         let n = 0;
         while (1 == 1) {
             select {
-                case new_fd = join_ch.recv(): {
+                case new_fd = join_ch.recv() {
                     if (n == 0) { fd0 = new_fd; }
                     else { if (n == 1) { fd1 = new_fd; }
                     else { if (n == 2) { fd2 = new_fd; }
@@ -43,7 +43,7 @@ func main() {
                     let notice = f"[Server] User #{n} joined the chat.";
                     msg_ch.send(notice);
                 }
-                case msg = msg_ch.recv(): {
+                case msg = msg_ch.recv() {
                     if (n > 0) { net.tcp_send(fd0, msg); };
                     if (n > 1) { net.tcp_send(fd1, msg); };
                     if (n > 2) { net.tcp_send(fd2, msg); };
@@ -55,7 +55,7 @@ func main() {
                     if (n > 8) { net.tcp_send(fd8, msg); };
                     if (n > 9) { net.tcp_send(fd9, msg); };
                 }
-                default: {
+                default {
                     std.sleep_ms(5);
                 }
             };

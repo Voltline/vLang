@@ -1,0 +1,2 @@
+match 未穷举枚举 Shape 的所有变体，缺少：Rect, Empty
+对整数或字符串做 match 必须包含 default 分支
