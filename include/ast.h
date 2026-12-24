@@ -349,6 +349,8 @@ struct Func: public Stmt
     bool isExportC = false;
     std::string sectionName;
     std::string linkName;
+    // 泛型函数的类型参数：className 为参数名，typeParams[0]（若有）为约束；为空表示普通函数
+    std::vector<TypeInfo> typeParams;
 
     Func(std::unique_ptr<IdentExpr> name, std::unique_ptr<ParamList> params, std::unique_ptr<StmtList> stmts, std::unique_ptr<Expr> return_value, TypeInfo returnType = TypeInfo{ SymbolKind::Int, {} });
 
@@ -777,6 +779,7 @@ struct MethodCallExpr: public Expr
     std::unique_ptr<IdentExpr> method;
     std::unique_ptr<ArgList> args; // Nullable
     SymbolInfo* function = nullptr; // target 为模块名时，指向被调用的函数
+    std::vector<TypeInfo> typeArgs; // 显式给出的类型实参：utils.max<i64>(a, b)
     std::unique_ptr<Expr> fieldCallee; // 调用存放在字段中的函数值时，指向该字段（此时 target 为空）
 
     MethodCallExpr(std::unique_ptr<Expr> target, std::unique_ptr<IdentExpr> method, std::unique_ptr<ArgList> args);
@@ -882,6 +885,7 @@ struct FuncCallExpr: public Expr
 {
     std::unique_ptr<IdentExpr> name;
     std::unique_ptr<ArgList> args; // Nullable
+    std::vector<TypeInfo> typeArgs; // 显式给出的类型实参：max<i64>(a, b)
 
     FuncCallExpr(std::unique_ptr<IdentExpr> name, std::unique_ptr<ArgList> args);
 

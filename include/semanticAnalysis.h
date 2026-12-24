@@ -8,6 +8,9 @@
 #include "symbol.h"
 #include "ast.h"
 
+// 由 main.cpp 提供：重新解析一段源码，用于泛型实例化
+std::unique_ptr<Program> parseSnippet(int fileId, const std::string& text);
+
 class SemanticAnalyzer
 {
 public:
@@ -58,6 +61,23 @@ private:
     bool isShareable(const TypeInfo& type, std::string& why);
     bool isShareableClass(const std::string& className, std::string& why);
     std::unordered_map<std::string, std::pair<bool, std::string>> shareableClasses; // 类名 → (可共享, 原因)
+    // ===== 泛型 =====
+    // 一个泛型函数的实例：重新解析模板的源码得到，在带类型别名的作用域中分析
+    struct FuncInstance {
+        std::unique_ptr<Func> func;
+        Program* module;
+        Scope* scope;
+        int callFile, callLine, callColumn; // 第一次实例化它的调用位置
+    };
+    std::unordered_map<const Func*, Program*> genericModules; // 泛型函数 → 所属源文件
+    std::map<std::string, SymbolInfo*> funcInstances;         // 模板与类型实参 → 实例的符号
+    std::vector<FuncInstance> pendingInstances;              // 待分析函数体的实例
+    static bool isGenericFunc(const SymbolInfo* symbol);
+    SymbolInfo* analyzeGenericCall(const ASTNode& call, const std::string& name, SymbolInfo& generic,
+                                   ArgList* args, std::vector<TypeInfo>& explicitArgs);
+    SymbolInfo* instantiateFunc(const ASTNode& node, SymbolInfo& generic, const std::vector<TypeInfo>& typeArgs);
+    Scope* createInstanceScope(Scope* moduleScope, const std::vector<TypeInfo>& params, const std::vector<TypeInfo>& args);
+    void analyzeInstances();
     const Expr* leadingSuper = nullptr; // 当前构造函数开头的 super(...)
     Scope* classScope = nullptr; // 当前类的字段作用域
 

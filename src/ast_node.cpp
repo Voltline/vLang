@@ -139,11 +139,15 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
     forEachClass([&](const ClassDecl& cls) { cls.declareType(ctx); });
     forEachClass([&](const ClassDecl& cls) { cls.declareMembers(ctx); });
     for (auto* unit : units) {
-        for (const auto& function : unit->functions) function->declare(ctx);
+        for (const auto& function : unit->functions) {
+            if (function->typeParams.empty()) function->declare(ctx); // 泛型函数只生成实例
+        }
     }
     forEachClass([&](const ClassDecl& cls) { cls.codeGen(ctx); });
     for (auto* unit : units) {
-        for (const auto& function : unit->functions) function->codeGen(ctx);
+        for (const auto& function : unit->functions) {
+            if (function->typeParams.empty()) function->codeGen(ctx);
+        }
     }
 
     // C 入口 main(int argc, char** argv)

@@ -219,7 +219,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %type <stmt> while_stmt
 %type <stmt> for_stmt
 %type <stmt> for_in_stmt
-%type <nestedFuncStmt> nested_func_stmt
+%type <nestedFuncStmt> nested_func_stmt generic_func
 %type <selectCase> select_case
 %type <selectCaseList> select_case_list
 %type <stmt> match_stmt
@@ -237,13 +237,16 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %type <dims> dim_list
 %type <typeInfo> type_info qualified_type
 %type <typeInfo> base_type scalar_type
-%type <typeList> type_list opt_type_list
+%type <typeList> type_list opt_type_list type_param_list
+%type <typeInfo> type_param
+%type <ident> generic_name
 
 %token <num> NUMBER
 %token <fnum> FLOATNUMBER
 %token <strval> STRING_LITERAL FSTR_TEXT FSTR_SPEC
 %token <num> CHAR_LITERAL
 %token <ident> IDENT
+%token <ident> GENERIC_IDENT /* 紧跟类型实参的名字 */
 %token <ident> SYNC_KW /* atomic mutex rwlock condvar once cancel_token */
 
 %token FUNC EXTERN EXPORT_KW AT_SECTION AT_LINK_NAME ELLIPSIS LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT MATCH_KW CASE DEFAULT
@@ -710,6 +713,10 @@ func:
     {
         $$ = $1;
     }
+    | generic_func
+    {
+        $$ = $1;
+    }
     | EXPORT_KW STRING_LITERAL func
     {
         if (*$2 != "C") reportErrorAt("语法分析", @2.first_line, @2.first_column, "只支持 export \"C\"");
@@ -727,6 +734,61 @@ func:
     {
         $$ = $5;
         $$->linkName = *$3;
+        delete $3;
+    }
+    ;
+
+generic_func:
+    FUNC GENERIC_IDENT LT type_param_list GT LPAREN opt_params RPAREN opt_return_type LBRACE stmt_list RBRACE
+    {
+        /* func max<T>(a: T, b: T) -> T { ... }：按调用时的类型实参实例化 */
+        $$ = at(@$, new Func(std::make_unique<IdentExpr>(*$2), std::unique_ptr<ParamList>($7), std::unique_ptr<StmtList>($11), nullptr, *$9));
+        $$->typeParams = std::move(*$4);
+        delete $2;
+        delete $4;
+        delete $9;
+    }
+    ;
+
+type_param_list:
+    type_param
+    {
+        $$ = new std::vector<TypeInfo>{ *$1 };
+        delete $1;
+    }
+    | type_param_list COMMA type_param
+    {
+        $$ = $1;
+        $$->push_back(*$3);
+        delete $3;
+    }
+    ;
+
+type_param:
+    IDENT
+    {
+        $$ = new TypeInfo{ SymbolKind::Class, {}, 1, false, *$1 };
+        delete $1;
+    }
+    | IDENT COLON type_info
+    {
+        /* T: Shape：类型实参必须实现接口 Shape */
+        $$ = new TypeInfo{ SymbolKind::Class, {}, 1, false, *$1 };
+        $$->typeParams.push_back(*$3);
+        delete $1;
+        delete $3;
+    }
+    ;
+
+generic_name:
+    GENERIC_IDENT
+    {
+        $$ = $1;
+    }
+    | dotted_name DOT GENERIC_IDENT
+    {
+        $$ = $1;
+        *$$ += "." + *$3;
         delete $3;
     }
     ;
@@ -1402,6 +1464,25 @@ expr:
         $$ = at(@3, new ArraySubscriptExpr(std::unique_ptr<Expr>($1), std::move(*$3)));
         delete $3;
     }
+    | expr DOT GENERIC_IDENT LT type_list GT LPAREN opt_args RPAREN %prec DOT
+    {
+        /* 模块中的泛型函数：utils.max<i64>(a, b) */
+        auto* call = new MethodCallExpr(std::unique_ptr<Expr>($1), std::unique_ptr<IdentExpr>(at(@3, new IdentExpr(*$3))),
+                                        std::unique_ptr<ArgList>($8));
+        call->typeArgs = std::move(*$5);
+        $$ = at(@2, call);
+        delete $3;
+        delete $5;
+    }
+    | GENERIC_IDENT LT type_list GT LPAREN opt_args RPAREN
+    {
+        /* 显式给出类型实参的泛型函数调用：max<i64>(a, b) */
+        auto* call = new FuncCallExpr(std::unique_ptr<IdentExpr>(at(@1, new IdentExpr(*$1))), std::unique_ptr<ArgList>($6));
+        call->typeArgs = std::move(*$3);
+        $$ = at(@1, call);
+        delete $1;
+        delete $3;
+    }
     | expr LPAREN opt_args RPAREN
     {
         std::unique_ptr<ArgList> args($3);
@@ -1729,6 +1810,14 @@ base_type:
     scalar_type   { $$ = $1; }
     | VOIDSIGN    { $$ = new TypeInfo(makeType(SymbolKind::Invalid)); $$->isVoid = true; }
     | STRINGSIGN  { $$ = new TypeInfo(makeType(SymbolKind::String)); }
+    | generic_name LT type_list GT
+    {
+        /* 泛型类型的实例：Box<int>；语义分析时实例化 */
+        $$ = new TypeInfo{ SymbolKind::Class, {}, 1, false, *$1 };
+        $$->typeParams = std::move(*$3);
+        delete $1;
+        delete $3;
+    }
     | dotted_name
     {
         /* 类类型的值是对象引用，可以为 nil */

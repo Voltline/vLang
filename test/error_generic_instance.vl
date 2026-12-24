@@ -1,0 +1,7 @@
+func size<T>(x: T) -> int {
+    return x.len();
+}
+func main() {
+    println(size("abc"));
+    println(size(5));
+}

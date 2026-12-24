@@ -1,0 +1,2 @@
+func pick<T>(n: int) -> T { let v: T; return v; }
+func main() { let x = pick(1); }

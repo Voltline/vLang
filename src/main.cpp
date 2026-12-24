@@ -192,7 +192,7 @@ std::unique_ptr<Program> parseFile(const std::string& path)
 
 std::unique_ptr<Program> parseText(const std::string& name, const char* text)
 {
-    addBuiltinSource(name);
+    addBuiltinSource(name, text);
     rootProgram = nullptr;
     scanText(text);
     yyparse();
@@ -297,6 +297,23 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
 }
 
 } // namespace
+
+// 重新解析某个文件中的一段源码（泛型实例化）；节点的行列号和文件与原文一致
+std::unique_ptr<Program> parseSnippet(int fileId, const std::string& text)
+{
+    const int savedFile = currentFileId;
+    const bool savedPrelude = usesPrelude;
+    currentFileId = fileId;
+    rootProgram = nullptr;
+    scanText(text.c_str());
+    yyparse();
+    std::unique_ptr<Program> program(rootProgram);
+    rootProgram = nullptr;
+    currentFileId = savedFile;
+    usesPrelude = savedPrelude;
+    return program;
+}
+
 
 int main(int argc, const char* argv[])
 {

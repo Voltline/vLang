@@ -83,9 +83,27 @@ void printSourceContext(const std::vector<std::string>& lines,
     }
 }
 
+struct ErrorContext {
+    int fileId, line, column;
+    std::string msg;
+};
+std::vector<ErrorContext> gContexts;
+
 void printMessage(int fileId, const char* severityText, const char* severityColor,
                   const std::string& category, int lineno, int column, int endLine, int endCol,
-                  const std::string& msg, const std::string& fixit = "")
+                  const std::string& msg, const std::string& fixit = "");
+
+// 错误之后由内到外列出上下文
+void printContexts()
+{
+    for (auto it = gContexts.rbegin(); it != gContexts.rend(); ++it) {
+        printMessage(it->fileId, "note", "\033[1;36m", "", it->line, it->column, it->line, it->column, it->msg);
+    }
+}
+
+void printMessage(int fileId, const char* severityText, const char* severityColor,
+                  const std::string& category, int lineno, int column, int endLine, int endCol,
+                  const std::string& msg, const std::string& fixit)
 {
     const SourceFile& file = sourceFile(fileId);
     const int safeLine = std::max(lineno, 1);
@@ -98,6 +116,7 @@ void printMessage(int fileId, const char* severityText, const char* severityColo
     }
     std::cerr << msg << '\n';
     printSourceContext(file.lines, safeLine, safeCol, endLine, endCol, severityColor, fixit);
+    if (std::string(severityText) == "error") printContexts();
 }
 
 bool checkErrorLimit()
@@ -146,10 +165,43 @@ bool loadSourceFile(const std::string& filename)
     return true;
 }
 
-void addBuiltinSource(const std::string& name)
+void addBuiltinSource(const std::string& name, const char* text)
 {
     gFiles.push_back({ name, {} });
     currentFileId = static_cast<int>(gFiles.size()) - 1;
+    if (!text) return;
+    std::string line;
+    for (const char* p = text; *p; ++p) {
+        if (*p == '\n') { gFiles.back().lines.push_back(line); line.clear(); }
+        else line += *p;
+    }
+    if (!line.empty()) gFiles.back().lines.push_back(line);
+}
+
+std::string paddedSourceRange(int fileId, int l1, int c1, int l2, int c2)
+{
+    const auto& lines = sourceFile(fileId).lines;
+    if (l1 < 1 || l2 > static_cast<int>(lines.size()) || l2 < l1) return "";
+    std::string out(static_cast<size_t>(l1 - 1), '\n');
+    for (int l = l1; l <= l2; ++l) {
+        const std::string& text = lines[static_cast<size_t>(l - 1)];
+        const size_t from = l == l1 ? static_cast<size_t>(c1 - 1) : 0;
+        const size_t to = l == l2 ? std::min(text.size(), static_cast<size_t>(c2)) : text.size();
+        if (l == l1) out += std::string(from, ' ');
+        if (from < to) out += text.substr(from, to - from);
+        out += '\n';
+    }
+    return out;
+}
+
+void pushErrorContext(int fileId, int line, int column, const std::string& msg)
+{
+    gContexts.push_back({ fileId, line, column, msg });
+}
+
+void popErrorContext()
+{
+    if (!gContexts.empty()) gContexts.pop_back();
 }
 
 const std::string& currentSourceFile()

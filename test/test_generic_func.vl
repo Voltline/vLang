@@ -1,0 +1,52 @@
+// 泛型函数：从实参推断类型参数、显式类型实参、递归、多返回值、跨模块
+import modules.generic.twice;
+
+func max<T>(a: T, b: T) -> T {
+    if (a > b) { return a; }
+    return b;
+}
+
+func first<T>(items: vector<T>) -> T {
+    return items[0];
+}
+
+func swap<A, B>(a: A, b: B) -> (B, A) {
+    return b, a;
+}
+
+func countdown<T>(n: T) -> T {
+    if (n <= 0) { return n; }
+    return countdown(n - 1) + 1;
+}
+
+func make<T>(n: int) -> vector<T> {
+    let v: vector<T>;
+    for (let i = 0; i < n; i += 1) {
+        let x: T;
+        v.push(x);
+    }
+    return v;
+}
+
+class Box {
+    let v: int;
+    Box(v: int) { this.v = v; }
+}
+
+func larger(a: Box, b: Box) -> Box {
+    if (max(a.v, b.v) == a.v) { return a; }
+    return b;
+}
+
+func main() {
+    println(max(3, 7), max(2.5, 1.5), max("pear", "apple"));
+    println(max<i64>(1, 2), max<u8>(200, 100));
+    println(first(["x", "y"]), first([4, 5]));
+    let s, n = swap(1, "one");
+    println(s, n);
+    println(countdown(5));
+    println(make<string>(3).len(), make<float>(2)[1]);
+    let boxes = make<Box>(2);
+    println(boxes[0] == nil, larger(new Box(1), new Box(9)).v);
+    println(twice.helper(), twice.twice(1.5), twice.twice("ab"), twice.twice<i64>(4));
+}

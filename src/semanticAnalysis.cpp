@@ -177,6 +177,7 @@ void SemanticAnalyzer::analyze(Program& program)
     registerClasses(modules);
     for (auto* module : modules) resolveSignatures(*module);
     for (auto* module : modules) analyzeModule(*module);
+    analyzeInstances();
     resolveIndirectCaptures();
     for (const auto& use : functionUses) {
         if (!use.function->captures.empty()) {
@@ -535,6 +536,14 @@ void SemanticAnalyzer::declareModule(Program& module)
         const std::string& name = func->name->ident;
         func->scope = currentScope;
         if (isTaken(*func, name, "函数 ")) continue;
+        if (!func->typeParams.empty()) {
+            genericModules[func.get()] = &module;
+            if (func->isExportC || !func->linkName.empty()) reportError(*func, "泛型函数不能使用 export \"C\" 或 @link_name");
+            std::set<std::string> seen;
+            for (const auto& param : func->typeParams) {
+                if (!seen.insert(param.className).second) reportError(*func, "类型参数重名：" + param.className);
+            }
+        }
         SymbolInfo info{ name, *func };
         // export "C" 或 @link_name 使用未修饰的 C 符号名；其余加前缀避免覆盖 C 库符号
         if (!func->linkName.empty()) info.llvmName = func->linkName;
@@ -594,6 +603,16 @@ SymbolInfo* SemanticAnalyzer::resolveClass(const std::string& name)
 void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool allowTuple)
 {
     const int level = type.pointerLevel;
+    // 泛型实例中的类型参数：换成代入的类型，保留 const / readonly
+    if (type.kind == SymbolKind::Class && type.typeParams.empty()) {
+        if (SymbolInfo* alias = moduleScope->lookup(type.className); alias && alias->kind == SymbolKind::TypeAlias) {
+            const bool isConst = type.isConst, isReadonly = type.isReadonly;
+            type = alias->returnType;
+            type.isConst = type.isConst || isConst;
+            type.isReadonly = type.isReadonly || isReadonly;
+            return;
+        }
+    }
     if (isTupleType(type)) {
         for (auto& element : type.typeParams) {
             resolveType(node, element);
@@ -817,6 +836,7 @@ void SemanticAnalyzer::resolveSignatures(Program& module)
         }
     }
     for (auto& func : module.functions) {
+        if (!func->typeParams.empty()) continue; // 泛型函数在实例化时解析
         resolveParams(func->params.get());
         resolveType(*func, func->returnType, true);
         if (containsSpan(func->returnType)) {
@@ -1055,7 +1075,9 @@ void SemanticAnalyzer::analyzeModule(Program& module)
         auto known = classDecls.find(cls->name->ident);
         if (known != classDecls.end() && known->second == cls.get()) analyzeClass(*cls);
     }
-    for (auto& func : module.functions) analyzeFunc(*func);
+    for (auto& func : module.functions) {
+        if (func->typeParams.empty()) analyzeFunc(*func);
+    }
 }
 
 const std::vector<TypeInfo>* SemanticAnalyzer::findCtor(const std::string& className, size_t paramCount) const
@@ -2038,6 +2060,15 @@ void SemanticAnalyzer::analyzeCall(FuncCallExpr& call)
     const std::string& name = call.name->ident;
     call.name->scope = currentScope;
     SymbolInfo* function = currentScope->lookup(name);
+    if (isGenericFunc(function)) {
+        call.name->symbol = analyzeGenericCall(call, name, *function, call.args.get(), call.typeArgs);
+        return;
+    }
+    if (!call.typeArgs.empty()) {
+        analyzeArgs(call, call.args.get(), nullptr);
+        reportError(call, name + " 不是泛型函数，不能给出类型实参");
+        return;
+    }
     if (function && function->kind == SymbolKind::Function) {
         call.name->symbol = function;
         analyzeFunctionCall(call, *function, name, call.args.get());
@@ -2075,6 +2106,165 @@ void SemanticAnalyzer::analyzeCall(FuncCallExpr& call)
     }
     analyzeExpr(*call.name); // 存放函数值的变量
     analyzeValueCall(call, evaluateExprType(call.name.get()), call.args.get());
+}
+
+// ===== 泛型函数 =====
+
+bool SemanticAnalyzer::isGenericFunc(const SymbolInfo* symbol)
+{
+    return symbol && symbol->kind == SymbolKind::Function && symbol->funcDef && !symbol->funcDef->typeParams.empty();
+}
+
+// 从实参类型推断类型参数：在形参类型里找到类型参数出现的位置
+static void unifyType(const TypeInfo& pattern, const TypeInfo& actual, const std::set<std::string>& params,
+                      std::map<std::string, TypeInfo>& bound)
+{
+    if (pattern.kind == SymbolKind::Class && pattern.typeParams.empty() && params.count(pattern.className)) {
+        if (bound.count(pattern.className) || actual.kind == SymbolKind::Invalid) return;
+        TypeInfo value = actual;
+        value.isConst = value.isReadonly = false;
+        value.isInferred = false;
+        if (value.className == "nil") return; // nil 不能确定类型
+        bound.emplace(pattern.className, value);
+        return;
+    }
+    if (pattern.typeParams.size() != actual.typeParams.size()) return;
+    if (pattern.kind != actual.kind && !(pattern.kind == SymbolKind::Class && actual.kind == SymbolKind::Class)) return;
+    for (size_t i = 0; i < pattern.typeParams.size(); ++i) unifyType(pattern.typeParams[i], actual.typeParams[i], params, bound);
+}
+
+SymbolInfo* SemanticAnalyzer::analyzeGenericCall(const ASTNode& call, const std::string& name, SymbolInfo& generic,
+                                                 ArgList* args, std::vector<TypeInfo>& explicitArgs)
+{
+    const Func& tmpl = *generic.funcDef;
+    const size_t argCount = args ? args->args.size() : 0;
+    const size_t paramCount = tmpl.params ? tmpl.params->params.size() : 0;
+    std::vector<TypeInfo> argTypes;
+    for (size_t i = 0; i < argCount; ++i) {
+        analyzeExpr(*args->args[i]);
+        argTypes.push_back(evaluateExprType(args->args[i].get()));
+    }
+    if (argCount != paramCount) {
+        reportError(call, "函数调用参数数量不匹配：" + name + " 调用需要" + std::to_string(paramCount)
+                          + "个参数，但调用时传入" + std::to_string(argCount) + "个参数");
+        return nullptr;
+    }
+    if (explicitArgs.size() > tmpl.typeParams.size()) {
+        reportError(call, name + " 只有 " + std::to_string(tmpl.typeParams.size()) + " 个类型参数，实际给出 "
+                          + std::to_string(explicitArgs.size()) + " 个");
+        return nullptr;
+    }
+    std::set<std::string> params;
+    std::map<std::string, TypeInfo> bound;
+    for (const auto& p : tmpl.typeParams) params.insert(p.className);
+    for (size_t i = 0; i < explicitArgs.size(); ++i) {
+        resolveType(call, explicitArgs[i]);
+        bound[tmpl.typeParams[i].className] = explicitArgs[i];
+    }
+    for (size_t i = 0; i < paramCount; ++i) unifyType(tmpl.params->params[i]->type, argTypes[i], params, bound);
+    std::vector<TypeInfo> typeArgs;
+    for (const auto& p : tmpl.typeParams) {
+        auto it = bound.find(p.className);
+        if (it == bound.end()) {
+            reportError(call, "无法从实参推断 " + name + " 的类型参数 " + p.className + "，请显式写出，例如 "
+                              + name + "<int>(...)");
+            return nullptr;
+        }
+        if (it->second.isVoid) {
+            reportError(call, "类型参数 " + p.className + " 不能是 void");
+            return nullptr;
+        }
+        typeArgs.push_back(it->second);
+    }
+    SymbolInfo* instance = instantiateFunc(call, generic, typeArgs);
+    if (!instance) return nullptr;
+    for (size_t i = 0; i < argCount; ++i) expectType(call, instance->paramTypes[i], args->args[i].get());
+    return instance;
+}
+
+// 实例的作用域：所属源文件顶层作用域的子作用域，其中登记类型参数的别名
+Scope* SemanticAnalyzer::createInstanceScope(Scope* parent, const std::vector<TypeInfo>& params, const std::vector<TypeInfo>& args)
+{
+    Scope* scope = parent->createChild();
+    moduleAliases[scope] = moduleAliases[parent];
+    bareEnumHints[scope] = bareEnumHints[parent];
+    for (size_t i = 0; i < params.size() && i < args.size(); ++i) {
+        SymbolInfo alias(SymbolKind::TypeAlias, params[i].className);
+        alias.returnType = args[i];
+        scope->declare(params[i].className, alias);
+    }
+    return scope;
+}
+
+static std::string instanceName(const std::string& name, const std::vector<TypeInfo>& args)
+{
+    std::string out = name + "<";
+    for (size_t i = 0; i < args.size(); ++i) out += (i ? ", " : "") + describeType(args[i]);
+    return out + ">";
+}
+
+SymbolInfo* SemanticAnalyzer::instantiateFunc(const ASTNode& node, SymbolInfo& generic, const std::vector<TypeInfo>& typeArgs)
+{
+    const Func& tmpl = *generic.funcDef;
+    const std::string desc = instanceName(tmpl.name->ident, typeArgs);
+    const std::string key = std::to_string(reinterpret_cast<uintptr_t>(&tmpl)) + ":" + desc;
+    if (auto it = funcInstances.find(key); it != funcInstances.end()) return it->second;
+    if (pendingInstances.size() > 2000) {
+        reportError(node, "泛型实例过多（可能是无限递归的实例化）：" + desc);
+        return nullptr;
+    }
+    std::unique_ptr<Program> parsed = parseSnippet(tmpl.fileId, paddedSourceRange(tmpl.fileId, tmpl.lineno, tmpl.column,
+                                                                                    tmpl.endLine, tmpl.endColumn));
+    if (!parsed || parsed->functions.size() != 1) {
+        reportError(node, "无法实例化 " + desc);
+        return nullptr;
+    }
+    std::unique_ptr<Func> func = std::move(parsed->functions[0]);
+    func->typeParams.clear();
+    func->name->ident = desc;
+    Program* module = genericModules[&tmpl];
+    Scope* scope = createInstanceScope(tmpl.scope, tmpl.typeParams, typeArgs);
+    func->scope = scope;
+    SymbolInfo info{ desc, *func };
+    info.llvmName = (generic.llvmName.empty() ? "vl." + tmpl.name->ident : generic.llvmName)
+                    + desc.substr(tmpl.name->ident.size());
+    scope->declare(desc, info);
+    SymbolInfo* symbol = scope->lookupLocal(desc);
+    funcInstances[key] = symbol;
+
+    // 立即解析签名，调用方需要参数和返回类型；函数体稍后分析
+    Scope* savedModule = moduleScope;
+    Scope* savedCurrent = currentScope;
+    const int savedFile = currentFileId;
+    moduleScope = currentScope = scope;
+    currentFileId = tmpl.fileId;
+    pushErrorContext(node.fileId, node.lineno, node.column, "在此处实例化 " + desc);
+    resolveParams(func->params.get());
+    resolveType(*func, func->returnType, true);
+    if (containsSpan(func->returnType)) reportError(*func, "span<T> 只能借用，不能作为返回值");
+    popErrorContext();
+    moduleScope = savedModule;
+    currentScope = savedCurrent;
+    currentFileId = savedFile;
+    symbol->paramTypes = paramTypesOf(func->params.get());
+    symbol->returnType = func->returnType;
+    pendingInstances.push_back({ std::move(func), module, scope, node.fileId, node.lineno, node.column });
+    return symbol;
+}
+
+// 分析实例的函数体（其中可能产生新的实例），完成后交给所属源文件生成代码
+void SemanticAnalyzer::analyzeInstances()
+{
+    for (size_t i = 0; i < pendingInstances.size(); ++i) {
+        FuncInstance& inst = pendingInstances[i];
+        enterModule(*inst.module);
+        moduleScope = currentScope = inst.scope;
+        pushErrorContext(inst.callFile, inst.callLine, inst.callColumn, "在此处实例化 " + inst.func->name->ident);
+        analyzeFunc(*pendingInstances[i].func);
+        popErrorContext();
+    }
+    for (auto& inst : pendingInstances) inst.module->functions.push_back(std::move(inst.func));
+    pendingInstances.clear();
 }
 
 void SemanticAnalyzer::analyzeFunctionCall(const ASTNode& node, SymbolInfo& function, const std::string& name, const ArgList* args)
@@ -2291,6 +2481,16 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
 {
     const std::string name = call.method->ident;
     // 模块中的函数或枚举转换（如 std.rand()、utils.trim(s)、os.Kind(2)）
+    if (SymbolInfo* function = moduleMember(call.target.get(), name); function && isGenericFunc(function)) {
+        call.function = analyzeGenericCall(call, static_cast<IdentExpr*>(call.target.get())->ident + "." + name,
+                                           *function, call.args.get(), call.typeArgs);
+        return;
+    }
+    if (!call.typeArgs.empty()) {
+        analyzeArgs(call, call.args.get(), nullptr);
+        reportError(call, name + " 不是泛型函数，不能给出类型实参");
+        return;
+    }
     if (SymbolInfo* function = moduleMember(call.target.get(), name)) {
         if (function->kind == SymbolKind::Function) {
             call.function = function;

@@ -30,11 +30,12 @@ enum class SymbolKind {
                 // atomic、mutex<T>、rwlock<T> 的 typeParams[0] 为 T
     Function,
     Program,
-    Invalid
+    Invalid,
+    TypeAlias,  // 泛型实例里的类型参数，returnType 为代入的类型
 };
 
 const char* const SymbolName[] {
-    "Int", "Float", "String", "Enum", "Array", "Pointer", "Class", "Vector", "Map", "Deque", "Queue", "Channel", "Weak", "Span", "RawPtr", "Sync", "Function", "Program", "Invalid"
+    "Int", "Float", "String", "Enum", "Array", "Pointer", "Class", "Vector", "Map", "Deque", "Queue", "Channel", "Weak", "Span", "RawPtr", "Sync", "Function", "Program", "Invalid", "TypeAlias"
 };
 
 struct TypeInfo

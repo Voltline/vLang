@@ -5,6 +5,7 @@
 #include "ast.h"
 #include "errorReporter.h"
 #include "parser.tab.hpp"
+#include <unordered_map>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -288,6 +289,23 @@ f\"         { updateLocationAndColumn(); BEGIN(FSTRING); return FSTR_BEGIN; }
                 BEGIN(INITIAL);
             }
 
+{ident}/"<"[A-Za-z0-9_ \t,.:\[\]<>]*">"[ \t]*([(){}\[\];:,.\n]|"->"|=[^=]) {
+                /* 紧跟类型实参的名字（Box<int>、max<T>(...)）：其中的 > 与 >> 都是右尖括号 */
+                updateLocationAndColumn();
+                genericPending = true;
+                static const std::unordered_map<std::string, int> builtinGenerics{
+                    { "vector", VECTOR }, { "map", MAP }, { "deque", DEQUE }, { "queue", QUEUE },
+                    { "channel", CHANNEL }, { "span", SPAN_KW }, { "rawptr", RAWPTR_KW },
+                    { "atomic", SYNC_KW }, { "mutex", SYNC_KW }, { "rwlock", SYNC_KW },
+                };
+                auto builtin = builtinGenerics.find(yytext);
+                if (builtin != builtinGenerics.end()) {
+                    if (builtin->second == SYNC_KW) yylval.ident = new std::string{ yytext };
+                    return builtin->second;
+                }
+                yylval.ident = new std::string{ yytext };
+                return GENERIC_IDENT;
+            }
 {ident}     { updateLocationAndColumn(); if (!strcmp(yytext, "error") || !strcmp(yytext, "parse_int") || !strcmp(yytext, "readln")) usesPrelude = true; yylval.ident = new std::string{ yytext }; return IDENT; }
 
 "&&"        { updateLocationAndColumn(); return AND; }
