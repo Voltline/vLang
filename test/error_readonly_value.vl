@@ -1,0 +1,5 @@
+struct P { let x: int; }
+func main() {
+    readonly p = P(x: 1);
+    p.x = 2;
+}

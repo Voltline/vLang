@@ -1,0 +1,2 @@
+const S: string = 5;
+func main() { println(S); }

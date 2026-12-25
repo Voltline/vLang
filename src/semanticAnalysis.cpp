@@ -1302,6 +1302,12 @@ static bool tryEvalConstExpr(const Expr* expr, ConstEvalValue& out)
     return false;
 }
 
+// 字符串常量只能用字符串初始化，数值常量只能用数值初始化
+static bool constValueFits(const TypeInfo& type, const ConstEvalValue& val)
+{
+    return (type.kind == SymbolKind::String) == (val.kind == ConstEvalValue::Kind::String);
+}
+
 static void storeConstValue(SymbolInfo& sym, const TypeInfo& type, const ConstEvalValue& val)
 {
     sym.hasConstValue = true;
@@ -1332,6 +1338,8 @@ void SemanticAnalyzer::analyzeModule(Program& module)
             ConstEvalValue cval;
             if (!tryEvalConstExpr(cd->expr.get(), cval)) {
                 reportError(*cd, "const 常量必须使用编译期常量表达式初始化：" + cd->name->ident);
+            } else if (!constValueFits(type, cval)) {
+                reportError(*cd, "const 常量的初值类型不匹配：" + cd->name->ident);
             } else if (SymbolInfo* sym = currentScope->lookupLocal(cd->name->ident)) {
                 sym->kind = type.kind;
                 sym->pointerLevel = type.pointerLevel;
@@ -1686,6 +1694,12 @@ void SemanticAnalyzer::checkReadonlyField(Expr& target)
             direct = false;
             continue;
         } else {
+            // 一路都是按值存放的成员或数组元素：根变量是 const/readonly 时整个值都不能修改
+            auto* root = dynamic_cast<IdentExpr*>(node);
+            if (node != &target && root && root->symbol && (root->symbol->isConst || root->symbol->isReadonly)) {
+                reportError(target, std::string("不能修改") + (root->symbol->isConst ? "常量 " : "只读变量 ")
+                                    + root->ident + " 的成员或元素：它是按值存放的");
+            }
             return;
         }
         TypeInfo parentType = evaluateExprType(parent);
@@ -1805,6 +1819,8 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
             ConstEvalValue cval;
             if (!tryEvalConstExpr(decl->expr.get(), cval)) {
                 reportError(*decl, "const 常量必须使用编译期常量表达式初始化：" + decl->name->ident);
+            } else if (!constValueFits(type, cval)) {
+                reportError(*decl, "const 常量的初值类型不匹配：" + decl->name->ident);
             } else if (SymbolInfo* sym = currentScope->lookupLocal(decl->name->ident)) {
                 storeConstValue(*sym, type, cval);
             }
@@ -3338,6 +3354,9 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
             }
         }
         analyzeArgs(call, call.args.get(), nullptr);
+        if (name == "span" && argCount == 1) {
+            reportError(call, ".span() 接受 0 个参数（全部元素）或 2 个参数（起点和个数），实际为 1 个");
+        }
         if (isSpanType(targetType)) checkSpanBulk(call, targetType, name, argCount);
         if (isRawPtrType(targetType) && name == "as_span" && argCount == 2) {
             // 第二个参数是持有这块内存的对象：span 保留它的一个引用，可以返回、比创建它的作用域活得久

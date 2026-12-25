@@ -1,0 +1,5 @@
+func main() {
+    let v: vector<int> = [1, 2, 3];
+    let s = v.span(1);
+    println(s.len());
+}
