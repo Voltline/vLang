@@ -159,7 +159,7 @@ Vitra 和系统组件需要的能力分散在各个阶段里，第六节专门�
 - 无负载的 `enum` 保持整数表示。
 
 ### Phase 4：底层能力、FFI 与 freestanding（已完成）
-- `unsafe { }` 块、`rawptr<T>` 裸指针（`.addr()`、`.offset(n)`、`.add_bytes(n)`、`.read()`/`.write(v)`、`.volatile_read()`/`.volatile_write(v)`、`.as_span(len)`、`span.raw_ptr()`）与内联汇编 `asm("template", "constraints", args...)`。
+- `unsafe { }` 块、`rawptr<T>` 裸指针（`.addr()`、`.offset(n)`、`.add_bytes(n)`、`.read()`/`.write(v)`、`.volatile_read()`/`.volatile_write(v)`、`.as_span(len)`、`.as_span(len, owner)`、`span.raw_ptr()`）与内联汇编 `asm("template", "constraints", args...)`。
 - C FFI 增强：`export "C"` 导出未修饰 C 符号、`extern "C" func f(..., ...)` 可变参数、vLang 顶层函数作为 C 回调、`@section("...")` 与 `@link_name("...")` 属性。
 - `vlangc bindgen <header.h> [-o out.vl]` C 头文件绑定生成工具（`tools/vlang_bindgen.py`）。
 - `--freestanding` 与 `--no-alloc` 编译模式（独立链接 `libvlangrt-core.a`、无 libc/线程依赖、自定义 `VlangAllocator` 注入与编译期零堆分配校验）。

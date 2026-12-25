@@ -66,6 +66,7 @@ private:
     bool hasOperators(const TypeInfo& type, const std::string& symbol);
     bool isUserValueOrObject(const TypeInfo& type);
     bool rejectTupleOperand(const Expr& operand, const TypeInfo& type);
+    void checkReturnedSpans(const ReturnStmt& stmt);
     bool analyzeOperatorAssign(AssignStmt& assign);
     void checkSpanBulk(MethodCallExpr& call, const TypeInfo& span, const std::string& name, size_t argCount);
     std::unordered_map<std::string, SymbolInfo*> classSymbols; // 类的唯一名称 → 符号

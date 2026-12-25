@@ -47,17 +47,51 @@ Scope* findLocalSpanOrigin(const Expr* expr, const std::function<Scope*(const st
     if (auto* id = dynamic_cast<const IdentExpr*>(expr)) {
         return id->symbol ? id->symbol->spanOriginScope : nullptr;
     }
-    if (auto* mc = dynamic_cast<const MethodCallExpr*>(expr)) {
-        if (mc->method->ident == "span") {
-            TypeInfo targetTy = evaluateExprType(mc->target.get());
-            if (targetTy.kind == SymbolKind::Array) {
-                if (auto* id = dynamic_cast<const IdentExpr*>(mc->target.get())) {
-                    return lookupScope(id->ident);
-                }
-            } else if (isSpanType(targetTy)) {
-                return findLocalSpanOrigin(mc->target.get(), lookupScope);
-            }
+    if (auto* ref = dynamic_cast<const ExprRef*>(expr)) return findLocalSpanOrigin(ref->target, lookupScope);
+    // 对另一个 span 取子视图、或者调用返回 span 的函数：结果可能指向任何一个作为实参的 span 所指的内存
+    auto fromSpanArgs = [&](const ArgList* args) -> Scope* {
+        if (!args) return nullptr;
+        for (const auto& arg : args->args) {
+            if (!isSpanType(evaluateExprType(arg.get()))) continue;
+            if (Scope* s = findLocalSpanOrigin(arg.get(), lookupScope)) return s;
         }
+        return nullptr;
+    };
+    if (auto* mc = dynamic_cast<const MethodCallExpr*>(expr)) {
+        TypeInfo targetTy = evaluateExprType(mc->target.get());
+        if (mc->method->ident == "span" && targetTy.kind == SymbolKind::Array && targetTy.pointerLevel == 0) {
+            // 沿着值类型的路径（struct 字段、定长数组元素）找到根变量；途中经过对象引用或容器时内存在堆上
+            const Expr* walk = mc->target.get();
+            while (true) {
+                if (auto* r = dynamic_cast<const ExprRef*>(walk)) { walk = r->target; continue; }
+                if (auto* member = dynamic_cast<const MemberAccessExpr*>(walk)) {
+                    const TypeInfo base = evaluateExprType(member->target.get());
+                    if (base.pointerLevel != 0 || !structTypeNames.count(base.className)) {
+                        // struct 方法里的 this 指向接收者，它可能是调用方的局部变量
+                        auto* self = dynamic_cast<const IdentExpr*>(member->target.get());
+                        if (self && self->ident == "this" && structTypeNames.count(base.className)) return lookupScope("this");
+                        return nullptr;
+                    }
+                    walk = member->target.get();
+                    continue;
+                }
+                if (auto* sub = dynamic_cast<const ArraySubscriptExpr*>(walk)) {
+                    const TypeInfo base = evaluateExprType(sub->array.get());
+                    if (base.kind != SymbolKind::Array || base.pointerLevel != 0) return nullptr;
+                    walk = sub->array.get();
+                    continue;
+                }
+                break;
+            }
+            if (auto* id = dynamic_cast<const IdentExpr*>(walk)) return lookupScope(id->ident);
+            return nullptr;
+        }
+        if (isSpanType(targetTy)) return findLocalSpanOrigin(mc->target.get(), lookupScope);
+        if (isRawPtrType(targetTy)) return nullptr; // as_span：unsafe，由程序员保证
+        if (isSpanType(evaluateExprType(expr))) return fromSpanArgs(mc->args.get());
+    }
+    if (auto* fc = dynamic_cast<const FuncCallExpr*>(expr); fc && isSpanType(evaluateExprType(expr))) {
+        return fromSpanArgs(fc->args.get());
     }
     return nullptr;
 }
@@ -961,9 +995,6 @@ void SemanticAnalyzer::registerClass(ClassDecl& cls)
         resolveType(*method, method->returnType, true);
         if (method->isOperator) checkOperatorDecl(*method);
         const std::string& methodName = method->name->ident;
-        if (containsSpan(method->returnType)) {
-            reportError(*method, "span<T> 只能借用，不能作为返回值");
-        }
         if (std::find(ownMethods.begin(), ownMethods.end(), methodName) != ownMethods.end()) {
             reportError(*method, "方法重定义：" + methodName);
             continue;
@@ -1068,9 +1099,6 @@ void SemanticAnalyzer::resolveSignatures(Program& module)
         if (!func->typeParams.empty()) continue; // 泛型函数在实例化时解析
         resolveParams(func->params.get());
         resolveType(*func, func->returnType, true);
-        if (containsSpan(func->returnType)) {
-            reportError(*func, "span<T> 只能借用，不能作为返回值");
-        }
         if (SymbolInfo* symbol = currentScope->lookupLocal(func->name->ident); symbol && symbol->funcDef == func.get()) {
             symbol->paramTypes = paramTypesOf(func->params.get());
             symbol->returnType = func->returnType;
@@ -1932,6 +1960,30 @@ void SemanticAnalyzer::expandReadln(std::unique_ptr<Expr>& expr, size_t count)
     expr = std::move(call);
 }
 
+// 返回的 span 不能指向本函数的局部内存（局部定长数组、值类型参数和局部 struct 里的数组）
+void SemanticAnalyzer::checkReturnedSpans(const ReturnStmt& stmt)
+{
+    std::vector<const Expr*> values;
+    if (auto* tuple = dynamic_cast<const TupleExpr*>(stmt.value.get())) {
+        for (const auto& e : tuple->elements) values.push_back(e.get());
+    } else {
+        values.push_back(stmt.value.get());
+    }
+    for (const Expr* value : values) {
+        if (!isSpanType(evaluateExprType(value))) continue;
+        Scope* origin = findLocalSpanOrigin(value, [&](const std::string& n) { return findSymbolScope(n); });
+        if (!origin) continue;
+        bool local = false;
+        for (Scope* s = currentScope; s && s != moduleScope; s = s->getParent()) {
+            if (s == origin) { local = true; break; }
+        }
+        if (local) {
+            reportError(*value, "返回的 span 指向本函数的局部内存，函数返回后就失效了；"
+                                "可以返回 vector，或从对象字段、vector、Mapping 取 span");
+        }
+    }
+}
+
 // 多返回值不能直接参与运算或比较，要先解构
 bool SemanticAnalyzer::rejectTupleOperand(const Expr& operand, const TypeInfo& type)
 {
@@ -1959,6 +2011,7 @@ void SemanticAnalyzer::analyzeReturn(ReturnStmt& stmt)
     if (!stmt.value) return;
     analyzeExpr(*stmt.value);
     if (returnKind != ReturnKind::Value) return;
+    if (containsSpan(returnType)) checkReturnedSpans(stmt);
     if (returnType.isVoid) {
         TypeInfo type = evaluateExprType(stmt.value.get());
         type.isInferred = type.isConst = type.isReadonly = false;
@@ -2820,7 +2873,6 @@ SymbolInfo* SemanticAnalyzer::instantiateFunc(const ASTNode& node, SymbolInfo& g
     pushErrorContext(node.fileId, node.lineno, node.column, "在此处实例化 " + desc);
     resolveParams(func->params.get());
     resolveType(*func, func->returnType, true);
-    if (containsSpan(func->returnType)) reportError(*func, "span<T> 只能借用，不能作为返回值");
     popErrorContext();
     moduleScope = savedModule;
     currentScope = savedCurrent;
@@ -3069,7 +3121,7 @@ static const std::map<std::string, std::pair<size_t, size_t>>* builtinMethods(Sy
     static const Methods rawPtrMethods{
         {"addr", {0, 0}}, {"offset", {1, 1}}, {"add_bytes", {1, 1}},
         {"read", {0, 0}}, {"write", {1, 1}}, {"volatile_read", {0, 0}}, {"volatile_write", {1, 1}},
-        {"as_span", {1, 1}}
+        {"as_span", {1, 2}}
     };
     switch (kind) {
     case SymbolKind::Array:   typeName = "array";   return &arrayMethods;
@@ -3251,6 +3303,14 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
         }
         analyzeArgs(call, call.args.get(), nullptr);
         if (isSpanType(targetType)) checkSpanBulk(call, targetType, name, argCount);
+        if (isRawPtrType(targetType) && name == "as_span" && argCount == 2) {
+            // 第二个参数是持有这块内存的对象：span 保留它的一个引用，可以返回、比创建它的作用域活得久
+            const TypeInfo owner = evaluateExprType(call.args->args[1].get());
+            if (!isObjectRefType(owner) || isFuncValueType(owner) || isInterfaceType(owner)) {
+                reportError(*call.args->args[1], "as_span 的第二个参数是持有这块内存的对象（例如 sys.Mapping），实际为 "
+                                                 + describeType(owner));
+            }
+        }
         const bool storesElement = name == "push" || name == "push_front" || name == "push_back"
             || name == "send" || name == "set" || name == "insert"
             || (name == "resize" && argCount == 2);

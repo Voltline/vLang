@@ -1,0 +1,4 @@
+// 应当报错：返回指向局部数组的 span
+func id(s: span<int>) -> span<int> { return s; }
+func f() -> span<int> { let a: [4]int; return id(a.span()); }
+func main() {}

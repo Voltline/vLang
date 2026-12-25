@@ -1,0 +1,32 @@
+// Mapping 的视图：m.bytes() 与带 owner 的 as_span 可以从函数返回
+import sys;
+class Surface {
+    let map: sys.Mapping;
+    let w: int;
+    func pixels() -> span<u32> {
+        unsafe { return rawptr<u32>(this.map.addr).as_span(this.map.len / 4, this.map); }
+    }
+}
+func make_surface(w: int, h: int) -> (Surface, error) {
+    let m, err = sys.mmap(-1, i64(w * h * 4), sys.PROT_READ | sys.PROT_WRITE, sys.MAP_PRIVATE | sys.MAP_ANONYMOUS, 0);
+    if (err != nil) { return nil, err; }
+    let s = new Surface();
+    s.map = m;
+    s.w = w;
+    return s, nil;
+}
+func canvas() -> span<u32> {
+    let s, err = make_surface(4, 2);
+    if (err != nil) { println(err); }
+    return s.pixels();       // Surface 在这里释放，但 span 持有 Mapping
+}
+func main() {
+    let px = canvas();
+    px.fill(0xff000000);
+    px[5] = 0x00ff00;
+    println(px.len(), px[0] == 0xff000000, px[5]);
+    let s, _ = make_surface(2, 2);
+    let b = s.map.bytes();
+    b.write_u32(4, 0x11223344);
+    println(b.len(), s.pixels()[1] == 0x11223344);
+}

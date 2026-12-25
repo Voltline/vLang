@@ -50,6 +50,8 @@
 | 属性与指令 | `@if` `@packed` `@align` `@section` `@link_name` |
 
 > **上下文内置类型名**：`vector`、`map`、`deque`、`queue`、`channel`、`span`、`rawptr`、`atomic`、`mutex`、`rwlock` 以及 `condvar`、`once`、`cancel_token` **不是保留关键字**。仅当其后紧跟类型参数（如 `vector<int>`）或在类型位置上使用时才作为类型解析，因此可以安全地用作普通变量、字段或方法名（如 `let map = 3;`、`v.span()`）。
+>
+> **成员名可以用关键字**：方法名、字段名、接口方法名和命名实参只出现在 `.`、`func`、`let` 之后，因此可以使用上表中的基础类型名和大多数关键字，例如 `rect.union(other)`、`msg.int()`、`m.new`。变量、参数、函数和类型仍不能使用关键字，编译器会报“'int' 是关键字”。
 
 ### 1.3 字面量
 
@@ -168,7 +170,7 @@ func demo(n: readonly i32) {
 | `s.to_upper()` / `s.to_lower()` | ASCII 大小写转换 |
 | `s.char_at(i)` | 返回字节值，越界返回 `-1` |
 
-从只读字节视图构造字符串：`string(byte_span)`（拷贝字节并追加 `'\0'`）。
+从只读字节视图构造字符串：`string(byte_span)`（拷贝字节并追加 `'\0'`）。`string(...)` 只接受字节视图；把数字等值转成文字请用 f-string：`f"{x}"`。
 
 ### 2.4 定长数组（`[N]T`）
 
@@ -187,9 +189,11 @@ func demo(n: readonly i32) {
   - `arr.span()` / `arr.span(pos, count)`
   - `str.bytes()`（返回 `span<readonly byte>`）
   - `sub = s.span(pos, count)`（子视图，带边界检查）
-  - `unsafe` 中 `ptr.as_span(len)`
+  - `unsafe` 中 `ptr.as_span(len)`，或 `ptr.as_span(len, owner)`：`owner` 是持有这块内存的对象（如 `sys.Mapping`），视图会保留它
+  - `sys.Mapping` 的 `m.bytes()`（`span<byte>`，持有该映射）
 - 借用规则：
-  - 仅可作为**函数参数**和**局部变量**，不可作为结构体/类字段、容器元素或函数返回值。
+  - 可作为**函数参数**、**局部变量**和**函数返回值**，不可作为结构体/类字段或容器元素。
+  - 返回的 `span` 不能指向本函数的局部内存（局部定长数组、按值传入或局部的 struct 里的数组、struct 方法中 `this` 的数组）；对调用结果，编译器认为它可能指向任何作为实参传入的 `span` 所指的内存。
   - `span<T>` 可隐式退化为 `span<readonly T>`，反之不行。
   - 编译器检查并禁止 `span` 指向生命周期更短的局部数组。
 - 支持 `s[i]`（对 `span<readonly T>` 不可写入）与 `for x in s`。
@@ -409,6 +413,8 @@ func read_lines(path: string) -> (vector<string>, error) {
 }
 ```
 
+- `os` 与 `sys` 模块的错误用 `kind()` 分类，取值为 `os.Kind` / `sys.Kind` 的成员：`NOT_FOUND`、`EXISTS`、`PERMISSION`、`NOT_DIR`、`IS_DIR`、`NOT_EMPTY`、`INVALID`、`INTERRUPTED`（被信号打断）、`BROKEN_PIPE`、`NO_SPACE`、`WOULD_BLOCK`（非阻塞读写暂时没有数据）、`OTHER`。例如 `if (err.kind() == sys.Kind.WOULD_BLOCK) { break; }`。
+- 多返回值必须先解构才能使用：`f() != nil`、`f() + 1` 或把它当作单个实参都是编译错误。
 - `try expr` 要求所在函数以 `error` 作为唯一返回值或最后一个返回值。
 - 调用返回 `error` 的函数却完全丢弃其返回值时，编译器会发出警告。
 
@@ -611,6 +617,7 @@ select {
 | `p.read() -> T` / `p.write(v: T)` | 内存读写 |
 | `p.volatile_read() -> T` / `p.volatile_write(v: T)` | 易失内存读写（MMIO/设备寄存器） |
 | `p.as_span(len: usize) -> span<T>` | 将裸指针与长度包装为 `span<T>` |
+| `p.as_span(len: usize, owner) -> span<T>` | 同上，视图保留 `owner` 对象的一个引用，可以返回 |
 
 - `addr_of(x)`：在 `unsafe` 内取局部变量、结构体字段（`v.field`）、定长数组或数组元素（`a[i]`）的地址，返回 `rawptr<T>`。仅支持值类型（标量、无负载枚举、`rawptr`、`struct`/`union`、定长数组），不可对临时表达式取址。
 

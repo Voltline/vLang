@@ -1,0 +1,21 @@
+// as_span 的 owner：返回的视图持有对象，用完才释放
+class Buf {
+    let data: vector<byte>;
+    ~Buf() { println("freed"); }
+    func view() -> span<byte> { unsafe { return rawptr<byte>(this.data.span().raw_ptr().addr()).as_span(this.data.len(), this); } }
+}
+func get() -> span<byte> {
+    let b = new Buf();
+    b.data = [1, 2, 3];
+    return b.view();
+}
+func use() {
+    let s = get();
+    println("using", s[2]);
+}
+func main() {
+    use();
+    println("after scope");
+    for (let i = 0; i < 3; i += 1) { let t = get(); }
+    println("loop done");
+}

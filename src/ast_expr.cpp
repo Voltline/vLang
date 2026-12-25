@@ -1006,7 +1006,12 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
             llvm::Value* sp = llvm::UndefValue::get(spanTy);
             sp = b.CreateInsertValue(sp, p, 0);
             sp = b.CreateInsertValue(sp, len, 1);
-            sp = b.CreateInsertValue(sp, llvm::ConstantPointerNull::get(b.getPtrTy()), 2);
+            llvm::Value* owner = llvm::ConstantPointerNull::get(b.getPtrTy());
+            if (args->args.size() == 2) {
+                owner = args->args[1]->codeGen(ctx); // 借用：取走 span 的地方会保留 owner
+                if (!owner) return nullptr;
+            }
+            sp = b.CreateInsertValue(sp, owner, 2);
             return sp;
         }
     }

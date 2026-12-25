@@ -1,0 +1,27 @@
+// 返回 span：来自对象字段、vector、span 参数的视图可以返回，并保留 owner
+class Canvas {
+    let px: vector<u32>;
+    let fixed: [4]byte;
+    func row(y: int, w: int) -> span<u32> { return this.px.span(y * w, w); }
+    func head() -> span<byte> { return this.fixed.span(); }
+}
+func middle(s: span<int>) -> span<int> { return s.span(1, s.len() - 2); }
+func pick(v: vector<int>) -> (span<int>, int) { return v.span(0, 2), v.len(); }
+func main() {
+    let c = new Canvas();
+    c.px = [1, 2, 3, 4, 5, 6];
+    let r = c.row(1, 3);
+    r[0] = 40;
+    println(r.len(), r[0], c.px[3]);
+    let h = c.head();
+    h[1] = 7;
+    c = nil;            // span 仍持有对象
+    println(h[1], r[2]);
+    let v = [10, 20, 30, 40];
+    let m = middle(v.span());
+    println(m.len(), m[0], m[1]);
+    let p, n = pick(v);
+    println(p[1], n);
+    for x in middle(v.span()) { print(x, ""); }
+    println();
+}

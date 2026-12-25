@@ -137,9 +137,11 @@ func main() {
   - 不检查边界的访问用 `unsafe { s.raw_ptr().offset(i).read() }`。
 - **字符串**：字符串不可变，所以 `s.bytes()` 返回 `span<readonly byte>`，不复制。`string(bytes)` 从字节复制出新字符串；取子串仍然用已有的 `substr`。
 - **只能借用**（和 C# 的 `Span<T>`、Swift 的 `Span` 相同）：
-  - `span` 只能作函数参数和局部变量；
-  - 不能存进 `class` 或 `struct` 的字段、容器或元组，不能作返回值，不能被匿名函数或 `spawn` 捕获；
+  - `span` 只能作函数参数、局部变量和返回值；
+  - 不能存进 `class` 或 `struct` 的字段、容器，不能被匿名函数或 `spawn` 捕获；
   - 局部变量的 `span` 不能比它所指的局部数组活得更久：比如在外层声明 `span`，却指向内层块里的数组，编译器会报错。
+  - 返回的 `span` 不能指向本函数的局部内存（局部定长数组、按值传入的 struct 参数和局部 struct 里的数组，以及 struct 方法里 `this` 的数组）。调用返回 `span` 的函数时，结果被看作可能指向任何一个作为实参传入的 `span` 所指的内存，所以 `id(a.span())` 这类中转也会检查。（2026-12-25 放开：返回的 `span` 带着 owner 的一个引用，从 `vector`、对象字段、`Mapping` 取的视图本来就能比函数活得久。）
+  - `unsafe` 中 `rawptr<T>(addr).as_span(n, owner)` 的第二个参数指定持有这块内存的对象，例如 `sys.Mapping`；这样得到的 `span` 和其他有 owner 的视图一样可以返回。
 
   这些都在编译期检查。要长期保存数据就用 `vector`，用途分得很清楚：`vector` 拥有数据，`span` 只是借来看一下。
 

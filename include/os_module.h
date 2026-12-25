@@ -364,6 +364,11 @@ class Mapping {
     let len: i64;
     Mapping(addr: u64, len: i64) { this.addr = addr; this.len = len; }
     ~Mapping() { this.unmap(); }
+    // 映射的内存作为字节视图；span 持有这个 Mapping，所以可以返回、保存在局部变量里。
+    // 其他元素类型：unsafe { rawptr<u32>(m.addr).as_span(m.len / 4, m) }
+    func bytes() -> span<byte> {
+        unsafe { return rawptr<byte>(this.addr).as_span(this.len, this); }
+    }
     func unmap() {
         if (this.addr != 0) {
             __sys_munmap(i64(this.addr), this.len);
