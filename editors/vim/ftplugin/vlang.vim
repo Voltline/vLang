@@ -10,6 +10,6 @@ setlocal comments=s1:/*,mb:*,ex:*/,://
 setlocal formatoptions-=t formatoptions+=croql
 setlocal suffixesadd=.vl
 setlocal include=^\\s*import\\s\\+
-setlocal includeexpr=substitute(v:fname,';$','','')
+setlocal includeexpr=substitute(substitute(v:fname,';$','',''),'\\.','/','g')
 
 let b:undo_ftplugin = "setlocal et< sw< sts< ts< cms< com< fo< sua< inc< inex<"

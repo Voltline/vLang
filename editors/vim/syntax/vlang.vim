@@ -8,25 +8,33 @@ endif
 let s:cpo_save = &cpo
 set cpo&vim
 
-syn keyword vlangConditional  if else select case default
+syn keyword vlangConditional  if else select match case default
 syn keyword vlangRepeat       while for in
-syn keyword vlangStatement    break continue return defer try spawn
-syn keyword vlangKeyword      func let import extern extends override new weak
-syn keyword vlangStructure    class enum nextgroup=vlangTypeName skipwhite
-syn keyword vlangType         int i64 bool byte void float string
-syn keyword vlangContainer    vector map deque queue channel
+syn keyword vlangStatement    break continue return defer try spawn delete
+syn keyword vlangKeyword      func let import extern export extends implements override operator new weak asm unsafe
+syn keyword vlangStorage      pub const readonly
+syn keyword vlangStructure    class struct union enum interface nextgroup=vlangTypeName skipwhite
+syn keyword vlangType         int i8 i16 i32 i64 isize u8 u16 u32 u64 usize bool byte void float f32 f64 string
+syn keyword vlangContainer    vector map deque queue channel span rawptr atomic mutex rwlock condvar once cancel_token
 syn keyword vlangBoolean      true false
 syn keyword vlangConstant     nil
 syn keyword vlangSelf         this super
-syn keyword vlangBuiltin      print println eprint eprintln len readln parse_int error exit push
-syn keyword vlangReflect      typename fieldcount methodcount fieldname methodname invoke
+syn keyword vlangBuiltin      print println eprint eprintln readln parse_int error addr_of
+syn keyword vlangReflect      typename sizeof alignof offsetof fieldcount methodcount fieldname methodname invoke
+" Attributes and conditional compilation: @if(...), @packed, @align(n), @section(...), @link_name(...)
+syn match   vlangAttribute    "@\h\w*"
+" import a.b as c;  (as is only a keyword here)
+syn match   vlangImportAs     "\%(\<import\s\+[A-Za-z0-9_.]\+\s\+\)\@<=as\>"
 
 syn match   vlangTypeName     "\h\w*" contained
 syn match   vlangFunction     "\<\h\w*\ze\s*("
 syn match   vlangFuncDecl     "\<func\s\+\zs\h\w*"
-syn match   vlangOperator     "[-+*/%=<>!&|^~]=\?\|&&\|||\|<<=\?\|>>=\?"
+syn match   vlangOperator     "[-+*/%=<>!&|^~]=\?\|&&\|||\|<<=\?\|>>=\?\|->\|\.\.\."
 
-syn match   vlangNumber       "\<\d\+\>"
+syn match   vlangNumber       "\<\d[0-9_]*\>"
+syn match   vlangNumber       "\<0[xX]\x[0-9a-fA-F_]*\>"
+syn match   vlangNumber       "\<0[bB][01][01_]*\>"
+syn match   vlangNumber       "\<0[oO]\o[0-7_]*\>"
 syn match   vlangFloat        "\<\d\+\.\d*\>\|\.\d\+\>"
 
 syn match   vlangEscape       contained "\\[nrt0\\'\"]\|\\x\x\x"
@@ -39,7 +47,7 @@ syn region  vlangFString      matchgroup=vlangFStringDelim start=+\<f"+ skip=+\\
 syn match   vlangFBraces      contained "{{\|}}"
 syn region  vlangInterp       contained matchgroup=vlangInterpDelim start="{\ze[^{]" end="}" contains=vlangFSpec,@vlangExpr
 syn match   vlangFSpec        contained ":[^}\"]*\ze}"
-syn cluster vlangExpr         contains=vlangString,vlangChar,vlangNumber,vlangFloat,vlangBoolean,vlangConstant,vlangSelf,vlangBuiltin,vlangFunction,vlangOperator,vlangType,vlangContainer,vlangParen
+syn cluster vlangExpr         contains=vlangFString,vlangString,vlangChar,vlangNumber,vlangFloat,vlangBoolean,vlangConstant,vlangSelf,vlangBuiltin,vlangFunction,vlangOperator,vlangType,vlangContainer,vlangParen
 syn region  vlangParen        contained transparent start="(" end=")" contains=@vlangExpr
 
 syn keyword vlangTodo         contained TODO FIXME XXX NOTE
@@ -50,6 +58,9 @@ hi def link vlangConditional  Conditional
 hi def link vlangRepeat       Repeat
 hi def link vlangStatement    Statement
 hi def link vlangKeyword      Keyword
+hi def link vlangStorage      StorageClass
+hi def link vlangAttribute    PreProc
+hi def link vlangImportAs     Keyword
 hi def link vlangStructure    Structure
 hi def link vlangType         Type
 hi def link vlangContainer    Type
