@@ -1,0 +1,24 @@
+// 非阻塞读：没有数据时 kind() 是 sys.Kind.WOULD_BLOCK，读到它就停
+import sys;
+func main() {
+    let a, b, err = sys.socketpair(sys.SOCK_STREAM);
+    if (err != nil) { println(err); return; }
+    let _ = sys.set_nonblocking(a, true);
+    let buf: [16]byte;
+    let n, e = sys.read(a, buf.span());
+    println(n, e.kind() == sys.Kind.WOULD_BLOCK, e.kind() == sys.Kind.INTERRUPTED);
+    let msg: [5]byte = [1, 2, 3, 4, 5];
+    let _w, _e = sys.write(b, msg.span());
+    let _w2, _e2 = sys.write(b, msg.span());
+    let total = 0;
+    while (true) {
+        let k, re = sys.read(a, buf.span(0, 3));
+        if (re != nil) {
+            if (re.kind() == sys.Kind.WOULD_BLOCK) { break; }
+            println("error", re);
+            return;
+        }
+        total += k;
+    }
+    println("drained", total);
+}

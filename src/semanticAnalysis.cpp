@@ -1720,6 +1720,7 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
                 } else if (isTupleType(inferred)) {
                     reportError(*decl, "右侧得到 " + std::to_string(inferred.typeParams.size())
                                        + " 个值，需要写作 let a, b = ...（不需要的位置用 _）");
+                    type = inferred; // 下面的 expectType 不再重复报错
                 } else if (inferred.kind != SymbolKind::Invalid) {
                     type = inferred;
                     // struct 方法里的 this 是指向接收者的指针；let c = this 得到一份副本

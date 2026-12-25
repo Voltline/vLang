@@ -3,7 +3,7 @@
 // os 模块的源码：import os; 时与用户文件一同编译。__os_* 由运行时提供（runtime/vlang_os.c）
 inline const char* const osModuleSource = R"vlang(
 // error.kind() 的取值，与 vlang_os_error_kind 一致
-enum Kind { OTHER, NOT_FOUND, EXISTS, PERMISSION, NOT_DIR, IS_DIR, NOT_EMPTY, INVALID, INTERRUPTED, BROKEN_PIPE, NO_SPACE }
+enum Kind { OTHER, NOT_FOUND, EXISTS, PERMISSION, NOT_DIR, IS_DIR, NOT_EMPTY, INVALID, INTERRUPTED, BROKEN_PIPE, NO_SPACE, WOULD_BLOCK }
 
 // 采用 Linux 的编号；其他系统由运行时转换
 enum Signal {
@@ -281,6 +281,9 @@ func restore_mode() -> void { __os_raw_mode(false); }
 // sys 模块的源码：import sys; 时编译。__sys_* 由运行时提供（runtime/vlang_os.c 末尾）
 // 常量采用 Linux 的编号，其他系统由运行时转换；只有 Linux（含 vOS）提供的功能在别处以 ENOSYS 失败
 inline const char* const sysModuleSource = R"vlang(
+// error.kind() 的取值，与 os 模块相同：非阻塞的读写没有数据时是 WOULD_BLOCK，被信号打断是 INTERRUPTED
+enum Kind { OTHER, NOT_FOUND, EXISTS, PERMISSION, NOT_DIR, IS_DIR, NOT_EMPTY, INVALID, INTERRUPTED, BROKEN_PIPE, NO_SPACE, WOULD_BLOCK }
+
 class Error extends error {
     let number: readonly int;
     Error(what: string, number: int) {

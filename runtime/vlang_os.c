@@ -89,6 +89,10 @@ int32_t vlang_os_error_kind(int32_t number)
     case EINTR:     return 8;
     case EPIPE:     return 9;
     case ENOSPC:    return 10;
+    case EAGAIN:    return 11;
+#if EWOULDBLOCK != EAGAIN
+    case EWOULDBLOCK: return 11;
+#endif
     default:        return 0;
     }
 }

@@ -303,7 +303,7 @@ func backup(path: string) -> error {
 func main() {
     for name in os.args() { print(name, ""); }
     let err = backup("notes.txt");
-    if (err != nil && err.kind() == os.NOT_FOUND) { eprintln(err); }
+    if (err != nil && err.kind() == os.Kind.NOT_FOUND) { eprintln(err); }
 
     let status, failed = os.run(["ls", "-l"]);          // waits, returns the exit status
     let text, bad = os.output(["uname", "-s"]);         // captures the output
@@ -324,7 +324,7 @@ func main() {
 | Signals | `signals(list)` returns a channel that receives the listed signals instead of their default action |
 | Terminal | `terminal_size` (columns, rows), `raw_mode`, `restore_mode` |
 
-Functions that can fail return an `error` as their last result. Its `kind()` is one of `os.NOT_FOUND`, `os.EXISTS`, `os.PERMISSION`, `os.NOT_DIR`, `os.IS_DIR`, `os.NOT_EMPTY`, `os.INVALID`, `os.INTERRUPTED`, `os.BROKEN_PIPE`, `os.NO_SPACE`, or `os.OTHER`. `std` provides `time()` and `format_time(time, format)` for timestamps.
+Functions that can fail return an `error` as their last result. Its `kind()` is one of `os.Kind.NOT_FOUND`, `os.Kind.EXISTS`, `os.Kind.PERMISSION`, `os.Kind.NOT_DIR`, `os.Kind.IS_DIR`, `os.Kind.NOT_EMPTY`, `os.Kind.INVALID`, `os.Kind.INTERRUPTED`, `os.Kind.BROKEN_PIPE`, `os.Kind.NO_SPACE`, `os.Kind.WOULD_BLOCK` (a non-blocking read or write that has nothing to do), or `os.Kind.OTHER`. `std` provides `time()` and `format_time(time, format)` for timestamps.
 
 ### The `sys` module
 
@@ -350,7 +350,7 @@ func serve(path: string) -> error {
 }
 ```
 
-- Descriptors: `read`/`write` with byte spans, `close`, `ftruncate`, `fcntl` (raw), `set_nonblocking`, `set_cloexec`, `ioctl(fd, request, arg)` (pass an address as `addr_of(x).addr()`), and seals on memfds: `add_seals`/`get_seals` with `F_SEAL_*`.
+- Descriptors: `read`/`write` with byte spans, `close`, `ftruncate`, `fcntl` (raw), `set_nonblocking` (afterwards a read with no data fails with `kind() == sys.Kind.WOULD_BLOCK`; `sys.Kind` has the same values as `os.Kind`), `set_cloexec`, `ioctl(fd, request, arg)` (pass an address as `addr_of(x).addr()`), and seals on memfds: `add_seals`/`get_seals` with `F_SEAL_*`.
 - Memory: `mmap(fd, len, prot, flags, offset)` returns a `Mapping` with `addr` and `len`, unmapped by `unmap()` or when it is destroyed. View it inside `unsafe` with `rawptr<T>(m.addr).as_span(n)`, and do not keep the view past the mapping. Use `fd = -1` with `MAP_ANONYMOUS` for anonymous memory.
 - Waiting: `poll(span<PollFd>, timeout_ms)`; `epoll_create`, `epoll_ctl(epfd, op, fd, events, data)` and `epoll_wait(epfd, span<EpollEvent>, timeout_ms)`; `eventfd`, `timerfd_create` with `timerfd_set(fd, initial_ns, interval_ns)`; and `monotonic_ns()`.
 - Unix domain sockets: `unix_listen(path, type)`, `unix_connect`, `accept`, `socketpair(type)`, and `send_fds(fd, bytes, fds)` / `recv_fds(fd, buf, fds)` for passing descriptors. `SOCK_STREAM`, `SOCK_DGRAM` and `SOCK_SEQPACKET` are supported; macOS has no `SOCK_SEQPACKET` for Unix sockets.
