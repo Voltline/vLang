@@ -1,0 +1,20 @@
+// struct 方法里的 this 按值使用：返回、复制到变量、传参、放进容器，都得到副本
+struct Rect {
+    let x: int;
+    let w: int;
+    let name: string;
+    func moved(dx: int) -> Rect { this.x += dx; return this; }
+    func same() -> Rect { return this; }
+    func into(v: vector<Rect>) { v.push(this); }
+    func copy() -> Rect { let c = this; c.x = 0; return c; }
+}
+func show(r: Rect) { println(r.name, r.x); }
+func main() {
+    let r = Rect(x: 1, w: 2, name: "a" + "b");
+    let s = r.moved(5);
+    s.name = "changed";
+    let v: vector<Rect> = [];
+    r.into(v);
+    r.x = 100;
+    println(r.x, s.x, r.same().w, r.name, s.name, v[0].x, r.copy().x, r.x);
+}

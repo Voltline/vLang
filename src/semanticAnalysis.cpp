@@ -65,6 +65,14 @@ Scope* findLocalSpanOrigin(const Expr* expr, const std::function<Scope*(const st
 // expr 将用作 targetType 类型的值：确定列表字面量的元素类型，并检查空指针的写法
 void expectType(const ASTNode& node, const TypeInfo& targetType, Expr* expr)
 {
+    if (expr && !isTupleType(targetType) && targetType.kind != SymbolKind::Invalid && !dynamic_cast<TupleExpr*>(expr)) {
+        if (const TypeInfo srcType = evaluateExprType(expr); isTupleType(srcType)) {
+            reportErrorAt(*expr, "语义分析", "这个调用返回 " + std::to_string(srcType.typeParams.size()) + " 个值 "
+                                            + describeType(srcType) + "，此处需要单个 " + describeType(targetType)
+                                            + "；请先解构，例如 let a, b = ...（不需要的位置用 _）");
+            return;
+        }
+    }
     if (auto* list = dynamic_cast<ListExpr*>(expr)) {
         if (targetType.kind == SymbolKind::Array && targetType.pointerLevel == 0) {
             if (targetType.dims.size() != 1 || list->elements.size() != static_cast<size_t>(targetType.dims[0])) {
@@ -1714,6 +1722,10 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
                                        + " 个值，需要写作 let a, b = ...（不需要的位置用 _）");
                 } else if (inferred.kind != SymbolKind::Invalid) {
                     type = inferred;
+                    // struct 方法里的 this 是指向接收者的指针；let c = this 得到一份副本
+                    if (type.kind == SymbolKind::Class && type.pointerLevel == 1 && structTypeNames.count(type.className)) {
+                        type.pointerLevel = 0;
+                    }
                 }
                 type.isInferred = false;
             }
@@ -1917,6 +1929,21 @@ void SemanticAnalyzer::expandReadln(std::unique_ptr<Expr>& expr, size_t count)
     call->column = expr->column;
     call->fileId = expr->fileId;
     expr = std::move(call);
+}
+
+// 多返回值不能直接参与运算或比较，要先解构
+bool SemanticAnalyzer::rejectTupleOperand(const Expr& operand, const TypeInfo& type)
+{
+    if (!isTupleType(type)) return false;
+    std::string hint;
+    if (type.typeParams.size() == 2 && isErrorType(type.typeParams[1])) {
+        hint = "，例如 let v, err = ...; if (err != nil) { ... }";
+    } else {
+        hint = "，例如 let a, b = ...（不需要的位置用 _）";
+    }
+    reportError(operand, "这个调用返回 " + std::to_string(type.typeParams.size()) + " 个值 " + describeType(type)
+                         + "，不能直接参与运算或比较；请先解构" + hint);
+    return true;
 }
 
 void SemanticAnalyzer::analyzeReturn(ReturnStmt& stmt)
@@ -3397,6 +3424,7 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         const std::string symbol(1, binary->op);
         const TypeInfo lhsType = evaluateExprType(binary->lhs.get());
         const TypeInfo rhsType = evaluateExprType(binary->rhs.get());
+        if (rejectTupleOperand(*binary->lhs, lhsType) || rejectTupleOperand(*binary->rhs, rhsType)) return;
         if (std::string("+-*/%").find(binary->op) != std::string::npos) {
             if (hasOperators(lhsType, symbol)) {
                 const std::string method = findOperator(*binary, lhsType, symbol, { binary->rhs.get() }, true);
@@ -3420,6 +3448,7 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         }
     } else if (auto unary = dynamic_cast<UnaryExpr*>(&expr)) {
         analyzeExpr(*unary->rhs);
+        if (rejectTupleOperand(*unary->rhs, evaluateExprType(unary->rhs.get()))) return;
         if (unary->op == '-' && hasOperators(evaluateExprType(unary->rhs.get()), "-")) {
             const TypeInfo type = evaluateExprType(unary->rhs.get());
             const std::string method = findOperator(*unary, type, "-", {}, true);
@@ -3944,6 +3973,8 @@ void SemanticAnalyzer::analyzeBoolExpr(BoolExpr& boolExpr)
         // 比较运算：分析左右表达式
         if (boolExpr.lhs) analyzeExpr(*boolExpr.lhs);
         if (boolExpr.rhs) analyzeExpr(*boolExpr.rhs);
+        if (boolExpr.lhs && rejectTupleOperand(*boolExpr.lhs, evaluateExprType(boolExpr.lhs.get()))) return;
+        if (boolExpr.rhs) rejectTupleOperand(*boolExpr.rhs, evaluateExprType(boolExpr.rhs.get()));
     }
 }
 

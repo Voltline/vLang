@@ -1,0 +1,4 @@
+// 应当报错：多返回值不能当作单个实参
+func f() -> (int, error) { return 1, nil; }
+func g(x: int) {}
+func main() { g(f()); }

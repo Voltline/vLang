@@ -1936,6 +1936,11 @@ static llvm::Value* convertChecked(const ASTNode& node, const TypeInfo& source, 
 {
     llvm::Type* target = typeInfoToLLVMValueType(type, ctx.context);
     if (!val || !target) return val;
+    if (isClassValueType(type) && structTypeNames.count(type.className) && source.kind == SymbolKind::Class
+        && source.pointerLevel == 1 && source.className == type.className && val->getType()->isPointerTy()) {
+        // struct 方法里的 this 是指向接收者的指针；按值使用时读出整个 struct（复制由调用方的 takeOwned 完成）
+        return ctx.builder.CreateLoad(target, val, "this.value");
+    }
     bool compatible = true;
     if (source.kind != SymbolKind::Invalid) {
         if (isRawPtrType(type) || isRawPtrType(source)) {
