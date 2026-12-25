@@ -144,6 +144,198 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# 语言服务器（.vsl 着色器）：空诊断、文档符号、悬停、补全，以及不匹配括号/未闭合注释与字符串诊断
+if python3 - ./vlangc "$OUT_DIR" > "$OUT_DIR/lsp_vsl.out" 2>&1 <<'PY'
+import json
+import os
+import subprocess
+import sys
+
+vlangc, out_dir = sys.argv[1], os.path.abspath(sys.argv[2])
+proc = subprocess.Popen([vlangc, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+next_id = 0
+failures = []
+
+
+def send(obj):
+    body = json.dumps(obj).encode()
+    proc.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    proc.stdin.flush()
+
+
+def read():
+    length = 0
+    while True:
+        line = proc.stdout.readline()
+        if not line:
+            raise SystemExit("server closed the connection")
+        line = line.strip()
+        if not line:
+            break
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":")[1])
+    return json.loads(proc.stdout.read(length))
+
+
+def request(method, params):
+    global next_id
+    next_id += 1
+    send({"jsonrpc": "2.0", "id": next_id, "method": method, "params": params})
+    while True:
+        msg = read()
+        if msg.get("id") == next_id:
+            return msg.get("result")
+
+
+def notification(method):
+    while True:
+        msg = read()
+        if msg.get("method") == method:
+            return msg["params"]
+
+
+def check(name, ok, detail=""):
+    if not ok:
+        failures.append(f"{name}: {detail}")
+
+
+valid_text = """// Vitra Shader Language sample with {([ in comment
+/* block comment with { and " */
+uniform u_mvp: mat4;
+texture u_albedo: sampler2D;
+in a_pos: vec3;
+varying v_uv: vec2;
+const EPS: f32 = 1.5e-3;
+
+func shade(n: vec3, l: vec3) -> f32 {
+    return max(dot(normalize(n), normalize(l)), 0.0);
+}
+
+@vertex
+func vs_main() -> vec4 {
+    let idx = vertex_index;
+    let tag = "brace { inside string";
+    return u_mvp * vec4(a_pos, 1.0);
+}
+
+@fragment
+func fs_main() -> vec4 {
+    let base = sample(u_albedo, v_uv);
+    let edge = smoothstep(0.0, 1.0, frag_coord.x);
+    if !front_facing { discard; }
+    return vec4(base.rgb * shade(vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0)) * edge, base.a);
+}
+
+@compute
+func cs_main() {
+    let x: f32 = 1.0;
+}
+"""
+
+valid_path = os.path.join(out_dir, "shader.vsl")
+with open(valid_path, "w", encoding="utf-8") as f:
+    f.write(valid_text)
+valid_uri = "file://" + valid_path
+lines = valid_text.split("\n")
+
+
+def pos(needle, line_contains, offset=0):
+    for i, line in enumerate(lines):
+        if line_contains in line:
+            return {"line": i, "character": line.index(needle) + offset}
+    raise SystemExit("not found: " + line_contains)
+
+
+init = request("initialize", {"capabilities": {}, "processId": None, "rootUri": None})
+check("initialize", init and init["capabilities"]["hoverProvider"] is True, init)
+send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+
+send({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+      "params": {"textDocument": {"uri": valid_uri, "languageId": "vsl", "version": 1, "text": valid_text}}})
+diag_params = notification("textDocument/publishDiagnostics")
+check("valid uri", diag_params["uri"] == valid_uri, diag_params)
+check("valid empty diagnostics", diag_params["diagnostics"] == [], diag_params)
+
+doc = {"uri": valid_uri}
+symbols = request("textDocument/documentSymbol", {"textDocument": doc})
+sym_names = {s["name"]: s for s in symbols or []}
+expected_syms = {"u_mvp", "u_albedo", "a_pos", "v_uv", "EPS", "shade", "vs_main", "fs_main", "cs_main"}
+check("documentSymbol names", expected_syms <= set(sym_names), sym_names.keys())
+check("vertex detail", "vs_main" in sym_names and "@vertex" in sym_names["vs_main"]["detail"], sym_names.get("vs_main"))
+check("fragment detail", "fs_main" in sym_names and "@fragment" in sym_names["fs_main"]["detail"], sym_names.get("fs_main"))
+check("compute detail", "cs_main" in sym_names and "@compute" in sym_names["cs_main"]["detail"], sym_names.get("cs_main"))
+
+hover_type = request("textDocument/hover", {"textDocument": doc, "position": pos("mat4", "uniform u_mvp", 1)})
+check("hover type", hover_type and "mat4" in hover_type["contents"]["value"], hover_type)
+hover_kw = request("textDocument/hover", {"textDocument": doc, "position": pos("discard", "discard;", 1)})
+check("hover keyword", hover_kw and "discard" in hover_kw["contents"]["value"], hover_kw)
+hover_attr = request("textDocument/hover", {"textDocument": doc, "position": pos("@vertex", "@vertex", 2)})
+check("hover attribute", hover_attr and "@vertex" in hover_attr["contents"]["value"], hover_attr)
+hover_bvar = request("textDocument/hover", {"textDocument": doc, "position": pos("frag_coord", "frag_coord.x", 2)})
+check("hover builtin var", hover_bvar and "frag_coord" in hover_bvar["contents"]["value"], hover_bvar)
+hover_dot = request("textDocument/hover", {"textDocument": doc, "position": pos("dot", "dot(normalize", 1)})
+check("hover builtin dot", hover_dot and "func dot" in hover_dot["contents"]["value"], hover_dot)
+hover_sample = request("textDocument/hover", {"textDocument": doc, "position": pos("sample", "sample(u_albedo", 2)})
+check("hover builtin sample", hover_sample and "func sample" in hover_sample["contents"]["value"], hover_sample)
+hover_sym = request("textDocument/hover", {"textDocument": doc, "position": pos("u_mvp", "return u_mvp", 1)})
+check("hover declared symbol", hover_sym and "uniform u_mvp: mat4" in hover_sym["contents"]["value"], hover_sym)
+
+comp = request("textDocument/completion", {"textDocument": doc, "position": pos("let x", "let x: f32", 0)})
+labels = {i["label"] for i in (comp or {}).get("items", [])}
+needed_comp = {
+    "vec4", "mat4", "sampler2D", "uniform", "varying", "discard",
+    "@vertex", "@fragment", "@compute",
+    "vertex_index", "frag_coord", "front_facing",
+    "dot", "cross", "normalize", "smoothstep", "sample",
+    "u_mvp", "u_albedo", "a_pos", "v_uv", "shade", "vs_main", "fs_main",
+}
+check("completion items", needed_comp <= labels, needed_comp - labels)
+
+comp_swz = request("textDocument/completion", {"textDocument": doc, "position": pos("rgb", "base.rgb", 0)})
+swz_labels = {i["label"] for i in (comp_swz or {}).get("items", [])}
+check("swizzle completion", {"x", "xyz", "rgb", "rgba"} <= swz_labels, swz_labels)
+
+# 不平衡花括号的非法 .vsl：应给出带行列号的错误诊断
+bad_uri = "file://" + os.path.join(out_dir, "broken.vsl")
+bad_text = "@fragment\nfunc broken() -> vec4 {\n    let c = vec4(1.0, 0.0, 0.0, 1.0);\n    return c;\n"
+send({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+      "params": {"textDocument": {"uri": bad_uri, "languageId": "vsl", "version": 1, "text": bad_text}}})
+bad_diag = notification("textDocument/publishDiagnostics")
+check("broken uri", bad_diag["uri"] == bad_uri, bad_diag)
+check("unbalanced brace diagnostic",
+      len(bad_diag["diagnostics"]) == 1
+      and bad_diag["diagnostics"][0]["severity"] == 1
+      and bad_diag["diagnostics"][0]["range"]["start"]["line"] == 1
+      and "{" in bad_diag["diagnostics"][0]["message"],
+      bad_diag)
+
+# 未闭合块注释与字符串诊断
+bad2_text = 'func bad2() {\n    let s = "unclosed\n    /* never closed\n}\n'
+send({"jsonrpc": "2.0", "method": "textDocument/didChange",
+      "params": {"textDocument": {"uri": bad_uri, "version": 2}, "contentChanges": [{"text": bad2_text}]}})
+bad2_diag = notification("textDocument/publishDiagnostics")
+msgs = [d["message"] for d in bad2_diag["diagnostics"]]
+check("unclosed string/comment diagnostics",
+      any("string" in m for m in msgs) and any("comment" in m for m in msgs),
+      bad2_diag)
+
+request("shutdown", None)
+send({"jsonrpc": "2.0", "method": "exit"})
+proc.wait(timeout=10)
+check("exit status", proc.returncode == 0, proc.returncode)
+if failures:
+    print("\n".join(failures))
+    sys.exit(1)
+print("vsl lsp ok")
+PY
+then
+    echo "[PASS] vlangc lsp (.vsl)"
+    PASS=$((PASS + 1))
+else
+    echo "[FAIL] vlangc lsp (.vsl)"; cat "$OUT_DIR/lsp_vsl.out"
+    FAIL=$((FAIL + 1))
+fi
+
 # 文档：参考文档和 README 中的每个例子都要能编译运行、输出一致，链接都要有效
 if python3 tools/doctest.py --vlangc ./vlangc docs/reference/*.md README.md > "$OUT_DIR/doctest.out" 2>&1; then
     echo "[PASS] 文档例子 ($(tail -1 "$OUT_DIR/doctest.out"))"

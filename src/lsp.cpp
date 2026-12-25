@@ -633,11 +633,590 @@ std::string pathToUri(const std::string& path)
     return out;
 }
 
+// ===== 轻量级 .vsl（Vitra Shader Language）分析器 =====
+
+bool isVslPath(const std::string& s)
+{
+    return s.ends_with(".vsl");
+}
+
+struct VslEntry {
+    const char* name;
+    const char* signature;
+    const char* doc;
+    int compKind; // LSP CompletionItemKind
+};
+
+const VslEntry kVslEntries[] = {
+    // Types
+    { "f32", "type f32", "32-bit IEEE 754 floating-point scalar.", 14 },
+    { "i32", "type i32", "32-bit signed integer scalar.", 14 },
+    { "u32", "type u32", "32-bit unsigned integer scalar.", 14 },
+    { "bool", "type bool", "Boolean scalar (`true` or `false`).", 14 },
+    { "void", "type void", "Empty return type.", 14 },
+    { "vec2", "type vec2", "2-component `f32` vector (`.xy`, `.rg`).", 14 },
+    { "vec3", "type vec3", "3-component `f32` vector (`.xyz`, `.rgb`).", 14 },
+    { "vec4", "type vec4", "4-component `f32` vector (`.xyzw`, `.rgba`).", 14 },
+    { "ivec2", "type ivec2", "2-component `i32` vector (`.xy`, `.rg`).", 14 },
+    { "ivec3", "type ivec3", "3-component `i32` vector (`.xyz`, `.rgb`).", 14 },
+    { "ivec4", "type ivec4", "4-component `i32` vector (`.xyzw`, `.rgba`).", 14 },
+    { "mat4", "type mat4", "4x4 `f32` matrix.", 14 },
+    { "sampler2D", "type sampler2D", "2D texture sampler handle.", 14 },
+    // Keywords
+    { "func", "func <name>(...) -> <type>", "Declare a shader entry point or helper function.", 14 },
+    { "let", "let <name>[: <type>] = <expr>", "Declare a local mutable variable.", 14 },
+    { "const", "const <name>[: <type>] = <expr>", "Declare a compile-time constant.", 14 },
+    { "return", "return [expr]", "Return from the current function.", 14 },
+    { "if", "if <cond> { ... }", "Conditional branch.", 14 },
+    { "else", "else { ... }", "Alternative branch of an `if` statement.", 14 },
+    { "for", "for ... { ... }", "Loop statement.", 14 },
+    { "while", "while <cond> { ... }", "Conditional loop statement.", 14 },
+    { "break", "break", "Exit the innermost loop.", 14 },
+    { "continue", "continue", "Continue to the next iteration of the innermost loop.", 14 },
+    { "discard", "discard", "Discard the current fragment without writing outputs.", 14 },
+    { "uniform", "uniform <name>: <type>", "Declare a shader uniform parameter.", 14 },
+    { "texture", "texture <name>: sampler2D", "Declare a shader texture binding.", 14 },
+    { "in", "in <name>: <type>", "Declare a shader stage input.", 14 },
+    { "out", "out <name>: <type>", "Declare a shader stage output.", 14 },
+    { "varying", "varying <name>: <type>", "Declare an interpolated inter-stage variable.", 14 },
+    { "true", "true: bool", "Boolean literal `true`.", 14 },
+    { "false", "false: bool", "Boolean literal `false`.", 14 },
+    // Stage attributes
+    { "@vertex", "@vertex", "Vertex shader stage entry point attribute.", 14 },
+    { "@fragment", "@fragment", "Fragment shader stage entry point attribute.", 14 },
+    { "@compute", "@compute", "Compute shader stage entry point attribute.", 14 },
+    // Built-in variables
+    { "vertex_index", "vertex_index: u32", "Built-in index of the current vertex in a vertex shader.", 6 },
+    { "instance_index", "instance_index: u32", "Built-in index of the current instance in a vertex shader.", 6 },
+    { "frag_coord", "frag_coord: vec4", "Built-in window-space fragment coordinates `(x, y, z, 1/w)`.", 6 },
+    { "front_facing", "front_facing: bool", "Built-in flag indicating whether the fragment belongs to a front-facing primitive.", 6 },
+    // Shader built-in functions
+    { "dot", "func dot(x: vecN, y: vecN) -> f32", "Dot product of two vectors.", 3 },
+    { "cross", "func cross(x: vec3, y: vec3) -> vec3", "Cross product of two 3D vectors.", 3 },
+    { "normalize", "func normalize(v: vecN) -> vecN", "Unit-length vector in the same direction as `v`.", 3 },
+    { "length", "func length(v: vecN) -> f32", "Euclidean length of vector `v`.", 3 },
+    { "clamp", "func clamp(x: T, minVal: T, maxVal: T) -> T", "Constrain `x` to `[minVal, maxVal]`.", 3 },
+    { "mix", "func mix(x: T, y: T, a: T | f32) -> T", "Linearly interpolate between `x` and `y` using factor `a`.", 3 },
+    { "max", "func max(x: T, y: T) -> T", "Component-wise maximum of `x` and `y`.", 3 },
+    { "min", "func min(x: T, y: T) -> T", "Component-wise minimum of `x` and `y`.", 3 },
+    { "pow", "func pow(x: T, y: T) -> T", "Raise `x` to the power `y`.", 3 },
+    { "sqrt", "func sqrt(x: T) -> T", "Square root of `x`.", 3 },
+    { "abs", "func abs(x: T) -> T", "Absolute value of `x`.", 3 },
+    { "sin", "func sin(angle: T) -> T", "Sine of `angle` (in radians).", 3 },
+    { "cos", "func cos(angle: T) -> T", "Cosine of `angle` (in radians).", 3 },
+    { "floor", "func floor(x: T) -> T", "Largest integer value less than or equal to `x`.", 3 },
+    { "fract", "func fract(x: T) -> T", "Fractional part `x - floor(x)`.", 3 },
+    { "reflect", "func reflect(I: vecN, N: vecN) -> vecN", "Reflection direction for incident vector `I` and surface normal `N`.", 3 },
+    { "smoothstep", "func smoothstep(edge0: T, edge1: T, x: T) -> T", "Smooth Hermite interpolation between `0` and `1`.", 3 },
+    { "sample", "func sample(tex: sampler2D, uv: vec2) -> vec4", "Sample a 2D texture at coordinates `uv`.", 3 },
+};
+
+const char* const kVslSwizzles[] = {
+    "x", "y", "z", "w", "xy", "xyz", "xyzw",
+    "r", "g", "b", "a", "rg", "rgb", "rgba"
+};
+
+const VslEntry* findVslEntry(const std::string& name)
+{
+    for (const auto& e : kVslEntries) {
+        if (name == e.name) return &e;
+    }
+    return nullptr;
+}
+
+enum class VslTokKind { Ident, Attribute, Number, String, Punct };
+
+struct VslToken {
+    VslTokKind kind;
+    std::string text;
+    int line;
+    int col;
+    int endCol;
+};
+
+struct VslDiag {
+    int line;
+    int col;
+    int endLine;
+    int endCol;
+    std::string severity;
+    std::string message;
+};
+
+struct VslSymbol {
+    std::string name;
+    std::string detail;
+    std::string hoverSig;
+    int kind;     // LSP SymbolKind
+    int compKind; // LSP CompletionItemKind
+    int line, col, endLine, endCol;
+    int nameLine, nameCol, nameEndCol;
+    bool topLevel = true;
+};
+
+struct VslAnalysis {
+    std::vector<VslToken> tokens;
+    std::vector<VslDiag> diagnostics;
+    std::vector<VslSymbol> symbols;
+};
+
+bool isVslTopDeclKeyword(const std::string& s)
+{
+    return s == "uniform" || s == "texture" || s == "in" || s == "out" || s == "varying" || s == "const";
+}
+
+bool isVslStageAttr(const std::string& s)
+{
+    return s == "@vertex" || s == "@fragment" || s == "@compute";
+}
+
+VslAnalysis analyzeVsl(const std::vector<std::string>& lines)
+{
+    VslAnalysis a;
+    auto uc = [](char c) { return static_cast<unsigned char>(c); };
+
+    struct OpenDelim {
+        char ch;
+        int line;
+        int col;
+        size_t tokIdx;
+    };
+    std::vector<OpenDelim> stack;
+    std::map<size_t, size_t> matchingClose;
+    bool inBlockComment = false;
+    int commentLine = 1, commentCol = 1;
+
+    for (size_t li = 0; li < lines.size(); ++li) {
+        const int lineNo = static_cast<int>(li) + 1;
+        const std::string& s = lines[li];
+        size_t i = 0;
+        while (i < s.size()) {
+            if (inBlockComment) {
+                if (s[i] == '*' && i + 1 < s.size() && s[i + 1] == '/') {
+                    inBlockComment = false;
+                    i += 2;
+                } else {
+                    ++i;
+                }
+                continue;
+            }
+            if (std::isspace(uc(s[i]))) {
+                ++i;
+                continue;
+            }
+            if (s[i] == '/' && i + 1 < s.size() && s[i + 1] == '/') break;
+            if (s[i] == '/' && i + 1 < s.size() && s[i + 1] == '*') {
+                inBlockComment = true;
+                commentLine = lineNo;
+                commentCol = static_cast<int>(i) + 1;
+                i += 2;
+                continue;
+            }
+            if (s[i] == '*' && i + 1 < s.size() && s[i + 1] == '/') {
+                a.diagnostics.push_back({ lineNo, static_cast<int>(i) + 1, lineNo, static_cast<int>(i) + 2,
+                                          "error", "unexpected '*/' without matching '/*'" });
+                i += 2;
+                continue;
+            }
+            if (s[i] == '"') {
+                const size_t start = i++;
+                bool closed = false;
+                while (i < s.size()) {
+                    if (s[i] == '\\' && i + 1 < s.size()) {
+                        i += 2;
+                        continue;
+                    }
+                    if (s[i] == '"') {
+                        closed = true;
+                        ++i;
+                        break;
+                    }
+                    ++i;
+                }
+                if (!closed) {
+                    const int endCol = std::max(static_cast<int>(start) + 1, static_cast<int>(s.size()));
+                    a.diagnostics.push_back({ lineNo, static_cast<int>(start) + 1, lineNo, endCol,
+                                              "error", "unclosed string literal" });
+                } else {
+                    a.tokens.push_back({ VslTokKind::String, s.substr(start, i - start),
+                                         lineNo, static_cast<int>(start) + 1, static_cast<int>(i) });
+                }
+                continue;
+            }
+            if (s[i] == '@' && i + 1 < s.size() && (std::isalpha(uc(s[i + 1])) || s[i + 1] == '_')) {
+                const size_t start = i++;
+                while (i < s.size() && (std::isalnum(uc(s[i])) || s[i] == '_')) ++i;
+                a.tokens.push_back({ VslTokKind::Attribute, s.substr(start, i - start),
+                                     lineNo, static_cast<int>(start) + 1, static_cast<int>(i) });
+                continue;
+            }
+            if (std::isalpha(uc(s[i])) || s[i] == '_') {
+                const size_t start = i++;
+                while (i < s.size() && (std::isalnum(uc(s[i])) || s[i] == '_')) ++i;
+                a.tokens.push_back({ VslTokKind::Ident, s.substr(start, i - start),
+                                     lineNo, static_cast<int>(start) + 1, static_cast<int>(i) });
+                continue;
+            }
+            if (std::isdigit(uc(s[i])) || (s[i] == '.' && i + 1 < s.size() && std::isdigit(uc(s[i + 1])))) {
+                const size_t start = i;
+                if (s[i] == '0' && i + 1 < s.size()
+                    && (s[i + 1] == 'x' || s[i + 1] == 'X' || s[i + 1] == 'b' || s[i + 1] == 'B'
+                        || s[i + 1] == 'o' || s[i + 1] == 'O')) {
+                    i += 2;
+                    while (i < s.size() && (std::isxdigit(uc(s[i])) || s[i] == '_')) ++i;
+                } else {
+                    while (i < s.size() && (std::isdigit(uc(s[i])) || s[i] == '_')) ++i;
+                    if (i < s.size() && s[i] == '.') {
+                        ++i;
+                        while (i < s.size() && (std::isdigit(uc(s[i])) || s[i] == '_')) ++i;
+                    }
+                    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+                        const size_t expPos = i++;
+                        if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+                        const size_t digStart = i;
+                        while (i < s.size() && std::isdigit(uc(s[i]))) ++i;
+                        if (i == digStart) i = expPos;
+                    }
+                }
+                if (i < s.size() && (s[i] == 'f' || s[i] == 'F' || s[i] == 'u' || s[i] == 'U')) ++i;
+                a.tokens.push_back({ VslTokKind::Number, s.substr(start, i - start),
+                                     lineNo, static_cast<int>(start) + 1, static_cast<int>(i) });
+                continue;
+            }
+            if (s[i] == '-' && i + 1 < s.size() && s[i + 1] == '>') {
+                a.tokens.push_back({ VslTokKind::Punct, "->", lineNo, static_cast<int>(i) + 1, static_cast<int>(i) + 2 });
+                i += 2;
+                continue;
+            }
+            if (s[i] == '(' || s[i] == '[' || s[i] == '{') {
+                const size_t tokIdx = a.tokens.size();
+                a.tokens.push_back({ VslTokKind::Punct, std::string(1, s[i]),
+                                     lineNo, static_cast<int>(i) + 1, static_cast<int>(i) + 1 });
+                stack.push_back({ s[i], lineNo, static_cast<int>(i) + 1, tokIdx });
+                ++i;
+                continue;
+            }
+            if (s[i] == ')' || s[i] == ']' || s[i] == '}') {
+                const char close = s[i];
+                const char want = close == ')' ? '(' : close == ']' ? '[' : '{';
+                const size_t tokIdx = a.tokens.size();
+                a.tokens.push_back({ VslTokKind::Punct, std::string(1, close),
+                                     lineNo, static_cast<int>(i) + 1, static_cast<int>(i) + 1 });
+                if (stack.empty()) {
+                    a.diagnostics.push_back({ lineNo, static_cast<int>(i) + 1, lineNo, static_cast<int>(i) + 1,
+                                              "error", std::string("unexpected '") + close + "'" });
+                } else if (stack.back().ch == want) {
+                    matchingClose[stack.back().tokIdx] = tokIdx;
+                    stack.pop_back();
+                } else {
+                    size_t matchIdx = stack.size();
+                    for (size_t k = stack.size(); k > 0; --k) {
+                        if (stack[k - 1].ch == want) {
+                            matchIdx = k - 1;
+                            break;
+                        }
+                    }
+                    if (matchIdx < stack.size()) {
+                        for (size_t j = stack.size(); j > matchIdx + 1; --j) {
+                            const auto& u = stack[j - 1];
+                            a.diagnostics.push_back({ u.line, u.col, u.line, u.col, "error",
+                                                      std::string("unclosed '") + u.ch + "' before '" + close + "'" });
+                        }
+                        matchingClose[stack[matchIdx].tokIdx] = tokIdx;
+                        stack.resize(matchIdx);
+                    } else {
+                        const char expected = stack.back().ch == '(' ? ')' : stack.back().ch == '[' ? ']' : '}';
+                        a.diagnostics.push_back({ lineNo, static_cast<int>(i) + 1, lineNo, static_cast<int>(i) + 1, "error",
+                                                  std::string("mismatched '") + close + "' (expected '" + expected + "')" });
+                    }
+                }
+                ++i;
+                continue;
+            }
+            a.tokens.push_back({ VslTokKind::Punct, std::string(1, s[i]),
+                                 lineNo, static_cast<int>(i) + 1, static_cast<int>(i) + 1 });
+            ++i;
+        }
+    }
+    if (inBlockComment) {
+        a.diagnostics.push_back({ commentLine, commentCol, commentLine, commentCol + 1,
+                                  "error", "unclosed block comment" });
+    }
+    for (const auto& u : stack) {
+        a.diagnostics.push_back({ u.line, u.col, u.line, u.col,
+                                  "error", std::string("unclosed '") + u.ch + "'" });
+    }
+
+    // 计算每个 token 所在的花括号深度
+    std::vector<int> braceDepth(a.tokens.size(), 0);
+    int depth = 0;
+    for (size_t i = 0; i < a.tokens.size(); ++i) {
+        if (a.tokens[i].kind == VslTokKind::Punct && a.tokens[i].text == "}" && depth > 0) --depth;
+        braceDepth[i] = depth;
+        if (a.tokens[i].kind == VslTokKind::Punct && a.tokens[i].text == "{") ++depth;
+    }
+
+    auto formatRange = [&](size_t from, size_t to) {
+        std::string out;
+        for (size_t k = from; k <= to && k < a.tokens.size(); ++k) {
+            const std::string& t = a.tokens[k].text;
+            if (!out.empty()) {
+                const std::string& prev = a.tokens[k - 1].text;
+                const bool noSpace = prev == "(" || prev == "[" || prev == "." || t == ")" || t == "]"
+                                  || t == "," || t == ":" || t == "." || t == "[";
+                if (!noSpace) out += ' ';
+            }
+            out += t;
+        }
+        return out;
+    };
+
+    auto collectType = [&](size_t from, size_t& nextIdx) {
+        std::string ty;
+        size_t k = from;
+        const int baseLine = k < a.tokens.size() ? a.tokens[k].line : 0;
+        while (k < a.tokens.size()) {
+            const auto& tk = a.tokens[k];
+            if (tk.text == ";" || tk.text == "=" || tk.text == "{" || tk.text == "}" || tk.text == ",") break;
+            if (k > from && tk.line != baseLine) break;
+            if (tk.kind == VslTokKind::Attribute) break;
+            if (k > from && (tk.text == "func" || isVslTopDeclKeyword(tk.text))) break;
+            if (!ty.empty() && tk.text != "[" && tk.text != "]" && a.tokens[k - 1].text != "[") ty += ' ';
+            ty += tk.text;
+            ++k;
+        }
+        nextIdx = k;
+        return ty;
+    };
+
+    auto extractParams = [&](size_t lparenIdx, size_t rparenIdx) {
+        for (size_t k = lparenIdx + 1; k < rparenIdx; ++k) {
+            if (a.tokens[k].kind != VslTokKind::Ident) continue;
+            if (k + 1 < rparenIdx && a.tokens[k + 1].text == ":") {
+                const auto& pt = a.tokens[k];
+                size_t nextK = k + 2;
+                std::string ptype;
+                while (nextK < rparenIdx && a.tokens[nextK].text != "," && a.tokens[nextK].text != "=") {
+                    if (!ptype.empty() && a.tokens[nextK].text != "[" && a.tokens[nextK].text != "]"
+                        && a.tokens[nextK - 1].text != "[") ptype += ' ';
+                    ptype += a.tokens[nextK].text;
+                    ++nextK;
+                }
+                const std::string sig = pt.text + (ptype.empty() ? "" : ": " + ptype);
+                a.symbols.push_back({ pt.text, ptype, sig, 13, 6,
+                                      pt.line, pt.col, pt.line, pt.endCol,
+                                      pt.line, pt.col, pt.endCol, false });
+                k = nextK;
+            }
+        }
+    };
+
+    auto parseFuncDecl = [&](size_t funcStartIdx, size_t nameIdx, const std::string& attrPrefix,
+                             int startLine, int startCol) -> size_t {
+        const auto& nameTok = a.tokens[nameIdx];
+        size_t j = nameIdx + 1;
+        std::string paramsStr = "()";
+        if (j < a.tokens.size() && a.tokens[j].text == "(") {
+            auto it = matchingClose.find(j);
+            if (it != matchingClose.end()) {
+                paramsStr = formatRange(j, it->second);
+                extractParams(j, it->second);
+                j = it->second + 1;
+            }
+        }
+        std::string retStr;
+        if (j < a.tokens.size() && a.tokens[j].text == "->") {
+            size_t nextJ = j + 1;
+            const std::string rt = collectType(j + 1, nextJ);
+            if (!rt.empty()) retStr = " -> " + rt;
+            j = nextJ;
+        }
+        int endLine = nameTok.line, endCol = nameTok.endCol;
+        if (j > funcStartIdx && j - 1 < a.tokens.size()) {
+            endLine = a.tokens[j - 1].line;
+            endCol = a.tokens[j - 1].endCol;
+        }
+        if (j < a.tokens.size() && a.tokens[j].text == "{") {
+            auto it = matchingClose.find(j);
+            if (it != matchingClose.end()) {
+                endLine = a.tokens[it->second].line;
+                endCol = a.tokens[it->second].endCol;
+            } else {
+                endLine = a.tokens[j].line;
+                endCol = a.tokens[j].endCol;
+            }
+        }
+        if (endLine < nameTok.line || (endLine == nameTok.line && endCol < nameTok.endCol)) {
+            endLine = nameTok.line;
+            endCol = nameTok.endCol;
+        }
+        const std::string sig = (attrPrefix.empty() ? "" : attrPrefix + " ") + "func " + nameTok.text + paramsStr + retStr;
+        a.symbols.push_back({ nameTok.text, sig, sig, 12, 3,
+                              startLine, startCol, endLine, endCol,
+                              nameTok.line, nameTok.col, nameTok.endCol, true });
+        return j;
+    };
+
+    std::string pendingAttr;
+    int pendingAttrLine = 0, pendingAttrCol = 0;
+
+    for (size_t i = 0; i < a.tokens.size();) {
+        const auto& tok = a.tokens[i];
+        if (braceDepth[i] == 0) {
+            if (tok.kind == VslTokKind::Attribute && isVslStageAttr(tok.text)) {
+                pendingAttr = tok.text;
+                pendingAttrLine = tok.line;
+                pendingAttrCol = tok.col;
+                ++i;
+                if (i < a.tokens.size() && a.tokens[i].text == "(") {
+                    auto it = matchingClose.find(i);
+                    if (it != matchingClose.end()) {
+                        pendingAttr += formatRange(i, it->second);
+                        i = it->second + 1;
+                    }
+                }
+                continue;
+            }
+            if (tok.kind == VslTokKind::Ident && tok.text == "func"
+                && i + 1 < a.tokens.size() && a.tokens[i + 1].kind == VslTokKind::Ident) {
+                const int startLine = pendingAttr.empty() ? tok.line : pendingAttrLine;
+                const int startCol = pendingAttr.empty() ? tok.col : pendingAttrCol;
+                const std::string attr = pendingAttr;
+                pendingAttr.clear();
+                i = parseFuncDecl(i, i + 1, attr, startLine, startCol);
+                continue;
+            }
+            if (!pendingAttr.empty() && tok.kind == VslTokKind::Ident && !isVslTopDeclKeyword(tok.text)
+                && i + 1 < a.tokens.size() && a.tokens[i + 1].text == "(") {
+                const std::string attr = pendingAttr;
+                const int startLine = pendingAttrLine, startCol = pendingAttrCol;
+                pendingAttr.clear();
+                i = parseFuncDecl(i, i, attr, startLine, startCol);
+                continue;
+            }
+            if (!pendingAttr.empty() && tok.kind == VslTokKind::Punct && tok.text == "{") {
+                int endLine = tok.line, endCol = tok.endCol;
+                auto it = matchingClose.find(i);
+                if (it != matchingClose.end()) {
+                    endLine = a.tokens[it->second].line;
+                    endCol = a.tokens[it->second].endCol;
+                }
+                a.symbols.push_back({ pendingAttr, pendingAttr, pendingAttr, 12, 3,
+                                      pendingAttrLine, pendingAttrCol, endLine, endCol,
+                                      pendingAttrLine, pendingAttrCol,
+                                      pendingAttrCol + static_cast<int>(pendingAttr.size()) - 1, true });
+                pendingAttr.clear();
+                ++i;
+                continue;
+            }
+            if (tok.kind == VslTokKind::Ident && isVslTopDeclKeyword(tok.text)) {
+                pendingAttr.clear();
+                const std::string& kw = tok.text;
+                size_t j = i + 1;
+                if (j < a.tokens.size() && a.tokens[j].text == "(") {
+                    auto it = matchingClose.find(j);
+                    if (it != matchingClose.end()) j = it->second + 1;
+                }
+                if (j < a.tokens.size() && a.tokens[j].kind == VslTokKind::Ident) {
+                    size_t nameIdx = j;
+                    std::string typeStr;
+                    bool isBlock = false;
+                    size_t scanAfter = j + 1;
+                    if (j + 1 < a.tokens.size() && a.tokens[j + 1].text == ":") {
+                        typeStr = collectType(j + 2, scanAfter);
+                    } else if (j + 1 < a.tokens.size() && a.tokens[j + 1].text == "=") {
+                        scanAfter = j + 1;
+                    } else if (j + 1 < a.tokens.size() && a.tokens[j + 1].kind == VslTokKind::Ident
+                               && a.tokens[j + 1].line == a.tokens[j].line
+                               && !isVslTopDeclKeyword(a.tokens[j + 1].text) && a.tokens[j + 1].text != "func") {
+                        typeStr = a.tokens[j].text;
+                        nameIdx = j + 1;
+                        scanAfter = j + 2;
+                    } else if (j + 1 < a.tokens.size() && a.tokens[j + 1].text == "{") {
+                        isBlock = true;
+                        scanAfter = j + 1;
+                    } else if (kw == "texture") {
+                        typeStr = "sampler2D";
+                    }
+                    const auto& nameTok = a.tokens[nameIdx];
+                    int endLine = nameTok.line, endCol = nameTok.endCol;
+                    size_t nextI = scanAfter;
+                    if (isBlock) {
+                        auto it = matchingClose.find(scanAfter);
+                        if (it != matchingClose.end()) {
+                            endLine = a.tokens[it->second].line;
+                            endCol = a.tokens[it->second].endCol;
+                        }
+                    } else {
+                        size_t k = scanAfter;
+                        while (k < a.tokens.size()) {
+                            const auto& tk = a.tokens[k];
+                            if (tk.text == ";") {
+                                endLine = tk.line;
+                                endCol = tk.endCol;
+                                nextI = k + 1;
+                                break;
+                            }
+                            if (tk.text == "{" || tk.text == "}" || tk.kind == VslTokKind::Attribute) {
+                                nextI = k;
+                                break;
+                            }
+                            if (tk.line != tok.line && (tk.text == "func" || isVslTopDeclKeyword(tk.text))) {
+                                nextI = k;
+                                break;
+                            }
+                            endLine = tk.line;
+                            endCol = tk.endCol;
+                            ++k;
+                            nextI = k;
+                        }
+                    }
+                    if (endLine < nameTok.line || (endLine == nameTok.line && endCol < nameTok.endCol)) {
+                        endLine = nameTok.line;
+                        endCol = nameTok.endCol;
+                    }
+                    const std::string detail = kw + (typeStr.empty() ? "" : " " + typeStr);
+                    const std::string hoverSig = kw + " " + nameTok.text + (typeStr.empty() ? "" : ": " + typeStr);
+                    const int symKind = kw == "const" ? 14 : isBlock ? 23 : 13;
+                    const int compKind = kw == "const" ? 21 : 6;
+                    a.symbols.push_back({ nameTok.text, detail, hoverSig, symKind, compKind,
+                                          tok.line, tok.col, endLine, endCol,
+                                          nameTok.line, nameTok.col, nameTok.endCol, true });
+                    i = nextI;
+                    continue;
+                }
+            }
+            if (!pendingAttr.empty()) pendingAttr.clear();
+        } else {
+            // 函数体内的局部变量（用于补全与悬停，不放入顶层 documentSymbol）
+            if (tok.kind == VslTokKind::Ident && (tok.text == "let" || tok.text == "const")
+                && i + 1 < a.tokens.size() && a.tokens[i + 1].kind == VslTokKind::Ident) {
+                const auto& nameTok = a.tokens[i + 1];
+                std::string typeStr;
+                size_t nextI = i + 2;
+                if (nextI < a.tokens.size() && a.tokens[nextI].text == ":") {
+                    typeStr = collectType(nextI + 1, nextI);
+                }
+                const std::string hoverSig = tok.text + " " + nameTok.text + (typeStr.empty() ? "" : ": " + typeStr);
+                a.symbols.push_back({ nameTok.text, typeStr, hoverSig, tok.text == "const" ? 14 : 13,
+                                      tok.text == "const" ? 21 : 6,
+                                      tok.line, tok.col, nameTok.line, nameTok.endCol,
+                                      nameTok.line, nameTok.col, nameTok.endCol, false });
+                i = nextI;
+                continue;
+            }
+        }
+        ++i;
+    }
+    return a;
+}
+
 struct Document {
     std::string uri, path, text;
     std::vector<std::string> lines;
     bool dirty = true;
     Json bundle;
+    VslAnalysis vsl;
 };
 
 struct Server {
@@ -721,14 +1300,41 @@ struct Server {
              + std::to_string(toClient(d, endLine, endColInclusive + 1)) + "}}";
     }
 
+    static bool isVsl(const Document& d)
+    {
+        return isVslPath(d.uri) || isVslPath(d.path);
+    }
+
     void setOverlays()
     {
         gSourceOverlay.clear();
-        for (const auto& [uri, d] : docs) gSourceOverlay[canonical(d.path)] = d.text;
+        for (const auto& [uri, d] : docs) {
+            if (!isVsl(d)) gSourceOverlay[canonical(d.path)] = d.text;
+        }
+    }
+
+    void analyzeVslDoc(Document& d)
+    {
+        d.vsl = analyzeVsl(d.lines);
+        d.dirty = false;
+        std::string diags = "[";
+        bool first = true;
+        for (const auto& diag : d.vsl.diagnostics) {
+            const int severity = diag.severity == "error" ? 1 : diag.severity == "warning" ? 2 : 3;
+            diags += (first ? "" : ",");
+            first = false;
+            diags += "{\"range\":" + range(d, diag.line, diag.col, diag.endLine, diag.endCol)
+                   + ",\"severity\":" + std::to_string(severity) + ",\"source\":\"vlangc\",\"message\":" + q(diag.message) + "}";
+        }
+        notify("textDocument/publishDiagnostics", "{\"uri\":" + q(d.uri) + ",\"diagnostics\":" + diags + "]}");
     }
 
     void analyzeDoc(Document& d)
     {
+        if (isVsl(d)) {
+            analyzeVslDoc(d);
+            return;
+        }
         setOverlays();
         const std::string path = d.path;
         const auto dirs = includeDirs;
@@ -774,6 +1380,132 @@ struct Server {
             if (!best || r["endCol"].asInt() - r["col"].asInt() < (*best)["endCol"].asInt() - (*best)["col"].asInt()) best = &r;
         }
         return best;
+    }
+
+    bool vslTokenAt(const Document& d, const Json& params, size_t& outIdx) const
+    {
+        const int line = params["position"]["line"].asInt() + 1;
+        const int col = toByteCol(d, line - 1, params["position"]["character"].asInt());
+        size_t fallback = d.vsl.tokens.size();
+        for (size_t i = 0; i < d.vsl.tokens.size(); ++i) {
+            const auto& t = d.vsl.tokens[i];
+            if (t.line != line) continue;
+            if (t.kind != VslTokKind::Ident && t.kind != VslTokKind::Attribute) continue;
+            if (col >= t.col && col <= t.endCol) {
+                outIdx = i;
+                return true;
+            }
+            if (col == t.endCol + 1 && fallback == d.vsl.tokens.size()) fallback = i;
+        }
+        if (fallback < d.vsl.tokens.size()) {
+            outIdx = fallback;
+            return true;
+        }
+        return false;
+    }
+
+    const VslSymbol* findVslSymbol(const VslAnalysis& a, const std::string& name) const
+    {
+        const VslSymbol* local = nullptr;
+        for (const auto& s : a.symbols) {
+            if (s.name != name) continue;
+            if (s.topLevel) return &s;
+            if (!local) local = &s;
+        }
+        return local;
+    }
+
+    std::string hoverVsl(const Document& d, const Json& params) const
+    {
+        size_t idx = 0;
+        if (!vslTokenAt(d, params, idx)) return "null";
+        const auto& tok = d.vsl.tokens[idx];
+        if (idx > 0 && d.vsl.tokens[idx - 1].line == tok.line && d.vsl.tokens[idx - 1].text == ".") {
+            return "null";
+        }
+        std::string md;
+        if (const VslEntry* e = findVslEntry(tok.text)) {
+            md = std::string("```vsl\n") + e->signature + "\n```\n\n" + e->doc;
+        } else if (const VslSymbol* s = findVslSymbol(d.vsl, tok.text)) {
+            md = "```vsl\n" + s->hoverSig + "\n```";
+        } else {
+            return "null";
+        }
+        return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + q(md) + "},\"range\":"
+             + range(d, tok.line, tok.col, tok.line, tok.endCol) + "}";
+    }
+
+    std::string definitionVsl(const Document& d, const Json& params) const
+    {
+        size_t idx = 0;
+        if (!vslTokenAt(d, params, idx)) return "null";
+        const auto& tok = d.vsl.tokens[idx];
+        if (idx > 0 && d.vsl.tokens[idx - 1].line == tok.line && d.vsl.tokens[idx - 1].text == ".") {
+            return "null";
+        }
+        const VslSymbol* s = findVslSymbol(d.vsl, tok.text);
+        if (!s) return "null";
+        return "{\"uri\":" + q(d.uri) + ",\"range\":" + range(d, s->nameLine, s->nameCol, s->nameLine, s->nameEndCol) + "}";
+    }
+
+    std::string symbolsVsl(const Document& d) const
+    {
+        std::string out = "[";
+        bool first = true;
+        for (const auto& s : d.vsl.symbols) {
+            if (!s.topLevel) continue;
+            const std::string r = range(d, s.line, s.col, s.endLine, s.endCol);
+            const std::string sel = range(d, s.nameLine, s.nameCol, s.nameLine, s.nameEndCol);
+            out += (first ? "" : ",") + std::string("{\"name\":") + q(s.name) + ",\"detail\":" + q(s.detail)
+                 + ",\"kind\":" + std::to_string(s.kind) + ",\"range\":" + r + ",\"selectionRange\":" + sel
+                 + ",\"children\":[]}";
+            first = false;
+        }
+        return out + "]";
+    }
+
+    std::string completeVsl(const Document& d, const Json& params) const
+    {
+        VslAnalysis tmp;
+        const VslAnalysis* a = &d.vsl;
+        if (d.dirty) {
+            tmp = analyzeVsl(d.lines);
+            a = &tmp;
+        }
+        const int line0 = params["position"]["line"].asInt();
+        const int col = toByteCol(d, line0, params["position"]["character"].asInt());
+        bool afterDot = false;
+        if (line0 >= 0 && line0 < static_cast<int>(d.lines.size())) {
+            const std::string& lineText = d.lines[line0];
+            const std::string before = lineText.substr(0, std::min(static_cast<size_t>(std::max(col - 1, 0)), lineText.size()));
+            size_t start = before.size();
+            while (start > 0 && (std::isalnum(static_cast<unsigned char>(before[start - 1])) || before[start - 1] == '_')) --start;
+            if (start > 0 && before[start - 1] == '.') afterDot = true;
+        }
+        std::set<std::string> seen;
+        std::string items = "[";
+        bool first = true;
+        auto addItem = [&](const std::string& label, int kind, const std::string& detail) {
+            if (label.empty() || !seen.insert(label).second) return;
+            items += (first ? "" : ",") + std::string("{\"label\":") + q(label) + ",\"kind\":" + std::to_string(kind);
+            if (!detail.empty()) items += ",\"detail\":" + q(detail);
+            items += "}";
+            first = false;
+        };
+        if (afterDot) {
+            for (const char* sw : kVslSwizzles) addItem(sw, 5, "swizzle");
+        } else {
+            for (const auto& s : a->symbols) {
+                if (s.topLevel) addItem(s.name, s.compKind, s.hoverSig);
+            }
+            for (const auto& s : a->symbols) {
+                if (!s.topLevel) addItem(s.name, s.compKind, s.hoverSig);
+            }
+            for (const auto& e : kVslEntries) {
+                addItem(e.name, e.compKind, e.signature);
+            }
+        }
+        return "{\"isIncomplete\":false,\"items\":" + items + "]}";
     }
 
     std::string symbols(const Document& d, const Json& list)
@@ -830,21 +1562,33 @@ struct Server {
                 it->second.dirty = true;
             }
         } else if (method == "textDocument/didSave") {
-            // 保存后其他打开的文件（导入了它）也重新分析
-            for (auto& [uri, d] : docs) d.dirty = true;
+            const std::string savedUri = params["textDocument"]["uri"].asString();
+            if (isVslPath(savedUri)) {
+                auto it = docs.find(savedUri);
+                if (it != docs.end()) it->second.dirty = true;
+            } else {
+                // 保存后其他打开的文件（导入了它）也重新分析
+                for (auto& [uri, d] : docs) {
+                    if (!isVsl(d)) d.dirty = true;
+                }
+            }
         } else if (method == "textDocument/didClose") {
             const std::string uri = params["textDocument"]["uri"].asString();
             docs.erase(uri);
             notify("textDocument/publishDiagnostics", "{\"uri\":" + q(uri) + ",\"diagnostics\":[]}");
         } else if (method == "textDocument/hover") {
             Document* d = doc(params);
-            const Json* r = d ? refAt(*d, params) : nullptr;
+            if (!d) return reply(id, "null");
+            if (isVsl(*d)) return reply(id, hoverVsl(*d, params));
+            const Json* r = refAt(*d, params);
             if (!r) return reply(id, "null");
             reply(id, "{\"contents\":{\"kind\":\"markdown\",\"value\":" + q("```vlang\n" + (*r)["hover"].asString() + "\n```") + "},\"range\":"
                           + range(*d, (*r)["line"].asInt(), (*r)["col"].asInt(), (*r)["line"].asInt(), (*r)["endCol"].asInt()) + "}");
         } else if (method == "textDocument/definition") {
             Document* d = doc(params);
-            const Json* r = d ? refAt(*d, params) : nullptr;
+            if (!d) return reply(id, "null");
+            if (isVsl(*d)) return reply(id, definitionVsl(*d, params));
+            const Json* r = refAt(*d, params);
             if (!r || (*r)["def"].type != Json::Object) return reply(id, "null");
             const Json& def = (*r)["def"];
             const std::string file = def["file"].asString();
@@ -864,10 +1608,13 @@ struct Server {
             reply(id, "{\"uri\":" + q(pathToUri(file)) + ",\"range\":" + range(target, line, col, line, col) + "}");
         } else if (method == "textDocument/documentSymbol") {
             Document* d = doc(params);
-            reply(id, d ? symbols(*d, d->bundle["symbols"]) : "[]");
+            if (!d) return reply(id, "[]");
+            if (isVsl(*d)) return reply(id, symbolsVsl(*d));
+            reply(id, symbols(*d, d->bundle["symbols"]));
         } else if (method == "textDocument/completion") {
             auto it = docs.find(params["textDocument"]["uri"].asString());
             if (it == docs.end()) return reply(id, "[]");
+            if (isVsl(it->second)) return reply(id, completeVsl(it->second, params));
             reply(id, complete(it->second, params));
         } else if (isRequest) {
             replyError(id, -32601, "不支持的请求：" + method);
