@@ -1,0 +1,228 @@
+// Arbitrary-precision integers: a value struct holding base-10^9 limbs, with
+// + - * / % overloaded, then used for 100!, Fibonacci(1000), 2^521 - 1 and
+// digits of pi (Machin's formula in fixed point).
+
+struct BigInt {
+    let neg: bool;
+    let limbs: vector<u32>;     // little-endian, base 1_000_000_000
+
+    operator +(o: BigInt) -> BigInt {
+        if (this.neg == o.neg) { return make(this.neg, add_mag(this.limbs, o.limbs)); }
+        if (cmp_mag(this.limbs, o.limbs) >= 0) { return make(this.neg, sub_mag(this.limbs, o.limbs)); }
+        return make(o.neg, sub_mag(o.limbs, this.limbs));
+    }
+    operator -() -> BigInt { return make(!this.neg, this.limbs); }
+    operator -(o: BigInt) -> BigInt { return this + (-o); }
+    operator *(o: BigInt) -> BigInt { return make(this.neg != o.neg, mul_mag(this.limbs, o.limbs)); }
+    operator *(k: int) -> BigInt { return this * big(i64(k)); }
+    operator /(o: BigInt) -> BigInt {
+        let q, _ = divmod_mag(this.limbs, o.limbs);
+        return make(this.neg != o.neg, q);
+    }
+    operator /(k: int) -> BigInt { return this / big(i64(k)); }
+    operator %(o: BigInt) -> BigInt {
+        let _, r = divmod_mag(this.limbs, o.limbs);
+        return make(this.neg, r);
+    }
+
+    func is_zero() -> bool { return this.limbs.empty(); }
+    func cmp(o: BigInt) -> int {
+        if (this.neg != o.neg) { if (this.neg) { return -1; } return 1; }
+        let c = cmp_mag(this.limbs, o.limbs);
+        if (this.neg) { return -c; }
+        return c;
+    }
+    func text() -> string {
+        if (this.limbs.empty()) { return "0"; }
+        let s = "";
+        if (this.neg) { s = "-"; }
+        s = s + f"{this.limbs.back()}";
+        for (let i = this.limbs.len() - 2; i >= 0; i -= 1) { s = s + f"{this.limbs[i]:09}"; }
+        return s;
+    }
+}
+
+const BASE: u64 = 1000000000;
+
+func make(neg: bool, limbs: vector<u32>) -> BigInt {
+    while (!limbs.empty() && limbs.back() == 0) { limbs.pop(); }
+    return BigInt(neg: neg && !limbs.empty(), limbs: limbs);
+}
+
+func big(n: i64) -> BigInt {
+    let limbs: vector<u32>;
+    let neg = n < 0;
+    let m = u64(n);
+    if (neg) { m = u64(-n); }
+    while (m > 0) {
+        limbs.push(u32(m % BASE));
+        m /= BASE;
+    }
+    return make(neg, limbs);
+}
+
+func parse(s: string) -> (BigInt, error) {
+    let neg = s.len() > 0 && s[0] == '-';
+    let start = 0;
+    if (neg) { start = 1; }
+    if (start >= s.len()) { return big(0), error(f"not a number: '{s}'"); }
+    let limbs: vector<u32>;
+    let end = s.len();
+    while (end > start) {
+        let from = end - 9;
+        if (from < start) { from = start; }
+        let chunk: u32 = 0;
+        for (let i = from; i < end; i += 1) {
+            if (s[i] < '0' || s[i] > '9') { return big(0), error(f"not a number: '{s}'"); }
+            chunk = chunk * 10 + u32(s[i] - '0');
+        }
+        limbs.push(chunk);
+        end = from;
+    }
+    return make(neg, limbs), nil;
+}
+
+func cmp_mag(a: vector<u32>, b: vector<u32>) -> int {
+    if (a.len() != b.len()) { if (a.len() < b.len()) { return -1; } return 1; }
+    for (let i = a.len() - 1; i >= 0; i -= 1) {
+        if (a[i] != b[i]) { if (a[i] < b[i]) { return -1; } return 1; }
+    }
+    return 0;
+}
+
+func add_mag(a: vector<u32>, b: vector<u32>) -> vector<u32> {
+    let out: vector<u32>;
+    let carry: u64 = 0;
+    for (let i = 0; i < a.len() || i < b.len() || carry > 0; i += 1) {
+        let s = carry;
+        if (i < a.len()) { s += u64(a[i]); }
+        if (i < b.len()) { s += u64(b[i]); }
+        out.push(u32(s % BASE));
+        carry = s / BASE;
+    }
+    return out;
+}
+
+// requires |a| >= |b|
+func sub_mag(a: vector<u32>, b: vector<u32>) -> vector<u32> {
+    let out: vector<u32>;
+    let borrow: i64 = 0;
+    for (let i = 0; i < a.len(); i += 1) {
+        let d = i64(a[i]) - borrow;
+        if (i < b.len()) { d -= i64(b[i]); }
+        borrow = 0;
+        if (d < 0) { d += i64(BASE); borrow = 1; }
+        out.push(u32(d));
+    }
+    return out;
+}
+
+func mul_mag(a: vector<u32>, b: vector<u32>) -> vector<u32> {
+    if (a.empty() || b.empty()) { let none: vector<u32>; return none; }
+    let acc = vector<u64>(a.len() + b.len());
+    for (let i = 0; i < a.len(); i += 1) {
+        let carry: u64 = 0;
+        for (let j = 0; j < b.len(); j += 1) {
+            let cur = acc[i + j] + u64(a[i]) * u64(b[j]) + carry;
+            acc[i + j] = cur % BASE;
+            carry = cur / BASE;
+        }
+        let k = i + b.len();
+        while (carry > 0) {
+            let cur = acc[k] + carry;
+            acc[k] = cur % BASE;
+            carry = cur / BASE;
+            k += 1;
+        }
+    }
+    let out = vector<u32>(acc.len());
+    for (let i = 0; i < acc.len(); i += 1) { out[i] = u32(acc[i]); }
+    return out;
+}
+
+// schoolbook long division, one limb of the quotient at a time; the digit is
+// found by binary search over 0..BASE-1 (simple, and fast enough here)
+func divmod_mag(a: vector<u32>, b: vector<u32>) -> (vector<u32>, vector<u32>) {
+    let q = vector<u32>(a.len());
+    let r = make(false, vector<u32>()).limbs;
+    let bb = make(false, b);
+    for (let i = a.len() - 1; i >= 0; i -= 1) {
+        // r = r * BASE + a[i]
+        r.insert(0, a[i]);
+        r = make(false, r).limbs;
+        let lo: u64 = 0;
+        let hi: u64 = BASE - 1;
+        while (lo < hi) {
+            let mid = (lo + hi + 1) / 2;
+            let t = mul_mag(bb.limbs, big(i64(mid)).limbs);
+            if (cmp_mag(make(false, t).limbs, r) <= 0) { lo = mid; } else { hi = mid - 1; }
+        }
+        q[i] = u32(lo);
+        if (lo > 0) { r = make(false, sub_mag(r, make(false, mul_mag(bb.limbs, big(i64(lo)).limbs)).limbs)).limbs; }
+    }
+    return make(false, q).limbs, r;
+}
+
+func pow(b: BigInt, e: int) -> BigInt {
+    let result = big(1);
+    let base = b;
+    let n = e;
+    while (n > 0) {
+        if (n & 1 == 1) { result = result * base; }
+        base = base * base;
+        n >>= 1;
+    }
+    return result;
+}
+
+// arctan(1/x) * 10^digits, by the Taylor series
+func arctan_inv(x: int, unity: BigInt) -> BigInt {
+    let sum = unity / x;
+    let term = sum;
+    let x2 = x * x;
+    let k = 1;
+    while (!term.is_zero()) {
+        term = term / x2;
+        let t = term / (2 * k + 1);
+        if (k % 2 == 1) { sum = sum - t; } else { sum = sum + t; }
+        k += 1;
+    }
+    return sum;
+}
+
+func main() {
+    let f = big(1);
+    for (let i = 2; i <= 100; i += 1) { f = f * i; }
+    let ftext = f.text();
+    println(f"100! has {ftext.len()} digits: {ftext.substr(0, 20)}...{ftext.substr(ftext.len() - 10, 10)}");
+
+    let a = big(0);
+    let b = big(1);
+    for (let i = 0; i < 1000; i += 1) {
+        let t = a + b;
+        a = b;
+        b = t;
+    }
+    let fib = a.text();
+    println(f"fib(1000) has {fib.len()} digits, starts {fib.substr(0, 15)}");
+
+    let m521 = pow(big(2), 521) - big(1);
+    println(f"2^521 - 1 = {m521.text().substr(0, 30)}... ({m521.text().len()} digits)");
+
+    // check: (a * b) / b == a and (a * b + 7) % b == 7
+    let x, _ = parse("123456789012345678901234567890");
+    let y, _ = parse("-987654321098765432109");
+    let p = x * y;
+    println("x * y =", p.text());
+    // % takes the sign of the dividend, like vLang's own %
+    println("(x * y) / y == x:", (p / y).cmp(x) == 0, "| (x*y + 7) % y =", ((p + big(7)) % y).text());
+
+    let digits = 60;
+    let unity = pow(big(10), digits + 5);
+    let pi = (arctan_inv(5, unity) * 4 - arctan_inv(239, unity)) * 4;
+    let pt = (pi / 100000).text();
+    println(f"pi = {pt.substr(0, 1)}.{pt.substr(1, -1)}");
+
+    let _, err = parse("12a4");
+    println("parse error:", err);
+}

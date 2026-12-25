@@ -1,0 +1,6 @@
+geom.h version 3, up to 64 points
+hexagon: 6 points, area 10.3923 (exact 10.3923), perimeter 12.0000
+sorted by angle: (1.50,0.50) (2.00,2.00) (0.10,4.00) (-2.00,1.00) (-1.25,-0.75) (0.00,-3.00)
+star-shaped polygon area: 14.4500
+sizeof(Point) = 16, sizeof(Polygon) = 1032
+printf-style formatting through snprintf: 1.445e+04

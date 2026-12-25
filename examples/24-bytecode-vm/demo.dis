@@ -1,0 +1,125 @@
+; <main>: entry 0, 0 params, 3 locals
+; fib: entry 1, 1 params, 1 locals
+; gcd: entry 20, 2 params, 3 locals
+; is_prime: entry 38, 1 params, 2 locals
+   0  jmp   19
+   1  load  0
+   2  push  2
+   3  lt    
+   4  jz    7
+   5  load  0
+   6  ret   
+   7  load  0
+   8  push  1
+   9  sub   
+  10  call  fib/1
+  11  load  0
+  12  push  2
+  13  sub   
+  14  call  fib/1
+  15  add   
+  16  ret   
+  17  push  0
+  18  ret   
+  19  jmp   37
+  20  load  1
+  21  push  0
+  22  ne    
+  23  jz    33
+  24  load  1
+  25  store 2
+  26  load  0
+  27  load  1
+  28  mod   
+  29  store 1
+  30  load  2
+  31  store 0
+  32  jmp   20
+  33  load  0
+  34  ret   
+  35  push  0
+  36  ret   
+  37  jmp   69
+  38  load  0
+  39  push  2
+  40  lt    
+  41  jz    44
+  42  push  0
+  43  ret   
+  44  push  2
+  45  store 1
+  46  load  1
+  47  load  1
+  48  mul   
+  49  load  0
+  50  le    
+  51  jz    65
+  52  load  0
+  53  load  1
+  54  mod   
+  55  push  0
+  56  eq    
+  57  jz    60
+  58  push  0
+  59  ret   
+  60  load  1
+  61  push  1
+  62  add   
+  63  store 1
+  64  jmp   46
+  65  push  1
+  66  ret   
+  67  push  0
+  68  ret   
+  69  push  0
+  70  store 0
+  71  load  0
+  72  push  10
+  73  lt    
+  74  jz    83
+  75  load  0
+  76  call  fib/1
+  77  print 
+  78  load  0
+  79  push  1
+  80  add   
+  81  store 0
+  82  jmp   71
+  83  push  1071
+  84  push  462
+  85  call  gcd/2
+  86  print 
+  87  push  0
+  88  store 1
+  89  push  0
+  90  store 2
+  91  load  2
+  92  push  2000
+  93  lt    
+  94  jz    115
+  95  load  2
+  96  call  is_prime/1
+  97  jz    104
+  98  load  2
+  99  push  4
+ 100  ne    
+ 101  push  0
+ 102  ne    
+ 103  jmp   105
+ 104  push  0
+ 105  jz    110
+ 106  load  1
+ 107  push  1
+ 108  add   
+ 109  store 1
+ 110  load  2
+ 111  push  1
+ 112  add   
+ 113  store 2
+ 114  jmp   91
+ 115  load  1
+ 116  print 
+ 117  push  25
+ 118  call  fib/1
+ 119  print 
+ 120  halt  

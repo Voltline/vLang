@@ -1,0 +1,285 @@
+// vgrep: a regular-expression engine (Thompson's construction, simulated as
+// a set of NFA states, so matching is linear in the input; no backtracking)
+// and a grep-like tool on top of it.
+//   vlangc run main.vl -- [-n] [-v] [-c] PATTERN [files...]
+// Supports: literals, . [abc] [a-z0-9] [^...] \d \w \s, * + ?, |, ( ), ^ $
+
+import os;
+
+enum Kind { Char, Any, Class, Split, Jump, Match }
+
+struct State {
+    let kind: Kind;
+    let ch: byte;
+    let set: [256]bool;    // for Class
+    let out: int;          // next state
+    let out2: int;         // second branch for Split
+}
+
+class Regex {
+    let states: vector<State>;
+    let start: int;
+    let anchored_start: bool;
+    let anchored_end: bool;
+}
+
+// A fragment of the NFA under construction: its start state and the list
+// of dangling exits (state index * 2 + which-out) to be patched later.
+struct Frag {
+    let start: int;
+    let holes: vector<int>;
+}
+
+class Compiler {
+    let src: string;
+    let pos: int;
+    let re: Regex;
+    Compiler(src: string) { this.src = src; this.re = new Regex(); }
+
+    func add(s: State) -> int {
+        this.re.states.push(s);
+        return this.re.states.len() - 1;
+    }
+    func patch(holes: vector<int>, target: int) {
+        for h in holes {
+            let s = this.re.states[h / 2];
+            if (h % 2 == 0) { s.out = target; } else { s.out2 = target; }
+            this.re.states[h / 2] = s;
+        }
+    }
+    func peek() -> byte {
+        if (this.pos < this.src.len()) { return this.src[this.pos]; }
+        return 0;
+    }
+
+    // alternation := concat ('|' concat)*
+    func alternation() -> (Frag, error) {
+        let left = try this.concat();
+        while (this.peek() == '|') {
+            this.pos += 1;
+            let right = try this.concat();
+            let split = this.add(State(kind: Kind.Split, out: left.start, out2: right.start));
+            let holes = left.holes;
+            for h in right.holes { holes.push(h); }
+            left = Frag(start: split, holes: holes);
+        }
+        return left, nil;
+    }
+
+    // concat := repeat*
+    func concat() -> (Frag, error) {
+        let first = true;
+        let result = Frag();
+        while (this.pos < this.src.len() && this.peek() != '|' && this.peek() != ')') {
+            let f = try this.repeat();
+            if (first) { result = f; first = false; }
+            else {
+                this.patch(result.holes, f.start);
+                result = Frag(start: result.start, holes: f.holes);
+            }
+        }
+        if (first) {
+            // empty expression: a jump that matches nothing
+            let j = this.add(State(kind: Kind.Jump));
+            return Frag(start: j, holes: [j * 2]), nil;
+        }
+        return result, nil;
+    }
+
+    // repeat := atom ('*' | '+' | '?')*
+    func repeat() -> (Frag, error) {
+        let f = try this.atom();
+        while (true) {
+            let c = this.peek();
+            if (c == '*') {
+                let s = this.add(State(kind: Kind.Split, out: f.start));
+                this.patch(f.holes, s);
+                f = Frag(start: s, holes: [s * 2 + 1]);
+            } else if (c == '+') {
+                let s = this.add(State(kind: Kind.Split, out: f.start));
+                this.patch(f.holes, s);
+                f = Frag(start: f.start, holes: [s * 2 + 1]);
+            } else if (c == '?') {
+                let s = this.add(State(kind: Kind.Split, out: f.start));
+                let holes = f.holes;
+                holes.push(s * 2 + 1);
+                f = Frag(start: s, holes: holes);
+            } else {
+                return f, nil;
+            }
+            this.pos += 1;
+        }
+    }
+
+    func atom() -> (Frag, error) {
+        let c = this.peek();
+        this.pos += 1;
+        if (c == '(') {
+            let inner = try this.alternation();
+            if (this.peek() != ')') { return inner, error(f"missing ')' at offset {this.pos}"); }
+            this.pos += 1;
+            return inner, nil;
+        }
+        if (c == '*' || c == '+' || c == '?') { return Frag(), error(f"nothing to repeat at offset {this.pos - 1}"); }
+        if (c == '.') {
+            let s = this.add(State(kind: Kind.Any));
+            return Frag(start: s, holes: [s * 2]), nil;
+        }
+        if (c == '[') { return this.class_atom(); }
+        if (c == '\\') {
+            let e = this.peek();
+            this.pos += 1;
+            let st = State(kind: Kind.Class);
+            if (e == 'd') { st = fill_range(st, '0', '9'); }
+            else if (e == 'w') { st = fill_range(fill_range(fill_range(st, 'a', 'z'), 'A', 'Z'), '0', '9'); st.set['_'] = true; }
+            else if (e == 's') { st.set[' '] = true; st.set['\t'] = true; st.set['\n'] = true; st.set['\r'] = true; }
+            else if (e == 0) { return Frag(), error("trailing backslash"); }
+            else { st = State(kind: Kind.Char, ch: e); }
+            let s = this.add(st);
+            return Frag(start: s, holes: [s * 2]), nil;
+        }
+        let s = this.add(State(kind: Kind.Char, ch: c));
+        return Frag(start: s, holes: [s * 2]), nil;
+    }
+
+    func class_atom() -> (Frag, error) {
+        let st = State(kind: Kind.Class);
+        let negate = false;
+        if (this.peek() == '^') { negate = true; this.pos += 1; }
+        let first = true;
+        while (this.pos < this.src.len() && (this.peek() != ']' || first)) {
+            let lo = this.peek();
+            this.pos += 1;
+            first = false;
+            if (this.peek() == '-' && this.pos + 1 < this.src.len() && this.src[this.pos + 1] != ']') {
+                let hi = this.src[this.pos + 1];
+                this.pos += 2;
+                if (hi < lo) { return Frag(), error(f"bad range {lo:c}-{hi:c}"); }
+                st = fill_range(st, lo, hi);
+            } else {
+                st.set[lo] = true;
+            }
+        }
+        if (this.peek() != ']') { return Frag(), error("missing ']'"); }
+        this.pos += 1;
+        if (negate) { for (let i = 0; i < 256; i += 1) { st.set[i] = !st.set[i]; } }
+        let s = this.add(st);
+        return Frag(start: s, holes: [s * 2]), nil;
+    }
+}
+
+// State is a value type: the helper gets a copy, so it returns the result.
+func fill_range(st: State, lo: byte, hi: byte) -> State {
+    for (let c = int(lo); c <= int(hi); c += 1) { st.set[c] = true; }
+    return st;
+}
+
+func compile(pattern: string) -> (Regex, error) {
+    let body = pattern;
+    let c = new Compiler(body);
+    if (body.len() > 0 && body[0] == '^') { c.re.anchored_start = true; c.pos = 1; }
+    if (body.len() > c.pos && body[body.len() - 1] == '$' && (body.len() < 2 || body[body.len() - 2] != '\\')) {
+        c.re.anchored_end = true;
+        c.src = body.substr(0, body.len() - 1);
+    }
+    let f = try c.alternation();
+    if (c.pos < c.src.len()) { return nil, error(f"unexpected ')' at offset {c.pos}"); }
+    let m = c.add(State(kind: Kind.Match));
+    c.patch(f.holes, m);
+    c.re.start = f.start;
+    return c.re, nil;
+}
+
+// add a state and everything reachable from it without consuming input
+func add_state(re: Regex, set: vector<int>, on: vector<int>, gen: int, s: int) {
+    if (on[s] == gen) { return; }
+    on[s] = gen;
+    let st = re.states[s];
+    if (st.kind == Kind.Split) {
+        add_state(re, set, on, gen, st.out);
+        add_state(re, set, on, gen, st.out2);
+    } else if (st.kind == Kind.Jump) {
+        add_state(re, set, on, gen, st.out);
+    } else {
+        set.push(s);
+    }
+}
+
+func matches(re: Regex, line: string) -> bool {
+    let on = vector<int>(re.states.len(), -1);
+    let gen = 0;
+    let cur: vector<int>;
+    add_state(re, cur, on, gen, re.start);
+    for (let i = 0; i <= line.len(); i += 1) {
+        // a match state in the current set means success (unless $ is required)
+        for s in cur {
+            if (re.states[s].kind == Kind.Match && (!re.anchored_end || i == line.len())) { return true; }
+        }
+        if (i == line.len()) { break; }
+        let c = line[i];
+        gen += 1;
+        let next: vector<int>;
+        for s in cur {
+            let st = re.states[s];
+            let ok = (st.kind == Kind.Char && st.ch == c) || st.kind == Kind.Any || (st.kind == Kind.Class && st.set[c]);
+            if (ok) { add_state(re, next, on, gen, st.out); }
+        }
+        // unanchored search: a new attempt may start at every position
+        if (!re.anchored_start) { add_state(re, next, on, gen, re.start); }
+        cur = next;
+    }
+    return false;
+}
+
+func main() -> int {
+    let args = os.args();
+    let number = false;
+    let invert = false;
+    let count_only = false;
+    let rest: vector<string>;
+    for (let i = 1; i < args.len(); i += 1) {
+        let a = args[i];
+        if (a == "-n") { number = true; } else if (a == "-v") { invert = true; }
+        else if (a == "-c") { count_only = true; } else { rest.push(a); }
+    }
+    if (rest.empty()) { eprintln("usage: vgrep [-n] [-v] [-c] PATTERN [files...]"); return 2; }
+    let re, err = compile(rest[0]);
+    if (err != nil) { eprintln(f"vgrep: bad pattern '{rest[0]}': {err}"); return 2; }
+
+    let files: vector<string>;
+    for (let i = 1; i < rest.len(); i += 1) { files.push(rest[i]); }
+    let total = 0;
+    let sources: vector<string>;
+    if (files.empty()) {
+        let text, rerr = os.stdin().read_all();
+        if (rerr != nil) { eprintln(rerr); return 2; }
+        sources.push(text);
+        files.push("(stdin)");
+    } else {
+        for f in files {
+            let text, rerr = os.read_file(f);
+            if (rerr != nil) { eprintln("vgrep:", rerr); return 2; }
+            sources.push(text);
+        }
+    }
+    for (let k = 0; k < files.len(); k += 1) {
+        let lines = sources[k].split("\n");
+        let hits = 0;
+        for (let i = 0; i < lines.len(); i += 1) {
+            if (i == lines.len() - 1 && lines[i] == "") { break; }
+            if (matches(re, lines[i]) == invert) { continue; }
+            hits += 1;
+            if (count_only) { continue; }
+            let prefix = "";
+            if (files.len() > 1) { prefix = files[k] + ":"; }
+            if (number) { prefix = prefix + f"{i + 1}:"; }
+            println(prefix + lines[i]);
+        }
+        if (count_only) {
+            if (files.len() > 1) { println(f"{files[k]}:{hits}"); } else { println(hits); }
+        }
+        total += hits;
+    }
+    if (total == 0) { return 1; }
+    return 0;
+}

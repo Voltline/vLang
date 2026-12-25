@@ -1,0 +1,163 @@
+// A single-threaded event loop on epoll (Linux), the way a display server
+// or a network daemon is built on vOS: one epoll set, and a handler closure
+// per file descriptor.
+//
+//   - a timerfd ticks every 10 ms;
+//   - a worker task (a real thread) does "background jobs" and wakes the loop
+//     through an eventfd when each one is done;
+//   - a socketpair carries length-prefixed messages from a second worker;
+//   - after 20 ticks the loop shuts everything down.
+//
+//   vlangc run main.vl          (Linux only: epoll, eventfd and timerfd)
+
+import os;
+import sys;
+import std;
+
+class Loop {
+    let epfd: int;
+    let handlers: map<int, func(u32) -> error>;
+    let running: bool;
+
+    func add(fd: int, events: u32, h: func(u32) -> error) -> error {
+        try sys.epoll_ctl(this.epfd, sys.EPOLL_CTL_ADD, fd, events, u64(fd));
+        this.handlers[fd] = h;
+        return nil;
+    }
+    func remove(fd: int) -> error {
+        try sys.epoll_ctl(this.epfd, sys.EPOLL_CTL_DEL, fd, 0, 0);
+        this.handlers.erase(fd);
+        return nil;
+    }
+    func run() -> error {
+        let events: [16]sys.EpollEvent;
+        this.running = true;
+        while (this.running && !this.handlers.empty()) {
+            let n = try sys.epoll_wait(this.epfd, events.span(), 1000);
+            if (n == 0) { return error("event loop stalled for a second"); }
+            for (let i = 0; i < n; i += 1) {
+                let fd = int(events[i].data);
+                if (!this.handlers.contains(fd)) { continue; }    // removed by an earlier handler
+                let h = this.handlers[fd];
+                try h(events[i].events);
+            }
+        }
+        return nil;
+    }
+}
+
+// reads exactly 8 bytes (the counter of a timerfd or an eventfd)
+func read_u64(fd: int) -> (u64, error) {
+    let buf: [8]byte;
+    let n = try sys.read(fd, buf.span());
+    if (n != 8) { return 0, error(f"short read of {n} bytes"); }
+    return buf.span().read_u64(0), nil;
+}
+
+func write_u64(fd: int, v: u64) -> error {
+    let buf: [8]byte;
+    buf.span().write_u64(0, v);
+    let _ = try sys.write(fd, buf.span());
+    return nil;
+}
+
+class Stats {
+    let ticks: int;
+    let jobs_done: i64;
+    let wakeups: int;
+    let messages: vector<string>;
+    let pending: string;        // bytes received but not yet a whole message
+}
+
+func main() -> int {
+    let err = run();
+    if (err != nil) { eprintln("event loop:", err); return 1; }
+    return 0;
+}
+
+func run() -> error {
+    let loop = new Loop();
+    loop.epfd = try sys.epoll_create();
+    defer { let _ = sys.close(loop.epfd); }
+    let st = new Stats();
+
+    // 1. timer: every 10 ms
+    let tfd = try sys.timerfd_create(0);
+    defer { let _ = sys.close(tfd); }
+    try sys.timerfd_set(tfd, 10000000, 10000000);
+
+    // 2. eventfd that background jobs bump when they finish
+    let efd = try sys.eventfd(0, 0);
+    defer { let _ = sys.close(efd); }
+    let jobs_total = 12;
+    let stop_jobs: cancel_token;
+    spawn {
+        for (let j = 1; j <= jobs_total && !stop_jobs.cancelled(); j += 1) {
+            std.sleep_ms(7);                       // pretend to work
+            let _ = write_u64(efd, 1);
+        }
+    }
+
+    // 3. socketpair: a producer task sends "<len>:<text>" frames
+    let a, b = try sys.socketpair(sys.SOCK_STREAM);
+    defer { let _ = sys.close(a); }
+    spawn {
+        for word in ["epoll", "is", "level-triggered", "by", "default"] {
+            let frame = f"{word.len()}:{word}";
+            _, _ = sys.write(b, frame.bytes());
+            std.sleep_ms(15);
+        }
+        let _ = sys.close(b);                      // the reader sees end of file
+    }
+
+    try loop.add(tfd, u32(sys.EPOLLIN), func(ev: u32) -> error {
+        let expirations = try read_u64(tfd);
+        st.ticks += int(expirations);
+        if (st.ticks >= 20) {
+            eprintln(f"[timer] {st.ticks} ticks, shutting down");
+            stop_jobs.cancel();
+            loop.running = false;
+        }
+        return nil;
+    });
+
+    try loop.add(efd, u32(sys.EPOLLIN), func(ev: u32) -> error {
+        // one read returns how many jobs finished since the last wake-up
+        let n = try read_u64(efd);
+        st.jobs_done += i64(n);
+        st.wakeups += 1;
+        return nil;
+    });
+
+    try loop.add(a, u32(sys.EPOLLIN | sys.EPOLLRDHUP), func(ev: u32) -> error {
+        let buf: [64]byte;
+        let n = try sys.read(a, buf.span());
+        if (n == 0) {
+            eprintln("[socket] peer closed");
+            return loop.remove(a);
+        }
+        st.pending = st.pending + string(buf.span(0, n));
+        // split complete frames off the front of the buffer
+        while (true) {
+            let colon = st.pending.find(":");
+            if (colon < 0) { break; }
+            let len = try parse_int(st.pending.substr(0, colon));
+            if (st.pending.len() < colon + 1 + int(len)) { break; }
+            st.messages.push(st.pending.substr(colon + 1, int(len)));
+            st.pending = st.pending.substr(colon + 1 + int(len), -1);
+        }
+        return nil;
+    });
+
+    let t0 = sys.monotonic_ns();
+    try loop.run();
+    let ms = (sys.monotonic_ns() - t0) / 1000000;
+
+    println(f"ticks: {st.ticks}");
+    println(f"background jobs finished: {st.jobs_done > 0} (wake-ups never exceed jobs: {i64(st.wakeups) <= st.jobs_done})");
+    let words = "";
+    for (let i = 0; i < st.messages.len(); i += 1) { if (i > 0) { words = words + " "; } words = words + st.messages[i]; }
+    println(f"messages: {st.messages.len()}: {words}");
+    eprintln(f"[{ms} ms, {st.jobs_done} jobs in {st.wakeups} wake-ups]");
+    return nil;
+}

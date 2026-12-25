@@ -1,0 +1,18 @@
+> add bolt 100 12
+> add nut 250 5
+> add spring 20 199
+> take bolt 30
+> take nut 300
+  (not enough stock) only 250 nut left, asked for 300
+> take washer 1
+  error: no item named 'washer'
+> add gear -4 900
+  error: quantity must be positive, got -4
+> add gear x 900
+  error: invalid integer: x
+> list
+  bolt         70 x    $0.12 =     $8.40
+  nut         250 x    $0.05 =    $12.50
+  spring       20 x    $1.99 =    $39.80
+  total value $60.70
+saved to inventory.csv

@@ -1,0 +1,66 @@
+// A multi-module program: main.vl drives the inv.store module, which has
+// its own unit tests in inv/store_test.vl.
+//   vlangc run main.vl -- inventory.csv < commands.input
+//   vlangc test inv
+
+import os;
+import inv.store;
+
+func run(s: store.Store, line: string) -> error {
+    let w = line.split(" ");
+    match w[0] {
+        case "add" {
+            if (w.len() != 4) { return error("usage: add <name> <qty> <price-cents>"); }
+            let q = try parse_int(w[2]);
+            let p = try parse_int(w[3]);
+            return s.add(w[1], int(q), p);
+        }
+        case "take" {
+            if (w.len() != 3) { return error("usage: take <name> <qty>"); }
+            let q = try parse_int(w[2]);
+            return s.take(w[1], int(q));
+        }
+        case "list" {
+            for n in s.names() {
+                let it = s.items[n];
+                println(f"  {it.name:<10}{it.qty:>5} x {store.money(it.price_cents):>8} = {store.money(it.value()):>9}");
+            }
+            println(f"  total value {store.money(s.total_value())}");
+            return nil;
+        }
+        default { return error(f"unknown command '{w[0]}'"); }
+    }
+}
+
+func main() -> int {
+    let args = os.args();
+    let path = "inventory.csv";
+    if (args.len() > 1) { path = args[1]; }
+
+    let s = new store.Store();
+    if (os.exists(path)) {
+        let loaded, err = store.load(path);
+        if (err != nil) { eprintln(err); return 1; }
+        s = loaded;
+        println(f"loaded {s.names().len()} items from {path}");
+    }
+    let n = 0;
+    while (true) {
+        let line, ok = readln();
+        if (!ok) { break; }
+        line = line.trim();
+        if (line == "") { continue; }
+        n += 1;
+        println(f"> {line}");
+        let err = run(s, line);
+        if (err != nil) {
+            // error kinds from the module let the caller react differently
+            if (err.kind() == int(store.Problem.NOT_ENOUGH)) { println("  (not enough stock)", err); }
+            else { println("  error:", err); }
+        }
+    }
+    let err = s.save(path);
+    if (err != nil) { eprintln(err); return 1; }
+    println(f"saved to {path}");
+    return 0;
+}

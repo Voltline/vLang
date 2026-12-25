@@ -1,0 +1,284 @@
+// Graph algorithms on a small road network read from a text file:
+// Dijkstra (with a binary heap), Kruskal's minimum spanning tree (with
+// union-find), topological order of a build graph (Kahn) and strongly
+// connected components (Tarjan, recursive with a nested function).
+//   vlangc run main.vl -- roads.txt
+
+import os;
+
+struct Edge {
+    let from: int;
+    let to: int;
+    let w: int;
+}
+
+class Graph {
+    let names: vector<string>;
+    let index: map<string, int>;
+    let adj: vector<vector<Edge>>;
+    let edges: vector<Edge>;
+
+    func node(name: string) -> int {
+        if (!this.index.contains(name)) {
+            this.index[name] = this.names.len();
+            this.names.push(name);
+            let empty: vector<Edge>;
+            this.adj.push(empty);
+        }
+        return this.index[name];
+    }
+    func connect(a: string, b: string, w: int, directed: bool) {
+        let x = this.node(a);
+        let y = this.node(b);
+        this.adj[x].push(Edge(from: x, to: y, w: w));
+        if (!directed) { this.adj[y].push(Edge(from: y, to: x, w: w)); }
+        this.edges.push(Edge(from: x, to: y, w: w));
+    }
+}
+
+// ---------- Dijkstra ----------
+
+struct Item {
+    let dist: int;
+    let node: int;
+}
+
+class MinHeap {
+    let a: vector<Item>;
+    func push(x: Item) {
+        this.a.push(x);
+        let i = this.a.len() - 1;
+        while (i > 0 && this.a[(i - 1) / 2].dist > this.a[i].dist) {
+            let p = (i - 1) / 2;
+            let t = this.a[p]; this.a[p] = this.a[i]; this.a[i] = t;
+            i = p;
+        }
+    }
+    func pop() -> Item {
+        let top = this.a[0];
+        let last = this.a.pop();
+        if (!this.a.empty()) {
+            this.a[0] = last;
+            let i = 0;
+            while (true) {
+                let l = 2 * i + 1;
+                let m = i;
+                if (l < this.a.len() && this.a[l].dist < this.a[m].dist) { m = l; }
+                if (l + 1 < this.a.len() && this.a[l + 1].dist < this.a[m].dist) { m = l + 1; }
+                if (m == i) { break; }
+                let t = this.a[m]; this.a[m] = this.a[i]; this.a[i] = t;
+                i = m;
+            }
+        }
+        return top;
+    }
+}
+
+const INF = 1000000000;
+
+func dijkstra(g: Graph, src: int) -> (vector<int>, vector<int>) {
+    let dist = vector<int>(g.names.len(), INF);
+    let prev = vector<int>(g.names.len(), -1);
+    let h = new MinHeap();
+    dist[src] = 0;
+    h.push(Item(dist: 0, node: src));
+    while (!h.a.empty()) {
+        let it = h.pop();
+        if (it.dist > dist[it.node]) { continue; }     // stale entry
+        for e in g.adj[it.node] {
+            let nd = it.dist + e.w;
+            if (nd < dist[e.to]) {
+                dist[e.to] = nd;
+                prev[e.to] = it.node;
+                h.push(Item(dist: nd, node: e.to));
+            }
+        }
+    }
+    return dist, prev;
+}
+
+func path(g: Graph, prev: vector<int>, to: int) -> string {
+    let stops: vector<string>;
+    let n = to;
+    while (n >= 0) { stops.insert(0, g.names[n]); n = prev[n]; }
+    let s = "";
+    for (let i = 0; i < stops.len(); i += 1) {
+        if (i > 0) { s = s + " -> "; }
+        s = s + stops[i];
+    }
+    return s;
+}
+
+// ---------- Kruskal + union-find ----------
+
+class Dsu {
+    let parent: vector<int>;
+    let size: vector<int>;
+    Dsu(n: int) {
+        this.parent = vector<int>(n);
+        this.size = vector<int>(n, 1);
+        for (let i = 0; i < n; i += 1) { this.parent[i] = i; }
+    }
+    func find(x: int) -> int {
+        let r = x;
+        while (this.parent[r] != r) { r = this.parent[r]; }
+        let c = x;
+        while (this.parent[c] != r) { let next = this.parent[c]; this.parent[c] = r; c = next; }   // path compression
+        return r;
+    }
+    func union(a: int, b: int) -> bool {   // `union` is a keyword, but allowed as a method name
+        let x = this.find(a);
+        let y = this.find(b);
+        if (x == y) { return false; }
+        if (this.size[x] < this.size[y]) { let t = x; x = y; y = t; }
+        this.parent[y] = x;
+        this.size[x] += this.size[y];
+        return true;
+    }
+}
+
+func kruskal(g: Graph) -> (vector<Edge>, int) {
+    let es = g.edges;
+    // insertion sort by weight, ties by input order (stable)
+    let sorted: vector<Edge>;
+    for e in es {
+        let i = sorted.len();
+        sorted.push(e);
+        while (i > 0 && sorted[i - 1].w > e.w) { sorted[i] = sorted[i - 1]; i -= 1; }
+        sorted[i] = e;
+    }
+    let d = new Dsu(g.names.len());
+    let tree: vector<Edge>;
+    let total = 0;
+    for e in sorted {
+        if (d.union(e.from, e.to)) { tree.push(e); total += e.w; }
+    }
+    return tree, total;
+}
+
+// ---------- topological sort (Kahn) ----------
+
+func topo(g: Graph) -> (vector<string>, error) {
+    let n = g.names.len();
+    let indeg = vector<int>(n);
+    for e in g.edges { indeg[e.to] += 1; }
+    let ready: queue<int>;
+    for (let i = 0; i < n; i += 1) { if (indeg[i] == 0) { ready.push(i); } }
+    let order: vector<string>;
+    while (!ready.empty()) {
+        let x = ready.pop();
+        order.push(g.names[x]);
+        for e in g.adj[x] {
+            indeg[e.to] -= 1;
+            if (indeg[e.to] == 0) { ready.push(e.to); }
+        }
+    }
+    if (order.len() != n) { return order, error("the build graph has a cycle"); }
+    return order, nil;
+}
+
+// ---------- Tarjan's SCC ----------
+
+func scc(g: Graph) -> vector<vector<string>> {
+    let n = g.names.len();
+    let idx = vector<int>(n, -1);
+    let low = vector<int>(n);
+    let on_stack = vector<bool>(n);
+    let stack: vector<int>;
+    let comps: vector<vector<string>>;
+    let counter = 0;
+
+    // a named nested function captures the variables above by reference
+    func visit(v: int) {
+        idx[v] = counter;
+        low[v] = counter;
+        counter += 1;
+        stack.push(v);
+        on_stack[v] = true;
+        for e in g.adj[v] {
+            if (idx[e.to] < 0) {
+                visit(e.to);
+                if (low[e.to] < low[v]) { low[v] = low[e.to]; }
+            } else if (on_stack[e.to] && idx[e.to] < low[v]) {
+                low[v] = idx[e.to];
+            }
+        }
+        if (low[v] == idx[v]) {
+            let comp: vector<string>;
+            while (true) {
+                let w = stack.pop();
+                on_stack[w] = false;
+                comp.push(g.names[w]);
+                if (w == v) { break; }
+            }
+            comps.push(comp);
+        }
+    }
+
+    for (let v = 0; v < n; v += 1) { if (idx[v] < 0) { visit(v); } }
+    return comps;
+}
+
+func join(v: vector<string>, sep: string) -> string {
+    let s = "";
+    for (let i = 0; i < v.len(); i += 1) { if (i > 0) { s = s + sep; } s = s + v[i]; }
+    return s;
+}
+
+// file format: sections "[roads]" (undirected, weighted), "[build]" and
+// "[links]" (directed); lines "a b [weight]"
+func load(path: string) -> (Graph, Graph, Graph, error) {
+    let text = try os.read_file(path);
+    let roads = new Graph();
+    let build = new Graph();
+    let links = new Graph();
+    let section = "";
+    let lineno = 0;
+    for raw in text.split("\n") {
+        lineno += 1;
+        let line = raw.trim();
+        if (line == "" || line[0] == '#') { continue; }
+        if (line[0] == '[') { section = line; continue; }
+        let f: vector<string>;
+        for w in line.split(" ") { if (w != "") { f.push(w); } }
+        if (section == "[roads]") {
+            if (f.len() != 3) { return nil, nil, nil, error(f"{path}:{lineno}: expected 'a b weight'"); }
+            let w = try parse_int(f[2]);
+            roads.connect(f[0], f[1], int(w), false);
+        } else if (section == "[build]" || section == "[links]") {
+            if (f.len() != 2) { return nil, nil, nil, error(f"{path}:{lineno}: expected 'a b'"); }
+            if (section == "[build]") { build.connect(f[0], f[1], 1, true); } else { links.connect(f[0], f[1], 1, true); }
+        } else {
+            return nil, nil, nil, error(f"{path}:{lineno}: line outside a section");
+        }
+    }
+    return roads, build, links, nil;
+}
+
+func main() -> int {
+    let args = os.args();
+    let file = "roads.txt";
+    if (args.len() > 1) { file = args[1]; }
+    let roads, build, links, err = load(file);
+    if (err != nil) { eprintln(err); return 1; }
+
+    let src = roads.node("Amsterdam");
+    let dist, prev = dijkstra(roads, src);
+    println("shortest routes from Amsterdam:");
+    for (let i = 0; i < roads.names.len(); i += 1) {
+        if (i == src) { continue; }
+        if (dist[i] == INF) { println(f"  {roads.names[i]:<10} unreachable"); continue; }
+        println(f"  {roads.names[i]:<10}{dist[i]:>5} km  {path(roads, prev, i)}");
+    }
+
+    let tree, total = kruskal(roads);
+    println(f"minimum spanning tree: {tree.len()} roads, {total} km");
+    for e in tree { println(f"  {roads.names[e.from]} - {roads.names[e.to]} ({e.w})"); }
+
+    let order, terr = topo(build);
+    if (terr != nil) { println("build order:", terr); } else { println("build order:", join(order, ", ")); }
+
+    println("strongly connected groups of links:");
+    for c in scc(links) { println("  {" + join(c, ", ") + "}"); }
+    return 0;
+}

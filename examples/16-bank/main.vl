@@ -1,0 +1,130 @@
+// Concurrent bank transfers. Many tasks move money between accounts at the
+// same time; each account has its own lock, locks are always taken in id
+// order (so two transfers can never deadlock), and an auditor checks under a
+// read lock that no money is ever created or destroyed.
+//
+// Shows mutex<T>, rwlock, condvar, atomic, once, cancel_token.cancel_after
+// and the compiler's rule that shared classes may only have readonly fields.
+
+import std;
+
+class Account {
+    let id: readonly int;
+    let balance: readonly mutex<i64>;
+    Account(id: int, opening: i64) {
+        this.id = id;
+        this.balance.lock();
+        this.balance.set(opening);
+        this.balance.unlock();
+    }
+}
+
+class Bank {
+    // A fixed array of readonly references can be shared between tasks; a
+    // vector cannot, even behind readonly (see the note in main()).
+    let accounts: readonly [16]Account;
+    let transfers: readonly atomic<i64>;
+    let refused: readonly atomic<i64>;
+    let gate: readonly rwlock;                 // transfers share it, the auditor takes it exclusively
+    let started: readonly once;
+    Bank(accounts: [16]Account) { this.accounts = accounts; }
+}
+
+struct Rng {
+    let s: u64;
+    func next(n: int) -> int {
+        this.s ^= this.s << 13;
+        this.s ^= this.s >> 7;
+        this.s ^= this.s << 17;
+        return int(this.s % u64(n));
+    }
+}
+
+func transfer(bank: Bank, from: int, to: int, amount: i64) -> bool {
+    if (from == to) { return false; }
+    let a = bank.accounts[from];
+    let b = bank.accounts[to];
+    // lock ordering by id prevents deadlock
+    let first = a;
+    let second = b;
+    if (b.id < a.id) { first = b; second = a; }
+    bank.gate.lock_shared();
+    defer bank.gate.unlock_shared();
+    first.balance.lock();
+    defer first.balance.unlock();
+    second.balance.lock();
+    defer second.balance.unlock();
+    if (a.balance.get() < amount) { return false; }
+    a.balance.set(a.balance.get() - amount);
+    b.balance.set(b.balance.get() + amount);
+    return true;
+}
+
+func total(bank: Bank) -> i64 {
+    let sum: i64 = 0;
+    for acc in bank.accounts {
+        acc.balance.lock();
+        sum += acc.balance.get();
+        acc.balance.unlock();
+    }
+    return sum;
+}
+
+func main() {
+    let n_accounts = 16;
+    let accounts: [16]Account;
+    for (let i = 0; i < n_accounts; i += 1) { accounts[i] = new Account(i, 1000); }
+    // `readonly vector<Account>` would be rejected by spawn: readonly only
+    // stops the field from pointing elsewhere, the vector itself could still
+    // be changed. vLang has no frozen vector yet, so a fixed array is used.
+    let bank = new Bank(accounts);
+    let expected = total(bank);
+
+    let stop: cancel_token;
+    stop.cancel_after(300);            // run for 300 ms
+    let workers = 8;
+    let finished = channel<bool>(workers);
+    let audits = channel<i64>(64);
+
+    for (let w = 0; w < workers; w += 1) {
+        spawn {
+            bank.started.call(func() { println("first transfer task is running"); });
+            let rng = Rng(s: u64(w) * 7919 + 17);
+            let batch = 0;
+            while (!stop.cancelled()) {
+                // rwlock is reader-preferring on Linux: with 8 tasks always
+                // holding the shared side, the auditor would starve. Pausing
+                // between batches lets it in.
+                batch += 1;
+                if (batch % 100 == 0) { std.sleep_ms(1); }
+                let ok = transfer(bank, rng.next(n_accounts), rng.next(n_accounts), i64(1 + rng.next(300)));
+                if (ok) { bank.transfers.fetch_add(1); } else { bank.refused.fetch_add(1); }
+            }
+            finished.send(true);
+        }
+    }
+    // the auditor: freeze all transfers, sum, release
+    spawn {
+        while (!stop.cancelled()) {
+            bank.gate.lock();
+            let sum = total(bank);
+            bank.gate.unlock();
+            audits.send(sum);
+            std.sleep_ms(20);
+        }
+        audits.close();
+    }
+
+    for (let w = 0; w < workers; w += 1) { finished.recv(); }
+    let audit_count = 0;
+    let bad_audits = 0;
+    for s in audits {
+        audit_count += 1;
+        if (s != expected) { bad_audits += 1; }
+    }
+    let final_total = total(bank);
+    println(f"transfers done: {bank.transfers.load() > 0}, refused (insufficient funds or same account): {bank.refused.load() > 0}");
+    println(f"audits ran: {audit_count > 3}, audits that found missing money: {bad_audits}");
+    println(f"money at start {expected}, at end {final_total}, conserved: {final_total == expected}");
+    eprintln(f"[{bank.transfers.load()} transfers, {bank.refused.load()} refused, {audit_count} audits]");
+}

@@ -1,0 +1,447 @@
+// "tiny": a small imperative language compiled to bytecode for a stack VM.
+//
+//   fn fib(n) { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+//   let i = 0;
+//   while i < 10 { print fib(i); i = i + 1; }
+//
+// Source -> tokens -> single-pass compiler (recursive descent emitting code
+// directly, with back-patched jumps) -> a VM with an operand stack and call
+// frames. `--dis` prints the bytecode.
+//   vlangc -O2 main.vl -o tiny && ./tiny demo.tiny [--dis]
+
+import os;
+import std;
+
+enum Op: u8 {
+    Push, Load, Store, Add, Sub, Mul, Div, Mod, Neg,
+    Lt, Le, Gt, Ge, Eq, Ne, Not,
+    Jmp, Jz, Call, Ret, Print, Pop, Halt
+}
+
+struct Ins {
+    let op: Op;
+    let a: i64;      // constant, slot, jump target or function index
+    let b: int;      // argument count for Call
+    let line: int;
+}
+
+struct Func {
+    let name: string;
+    let params: int;
+    let locals: int;
+    let entry: int;
+}
+
+func op_name(op: Op) -> string {
+    let names = ["push", "load", "store", "add", "sub", "mul", "div", "mod", "neg",
+                 "lt", "le", "gt", "ge", "eq", "ne", "not",
+                 "jmp", "jz", "call", "ret", "print", "pop", "halt"];
+    return names[int(op)];
+}
+
+// ---------- lexer ----------
+
+struct Tok {
+    let kind: byte;     // 'n' number, 'i' identifier, 'k' keyword, 'p' punctuation, 'e' end
+    let text: string;
+    let num: i64;
+    let line: int;
+}
+
+func lex(src: string) -> (vector<Tok>, error) {
+    let keywords = ["fn", "let", "if", "else", "while", "return", "print"];
+    let out: vector<Tok>;
+    let i = 0;
+    let line = 1;
+    while (i < src.len()) {
+        let c = src[i];
+        if (c == '\n') { line += 1; i += 1; continue; }
+        if (c == ' ' || c == '\t' || c == '\r') { i += 1; continue; }
+        if (c == '#') { while (i < src.len() && src[i] != '\n') { i += 1; } continue; }
+        let start = i;
+        if (c >= '0' && c <= '9') {
+            while (i < src.len() && src[i] >= '0' && src[i] <= '9') { i += 1; }
+            let n = try parse_int(src.substr(start, i - start));
+            out.push(Tok(kind: 'n', num: n, line: line, text: src.substr(start, i - start)));
+            continue;
+        }
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+            while (i < src.len() && ((src[i] >= 'a' && src[i] <= 'z') || (src[i] >= 'A' && src[i] <= 'Z') || (src[i] >= '0' && src[i] <= '9') || src[i] == '_')) { i += 1; }
+            let w = src.substr(start, i - start);
+            let kind: byte = 'i';
+            for k in keywords { if (k == w) { kind = 'k'; } }
+            out.push(Tok(kind: kind, text: w, line: line));
+            continue;
+        }
+        let two = src.substr(i, 2);
+        if (two == "==" || two == "!=" || two == "<=" || two == ">=" || two == "&&" || two == "||") {
+            out.push(Tok(kind: 'p', text: two, line: line));
+            i += 2;
+            continue;
+        }
+        if ("+-*/%<>=!(){},;".contains(src.substr(i, 1))) {
+            out.push(Tok(kind: 'p', text: src.substr(i, 1), line: line));
+            i += 1;
+            continue;
+        }
+        return out, error(f"line {line}: unexpected character '{c:c}'");
+    }
+    out.push(Tok(kind: 'e', text: "end of file", line: line));
+    return out, nil;
+}
+
+// ---------- compiler ----------
+
+class Compiler {
+    let toks: vector<Tok>;
+    let pos: int;
+    let code: vector<Ins>;
+    let funcs: vector<Func>;
+    let func_index: map<string, int>;
+    let scope: map<string, int>;      // variable -> slot in the current frame
+    let in_func: bool;
+    // calls to functions not yet defined: patched at the end
+    let pending_names: vector<string>;
+    let pending_at: vector<int>;
+    let pending_lines: vector<int>;
+
+    Compiler(toks: vector<Tok>) { this.toks = toks; }
+
+    func peek() -> Tok { return this.toks[this.pos]; }
+    func at(text: string) -> bool { let t = this.peek(); return (t.kind == 'p' || t.kind == 'k') && t.text == text; }
+    func fail(msg: string) -> error { return error(f"line {this.peek().line}: {msg}"); }
+    func expect(text: string) -> error {
+        if (!this.at(text)) { return this.fail(f"expected '{text}', found '{this.peek().text}'"); }
+        this.pos += 1;
+        return nil;
+    }
+    func emit(op: Op, a: i64) -> int {
+        this.code.push(Ins(op: op, a: a, line: this.peek().line));
+        return this.code.len() - 1;
+    }
+    func slot(name: string) -> int {
+        if (!this.scope.contains(name)) { this.scope[name] = this.scope.len(); }
+        return this.scope[name];
+    }
+
+    func program() -> error {
+        // main code first; functions are compiled where they appear and jumped over
+        this.funcs.push(Func(name: "<main>", entry: 0));
+        while (this.peek().kind != 'e') { try this.statement(); }
+        this.emit(Op.Halt, 0);
+        this.funcs[0] = Func(name: "<main>", locals: this.scope.len(), entry: 0);
+        for (let i = 0; i < this.pending_names.len(); i += 1) {
+            let n = this.pending_names[i];
+            if (!this.func_index.contains(n)) { return error(f"line {this.pending_lines[i]}: unknown function '{n}'"); }
+            let f = this.funcs[this.func_index[n]];
+            let ins = this.code[this.pending_at[i]];
+            if (ins.b != f.params) { return error(f"line {this.pending_lines[i]}: {n} takes {f.params} arguments, got {ins.b}"); }
+            ins.a = i64(this.func_index[n]);
+            this.code[this.pending_at[i]] = ins;
+        }
+        return nil;
+    }
+
+    func statement() -> error {
+        let t = this.peek();
+        if (t.kind == 'k') {
+            match t.text {
+                case "fn" { return this.function(); }
+                case "let" {
+                    this.pos += 1;
+                    let name = this.peek();
+                    if (name.kind != 'i') { return this.fail("expected a variable name"); }
+                    this.pos += 1;
+                    try this.expect("=");
+                    try this.expr();
+                    this.emit(Op.Store, i64(this.slot(name.text)));
+                    return this.expect(";");
+                }
+                case "print" {
+                    this.pos += 1;
+                    try this.expr();
+                    this.emit(Op.Print, 0);
+                    return this.expect(";");
+                }
+                case "return" {
+                    if (!this.in_func) { return this.fail("return outside a function"); }
+                    this.pos += 1;
+                    if (this.at(";")) { this.emit(Op.Push, 0); } else { try this.expr(); }
+                    this.emit(Op.Ret, 0);
+                    return this.expect(";");
+                }
+                case "if" {
+                    this.pos += 1;
+                    try this.expr();
+                    let jz = this.emit(Op.Jz, 0);
+                    try this.block();
+                    if (this.at("else")) {
+                        this.pos += 1;
+                        let jmp = this.emit(Op.Jmp, 0);
+                        this.code[jz].a = i64(this.code.len());
+                        if (this.at("if")) { try this.statement(); } else { try this.block(); }
+                        this.code[jmp].a = i64(this.code.len());
+                    } else {
+                        this.code[jz].a = i64(this.code.len());
+                    }
+                    return nil;
+                }
+                case "while" {
+                    this.pos += 1;
+                    let top = this.code.len();
+                    try this.expr();
+                    let jz = this.emit(Op.Jz, 0);
+                    try this.block();
+                    this.emit(Op.Jmp, i64(top));
+                    this.code[jz].a = i64(this.code.len());
+                    return nil;
+                }
+                default { return this.fail(f"unexpected '{t.text}'"); }
+            }
+        }
+        if (t.kind == 'i' && this.toks[this.pos + 1].text == "=") {
+            this.pos += 2;
+            if (!this.scope.contains(t.text)) { return this.fail(f"assignment to undeclared variable '{t.text}'"); }
+            try this.expr();
+            this.emit(Op.Store, i64(this.scope[t.text]));
+            return this.expect(";");
+        }
+        try this.expr();
+        this.emit(Op.Pop, 0);
+        return this.expect(";");
+    }
+
+    func block() -> error {
+        try this.expect("{");
+        while (!this.at("}")) {
+            if (this.peek().kind == 'e') { return this.fail("missing '}'"); }
+            try this.statement();
+        }
+        this.pos += 1;
+        return nil;
+    }
+
+    func function() -> error {
+        if (this.in_func) { return this.fail("nested functions are not supported"); }
+        this.pos += 1;
+        let name = this.peek();
+        if (name.kind != 'i') { return this.fail("expected a function name"); }
+        if (this.func_index.contains(name.text)) { return this.fail(f"function '{name.text}' defined twice"); }
+        this.pos += 1;
+        let skip = this.emit(Op.Jmp, 0);
+        let outer = this.scope;
+        this.scope = map<string, int>();
+        this.in_func = true;
+        try this.expect("(");
+        let params = 0;
+        while (!this.at(")")) {
+            let p = this.peek();
+            if (p.kind != 'i') { return this.fail("expected a parameter name"); }
+            this.slot(p.text);
+            params += 1;
+            this.pos += 1;
+            if (this.at(",")) { this.pos += 1; }
+        }
+        this.pos += 1;
+        let index = this.funcs.len();
+        this.func_index[name.text] = index;            // allows recursion
+        this.funcs.push(Func(name: name.text, params: params, entry: this.code.len()));
+        try this.block();
+        this.emit(Op.Push, 0);
+        this.emit(Op.Ret, 0);
+        let f = this.funcs[index];
+        f.locals = this.scope.len();
+        this.funcs[index] = f;
+        this.scope = outer;
+        this.in_func = false;
+        this.code[skip].a = i64(this.code.len());
+        return nil;
+    }
+
+    // precedence climbing over || && comparisons + - * / %
+    func expr() -> error { return this.binary(0); }
+
+    func binary(level: int) -> error {
+        let levels = [["||"], ["&&"], ["==", "!=", "<", "<=", ">", ">="], ["+", "-"], ["*", "/", "%"]];
+        if (level == levels.len()) { return this.unary(); }
+        try this.binary(level + 1);
+        while (true) {
+            let t = this.peek();
+            let found = false;
+            for o in levels[level] { if (t.kind == 'p' && t.text == o) { found = true; } }
+            if (!found) { return nil; }
+            this.pos += 1;
+            if (t.text == "&&" || t.text == "||") {
+                // short circuit: a && b  ==  if a then (b != 0) else 0
+                let jz = 0;
+                if (t.text == "&&") {
+                    jz = this.emit(Op.Jz, 0);
+                    try this.binary(level + 1);
+                    this.emit(Op.Push, 0);
+                    this.emit(Op.Ne, 0);
+                    let done = this.emit(Op.Jmp, 0);
+                    this.code[jz].a = i64(this.code.len());
+                    this.emit(Op.Push, 0);
+                    this.code[done].a = i64(this.code.len());
+                } else {
+                    this.emit(Op.Not, 0);
+                    jz = this.emit(Op.Jz, 0);           // left was true
+                    try this.binary(level + 1);
+                    this.emit(Op.Push, 0);
+                    this.emit(Op.Ne, 0);
+                    let done = this.emit(Op.Jmp, 0);
+                    this.code[jz].a = i64(this.code.len());
+                    this.emit(Op.Push, 1);
+                    this.code[done].a = i64(this.code.len());
+                }
+                continue;
+            }
+            try this.binary(level + 1);
+            match t.text {
+                case "+" { this.emit(Op.Add, 0); }
+                case "-" { this.emit(Op.Sub, 0); }
+                case "*" { this.emit(Op.Mul, 0); }
+                case "/" { this.emit(Op.Div, 0); }
+                case "%" { this.emit(Op.Mod, 0); }
+                case "<" { this.emit(Op.Lt, 0); }
+                case "<=" { this.emit(Op.Le, 0); }
+                case ">" { this.emit(Op.Gt, 0); }
+                case ">=" { this.emit(Op.Ge, 0); }
+                case "==" { this.emit(Op.Eq, 0); }
+                default { this.emit(Op.Ne, 0); }
+            }
+        }
+    }
+
+    func unary() -> error {
+        if (this.at("-")) { this.pos += 1; try this.unary(); this.emit(Op.Neg, 0); return nil; }
+        if (this.at("!")) { this.pos += 1; try this.unary(); this.emit(Op.Not, 0); return nil; }
+        return this.primary();
+    }
+
+    func primary() -> error {
+        let t = this.peek();
+        this.pos += 1;
+        if (t.kind == 'n') { this.emit(Op.Push, t.num); return nil; }
+        if (t.kind == 'p' && t.text == "(") {
+            try this.expr();
+            return this.expect(")");
+        }
+        if (t.kind == 'i') {
+            if (this.at("(")) {
+                this.pos += 1;
+                let argc = 0;
+                while (!this.at(")")) {
+                    try this.expr();
+                    argc += 1;
+                    if (this.at(",")) { this.pos += 1; } else if (!this.at(")")) { return this.fail("expected ',' or ')'"); }
+                }
+                this.pos += 1;
+                let at = this.emit(Op.Call, -1);
+                this.code[at].b = argc;
+                this.pending_names.push(t.text);
+                this.pending_at.push(at);
+                this.pending_lines.push(t.line);
+                return nil;
+            }
+            if (!this.scope.contains(t.text)) { return error(f"line {t.line}: unknown variable '{t.text}'"); }
+            this.emit(Op.Load, i64(this.scope[t.text]));
+            return nil;
+        }
+        this.pos -= 1;
+        return this.fail(f"unexpected '{t.text}'");
+    }
+}
+
+// ---------- VM ----------
+
+struct Frame {
+    let ret: int;       // return address
+    let base: int;      // first local slot
+}
+
+func run(code: vector<Ins>, funcs: vector<Func>) -> (i64, error) {
+    let stack = vector<i64>(0);
+    stack.reserve(1024);
+    let locals = vector<i64>(funcs[0].locals);
+    let frames: vector<Frame>;
+    frames.push(Frame(ret: -1, base: 0));
+    let pc = 0;
+    let steps: i64 = 0;
+    while (true) {
+        let ins = code[pc];
+        pc += 1;
+        steps += 1;
+        let base = frames.back().base;
+        match ins.op {
+            case Push { stack.push(ins.a); }
+            case Load { stack.push(locals[base + int(ins.a)]); }
+            case Store { locals[base + int(ins.a)] = stack.pop(); }
+            case Add { let b = stack.pop(); stack.push(stack.pop() + b); }
+            case Sub { let b = stack.pop(); stack.push(stack.pop() - b); }
+            case Mul { let b = stack.pop(); stack.push(stack.pop() * b); }
+            case Div, Mod {
+                let b = stack.pop();
+                let a = stack.pop();
+                if (b == 0) { return steps, error(f"line {ins.line}: division by zero"); }
+                if (ins.op == Op.Div) { stack.push(a / b); } else { stack.push(a % b); }
+            }
+            case Neg { stack.push(-stack.pop()); }
+            case Lt { let b = stack.pop(); stack.push(i64(stack.pop() < b)); }
+            case Le { let b = stack.pop(); stack.push(i64(stack.pop() <= b)); }
+            case Gt { let b = stack.pop(); stack.push(i64(stack.pop() > b)); }
+            case Ge { let b = stack.pop(); stack.push(i64(stack.pop() >= b)); }
+            case Eq { let b = stack.pop(); stack.push(i64(stack.pop() == b)); }
+            case Ne { let b = stack.pop(); stack.push(i64(stack.pop() != b)); }
+            case Not { stack.push(i64(stack.pop() == 0)); }
+            case Jmp { pc = int(ins.a); }
+            case Jz { if (stack.pop() == 0) { pc = int(ins.a); } }
+            case Call {
+                if (frames.len() > 10000) { return steps, error(f"line {ins.line}: call stack overflow"); }
+                let f = funcs[int(ins.a)];
+                let nb = locals.len();
+                locals.resize(nb + f.locals);
+                // arguments are on the stack in order: pop them into the first slots
+                for (let i = f.params - 1; i >= 0; i -= 1) { locals[nb + i] = stack.pop(); }
+                frames.push(Frame(ret: pc, base: nb));
+                pc = f.entry;
+            }
+            case Ret {
+                let fr = frames.pop();
+                locals.resize(fr.base);
+                pc = fr.ret;
+            }
+            case Print { println(stack.pop()); }
+            case Pop { stack.pop(); }
+            case Halt { return steps, nil; }
+        }
+    }
+}
+
+func main() -> int {
+    let args = os.args();
+    if (args.len() < 2) { eprintln("usage: tiny <file.tiny> [--dis]"); return 2; }
+    let src, err = os.read_file(args[1]);
+    if (err != nil) { eprintln(err); return 1; }
+    let toks, lerr = lex(src);
+    if (lerr != nil) { eprintln("syntax error:", lerr); return 1; }
+    let c = new Compiler(toks);
+    let cerr = c.program();
+    if (cerr != nil) { eprintln("compile error:", cerr); return 1; }
+    if (args.len() > 2 && args[2] == "--dis") {
+        for f in c.funcs { println(f"; {f.name}: entry {f.entry}, {f.params} params, {f.locals} locals"); }
+        for (let i = 0; i < c.code.len(); i += 1) {
+            let ins = c.code[i];
+            let arg = "";
+            if (ins.op == Op.Push || ins.op == Op.Load || ins.op == Op.Store || ins.op == Op.Jmp || ins.op == Op.Jz) { arg = f"{ins.a}"; }
+            if (ins.op == Op.Call) { arg = f"{c.funcs[int(ins.a)].name}/{ins.b}"; }
+            println(f"{i:>4}  {op_name(ins.op):<6}{arg}");
+        }
+        return 0;
+    }
+    let t0 = std.clock_ms();
+    let steps, rerr = run(c.code, c.funcs);
+    if (rerr != nil) { eprintln("runtime error:", rerr); return 1; }
+    eprintln(f"{steps} instructions in {std.clock_ms() - t0:.1f} ms");
+    return 0;
+}

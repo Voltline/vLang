@@ -1,0 +1,8 @@
+error: car of an empty list
+10! = 3628800 and 20! = 2432902008176640000
+fib 20 = 6765
+squares of evens: (4 16 36 64 100)
+counters: 3 1
+tail calls: 100000
+quoted: (a (b c) str 42 #t)
+error next:

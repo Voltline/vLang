@@ -1,0 +1,24 @@
+$ echo hello from vsh
+hello from vsh
+$ printf "c\nb\na\nb\n" | sort | uniq -c
+      1 a
+      2 b
+      1 c
+$ echo written to a file > /tmp/vsh_demo.txt
+$ cat /tmp/vsh_demo.txt
+written to a file
+$ cd /tmp
+$ pwd
+/tmp
+$ ls vsh_demo.txt
+vsh_demo.txt
+$ false
+$ status
+last exit status: 1
+$ no-such-command --flag
+vsh: no-such-command: No such file or directory
+$ status
+last exit status: 127
+vsh: empty command in pipeline
+$ echo | | x
+$ exit

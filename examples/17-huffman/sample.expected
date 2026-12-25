@@ -1,0 +1,9 @@
+most frequent bytes and their codes:
+  ' '      32  00
+  e        13  1110
+  o        12  1100
+  h         8  11111
+  s         8  0100
+  d         7  11110
+154 bytes -> 86 bytes of code + 1036 header (55% before header)
+round trip identical: true

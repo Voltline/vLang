@@ -1,0 +1,14 @@
+(1 + (2 * 3)) = 7
+((1 + 2) * 3) = 9
+(2 ^ (3 ^ 2)) = 512
+-(2 ^ 2) = -4
+r = 2.5
+area = 19.634954
+(sqrt(16) + max(1, 7, 3)) = 11
+avg(1, 2, 3, 4) = 2.5
+(ans / 2) = 1.25
+error: division by zero
+error: unknown variable 'foo'
+error: unexpected character '$' at column 3
+error: sqrt of a negative number
+error: expected ')'

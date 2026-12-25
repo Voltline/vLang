@@ -1,0 +1,15 @@
+lines: 20000, parsed: 19584, rejected: 416
+mean latency: 201.0 ms
+requests by path:
+  /                 3244
+  /admin            3285
+  /api/items        3353
+  /api/items/42     3248
+  /login            3287
+  /static/app.js    3167
+requests by status:
+  200   11196
+  304    2795
+  404    2810
+  500    2783
+requests at 399ms or more: 99

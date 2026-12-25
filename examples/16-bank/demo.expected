@@ -1,0 +1,4 @@
+first transfer task is running
+transfers done: true, refused (insufficient funds or same account): true
+audits ran: true, audits that found missing money: 0
+money at start 16000, at end 16000, conserved: true

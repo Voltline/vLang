@@ -1,0 +1,346 @@
+// calc: an interactive calculator with variables and functions.
+// Tokenizer (payload enum) -> Pratt parser (class AST + interface) -> evaluator.
+// Errors are values all the way: every stage returns (T, error).
+
+import os;
+
+enum Tok {
+    Num(value: f64),
+    Ident(name: string),
+    Op(ch: byte),
+    End
+}
+
+// ---------- lexer ----------
+
+func is_digit(c: byte) -> bool { return c >= '0' && c <= '9'; }
+func is_alpha(c: byte) -> bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+
+// vLang has no built-in float parser, so we read digits ourselves.
+func lex(src: string) -> (vector<Tok>, error) {
+    let out: vector<Tok>;
+    let i = 0;
+    while (i < src.len()) {
+        let c = src[i];
+        if (c == ' ' || c == '\t') {
+            i += 1;
+        } else if (is_digit(c) || c == '.') {
+            let whole: f64 = 0.0;
+            while (i < src.len() && is_digit(src[i])) {
+                whole = whole * 10.0 + f64(src[i] - '0');
+                i += 1;
+            }
+            if (i < src.len() && src[i] == '.') {
+                i += 1;
+                let scale: f64 = 0.1;
+                while (i < src.len() && is_digit(src[i])) {
+                    whole += f64(src[i] - '0') * scale;
+                    scale /= 10.0;
+                    i += 1;
+                }
+            }
+            out.push(Tok.Num(value: whole));
+        } else if (is_alpha(c)) {
+            let start = i;
+            while (i < src.len() && (is_alpha(src[i]) || is_digit(src[i]))) { i += 1; }
+            out.push(Tok.Ident(name: src.substr(start, i - start)));
+        } else if ("+-*/^%()=,".contains(src.substr(i, 1))) {
+            out.push(Tok.Op(ch: c));
+            i += 1;
+        } else {
+            return out, error(f"unexpected character '{src.substr(i, 1)}' at column {i + 1}");
+        }
+    }
+    out.push(Tok.End);
+    return out, nil;
+}
+
+// ---------- AST ----------
+
+class Env {
+    let vars: map<string, f64>;
+}
+
+interface Expr {
+    func eval(env: Env) -> (f64, error);
+    func show() -> string;
+}
+
+class NumExpr implements Expr {
+    let v: f64;
+    NumExpr(v: f64) { this.v = v; }
+    func eval(env: Env) -> (f64, error) { return this.v, nil; }
+    func show() -> string { return fmt_num(this.v); }
+}
+
+class VarExpr implements Expr {
+    let name: string;
+    VarExpr(name: string) { this.name = name; }
+    func eval(env: Env) -> (f64, error) {
+        if (!env.vars.contains(this.name)) {
+            return 0.0, error(f"unknown variable '{this.name}'");
+        }
+        return env.vars[this.name], nil;
+    }
+    func show() -> string { return this.name; }
+}
+
+class Binary implements Expr {
+    let op: byte;
+    let l: Expr;
+    let r: Expr;
+    Binary(op: byte, l: Expr, r: Expr) { this.op = op; this.l = l; this.r = r; }
+    func eval(env: Env) -> (f64, error) {
+        let a = try this.l.eval(env);
+        let b = try this.r.eval(env);
+        match this.op {
+            case '+' { return a + b, nil; }
+            case '-' { return a - b, nil; }
+            case '*' { return a * b, nil; }
+            case '/' {
+                if (b == 0.0) { return 0.0, error("division by zero"); }
+                return a / b, nil;
+            }
+            case '^' { return pow(a, b), nil; }
+            default { return 0.0, error("bad operator"); }
+        }
+    }
+    func show() -> string {
+        return f"({this.l.show()} {string_of(this.op)} {this.r.show()})";
+    }
+}
+
+class Neg implements Expr {
+    let e: Expr;
+    Neg(e: Expr) { this.e = e; }
+    func eval(env: Env) -> (f64, error) {
+        let v = try this.e.eval(env);
+        return -v, nil;
+    }
+    func show() -> string { return f"-{this.e.show()}"; }
+}
+
+class Call implements Expr {
+    let name: string;
+    let args: vector<Expr>;
+    Call(name: string, args: vector<Expr>) { this.name = name; this.args = args; }
+    func eval(env: Env) -> (f64, error) {
+        let vals: vector<f64>;
+        for a in this.args { vals.push(try a.eval(env)); }
+        return call_builtin(this.name, vals);
+    }
+    func show() -> string {
+        let s = this.name + "(";
+        for (let i = 0; i < this.args.len(); i += 1) {
+            if (i > 0) { s = s + ", "; }
+            s = s + this.args[i].show();
+        }
+        return s + ")";
+    }
+}
+
+func string_of(b: byte) -> string { return f"{b:c}"; }
+
+// Print 2.5 as "2.5" and 7.0 as "7": format with 6 decimals, then trim zeros.
+func fmt_num(v: f64) -> string {
+    let s = f"{v:.6f}";
+    let end = s.len();
+    while (end > 0 && s[end - 1] == '0') { end -= 1; }
+    if (end > 0 && s[end - 1] == '.') { end -= 1; }
+    return s.substr(0, end);
+}
+
+// ---------- math helpers ----------
+
+func pow(base: f64, e: f64) -> f64 {
+    let n = i64(e);
+    if (f64(n) == e && n >= 0) {
+        let r: f64 = 1.0;
+        for (let i: i64 = 0; i < n; i += 1) { r *= base; }
+        return r;
+    }
+    return exp(e * ln(base));
+}
+
+func sqrt(x: f64) -> f64 {
+    if (x <= 0.0) { return 0.0; }
+    let g = x;
+    for (let i = 0; i < 40; i += 1) { g = (g + x / g) / 2.0; }
+    return g;
+}
+
+func exp(x: f64) -> f64 {
+    let term: f64 = 1.0;
+    let sum: f64 = 1.0;
+    for (let k = 1; k < 60; k += 1) {
+        term *= x / f64(k);
+        sum += term;
+    }
+    return sum;
+}
+
+func ln(x: f64) -> f64 {
+    // Newton on exp(y) = x
+    let y: f64 = 0.0;
+    for (let i = 0; i < 60; i += 1) { y = y + 2.0 * (x - exp(y)) / (x + exp(y)); }
+    return y;
+}
+
+func call_builtin(name: string, a: vector<f64>) -> (f64, error) {
+    match name {
+        case "sqrt" {
+            if (a.len() != 1) { return 0.0, error("sqrt takes 1 argument"); }
+            if (a[0] < 0.0) { return 0.0, error("sqrt of a negative number"); }
+            return sqrt(a[0]), nil;
+        }
+        case "max" {
+            if (a.len() == 0) { return 0.0, error("max needs arguments"); }
+            let m = a[0];
+            for x in a { if (x > m) { m = x; } }
+            return m, nil;
+        }
+        case "avg" {
+            if (a.len() == 0) { return 0.0, error("avg needs arguments"); }
+            let s = 0.0;
+            for x in a { s += x; }
+            return s / f64(a.len()), nil;
+        }
+        default { return 0.0, error(f"unknown function '{name}'"); }
+    }
+}
+
+// ---------- parser (Pratt) ----------
+
+class Parser {
+    let toks: vector<Tok>;
+    let pos: int;
+    Parser(toks: vector<Tok>) { this.toks = toks; }
+
+    func peek_op() -> byte {
+        match this.toks[this.pos] {
+            case Op(c) { return c; }
+            default { return 0; }
+        }
+    }
+    func at_end() -> bool {
+        match this.toks[this.pos] {
+            case End { return true; }
+            default { return false; }
+        }
+    }
+
+    func binding(op: byte) -> int {
+        if (op == '+' || op == '-') { return 10; }
+        if (op == '*' || op == '/') { return 20; }
+        if (op == '^') { return 30; }
+        return 0;
+    }
+
+    func expr(min_bp: int) -> (Expr, error) {
+        let left = try this.prefix();
+        while (true) {
+            let op = this.peek_op();
+            let bp = this.binding(op);
+            if (bp == 0 || bp <= min_bp) { break; }
+            this.pos += 1;
+            // '^' is right-associative
+            let next_bp = bp;
+            if (op == '^') { next_bp = bp - 1; }
+            let right = try this.expr(next_bp);
+            left = new Binary(op, left, right);
+        }
+        return left, nil;
+    }
+
+    func prefix() -> (Expr, error) {
+        let t = this.toks[this.pos];
+        this.pos += 1;
+        match t {
+            case Num(v) { return new NumExpr(v), nil; }
+            case Ident(name) {
+                if (this.peek_op() == '(') {
+                    this.pos += 1;
+                    let args: vector<Expr>;
+                    if (this.peek_op() != ')') {
+                        while (true) {
+                            args.push(try this.expr(0));
+                            if (this.peek_op() != ',') { break; }
+                            this.pos += 1;
+                        }
+                    }
+                    try this.expect(')');
+                    return new Call(name, args), nil;
+                }
+                return new VarExpr(name), nil;
+            }
+            case Op(c) {
+                if (c == '-') {
+                    let e = try this.expr(25);
+                    return new Neg(e), nil;
+                }
+                if (c == '(') {
+                    let e = try this.expr(0);
+                    try this.expect(')');
+                    return e, nil;
+                }
+                return nil, error(f"unexpected '{string_of(c)}'");
+            }
+            case End { return nil, error("unexpected end of input"); }
+        }
+    }
+
+    func expect(c: byte) -> error {
+        if (this.peek_op() != c) { return error(f"expected '{string_of(c)}'"); }
+        this.pos += 1;
+        return nil;
+    }
+}
+
+// A line is either `name = expr` or `expr`.
+func run_line(line: string, env: Env) -> (string, error) {
+    let toks = try lex(line);
+    let target = "";
+    if (toks.len() >= 3) {
+        match toks[0] {
+            case Ident(n) {
+                match toks[1] {
+                    case Op(c) { if (c == '=') { target = n; } }
+                    default {}
+                }
+            }
+            default {}
+        }
+    }
+    let p = new Parser(toks);
+    if (target != "") { p.pos = 2; }
+    let e = try p.expr(0);
+    if (!p.at_end()) { return "", error("trailing input"); }
+    let v = try e.eval(env);
+    if (target != "") {
+        env.vars[target] = v;
+        return f"{target} = {fmt_num(v)}", nil;
+    }
+    env.vars["ans"] = v;
+    return f"{e.show()} = {fmt_num(v)}", nil;
+}
+
+func main() -> int {
+    let env = new Env();
+    env.vars["pi"] = 3.141592653589793;
+    let interactive = os.stdin().is_terminal();
+    while (true) {
+        if (interactive) { print("> "); }
+        let line, ok = readln();
+        if (!ok) { break; }
+        line = line.trim();
+        if (line == "" || line.substr(0, 1) == "#") { continue; }
+        if (line == "quit") { break; }
+        let out, err = run_line(line, env);
+        if (err != nil) {
+            println("error:", err);
+        } else {
+            println(out);
+        }
+    }
+    return 0;
+}

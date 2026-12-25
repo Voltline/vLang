@@ -1,0 +1,44 @@
+// Run with:  vlangc test inv
+import testing;
+import inv.store;
+
+func test_add_merges_quantities() -> error {
+    let s = new store.Store();
+    try s.add("bolt", 10, 25);
+    try s.add("bolt", 5, 30);
+    try testing.equal(s.items["bolt"].qty, 15, "qty");
+    return testing.equal(s.items["bolt"].price_cents, i64(30), "latest price wins");
+}
+
+func test_take_reports_kind() -> error {
+    let s = new store.Store();
+    try s.add("nut", 3, 10);
+    let err = s.take("nut", 5);
+    try testing.expect(err != nil, "taking too many fails");
+    try testing.equal(err.kind(), int(store.Problem.NOT_ENOUGH), "error kind");
+    let missing = s.take("washer", 1);
+    return testing.equal(missing.kind(), int(store.Problem.UNKNOWN_ITEM), "unknown item");
+}
+
+func test_take_all_removes_item() -> error {
+    let s = new store.Store();
+    try s.add("gear", 2, 500);
+    try s.take("gear", 2);
+    return testing.expect(!s.items.contains("gear"), "gear removed");
+}
+
+func test_save_and_load_round_trip() -> error {
+    let s = new store.Store();
+    try s.add("bolt", 10, 25);
+    try s.add("spring", 4, 199);
+    let path = "/tmp/inv_test_roundtrip.csv";
+    try s.save(path);
+    let back = try store.load(path);
+    try testing.equal(back.names().len(), 2, "item count");
+    return testing.equal(back.total_value(), s.total_value(), "total value");
+}
+
+func test_money_format() -> error {
+    try testing.equal(store.money(i64(1234)), "$12.34", "dollars and cents");
+    return testing.equal(store.money(i64(5)), "$0.05", "padding");
+}

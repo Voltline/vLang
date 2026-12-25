@@ -1,0 +1,4 @@
+apple 12
+banana
+cherry pie 7
+date

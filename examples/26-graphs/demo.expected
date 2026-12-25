@@ -1,0 +1,26 @@
+shortest routes from Amsterdam:
+  Utrecht      45 km  Amsterdam -> Utrecht
+  Haarlem      20 km  Amsterdam -> Haarlem
+  Leiden       52 km  Amsterdam -> Haarlem -> Leiden
+  TheHague     70 km  Amsterdam -> Haarlem -> Leiden -> TheHague
+  Rotterdam    95 km  Amsterdam -> Haarlem -> Leiden -> TheHague -> Rotterdam
+  Arnhem      109 km  Amsterdam -> Utrecht -> Arnhem
+  Breda       145 km  Amsterdam -> Haarlem -> Leiden -> TheHague -> Rotterdam -> Breda
+  Eindhoven   137 km  Amsterdam -> Utrecht -> Eindhoven
+  Texel      unreachable
+  DenBurg    unreachable
+minimum spanning tree: 9 roads, 319 km
+  Texel - DenBurg (5)
+  Leiden - TheHague (18)
+  Amsterdam - Haarlem (20)
+  TheHague - Rotterdam (25)
+  Haarlem - Leiden (32)
+  Amsterdam - Utrecht (45)
+  Rotterdam - Breda (50)
+  Breda - Eindhoven (60)
+  Utrecht - Arnhem (64)
+build order: libc, lexer, runtime, parser, compiler, stdlib, tests
+strongly connected groups of links:
+  {e, d}
+  {c, b, a}
+  {f}

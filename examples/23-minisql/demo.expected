@@ -1,0 +1,66 @@
+sql> CREATE TABLE people (id INT, name TEXT, city TEXT, age INT)
+created people
+sql> INSERT INTO people VALUES
+  (1, 'Ada', 'London', 36), (2, 'Grace', 'New York', 45), (3, 'Linus', 'Helsinki', 28),
+  (4, 'Margaret', 'Boston', 33), (5, 'Ken', 'New York', 52), (6, 'Barbara', 'Boston', NULL),
+  (7, 'O''Brien', 'Dublin', 41)
+inserted 7
+sql> SELECT * FROM people WHERE age >= 40 ORDER BY age DESC
++----+---------+----------+-----+
+| id | name    | city     | age |
++----+---------+----------+-----+
+| 5  | Ken     | New York | 52  |
+| 2  | Grace   | New York | 45  |
+| 7  | O'Brien | Dublin   | 41  |
++----+---------+----------+-----+
+(3 rows)
+sql> SELECT name, city FROM people WHERE city = 'Boston' OR (city = 'New York' AND age < 50)
++----------+----------+
+| name     | city     |
++----------+----------+
+| Grace    | New York |
+| Margaret | Boston   |
+| Barbara  | Boston   |
++----------+----------+
+(3 rows)
+sql> SELECT city, COUNT(*), AVG(age), MAX(age) FROM people GROUP BY city ORDER BY city
++----------+----------+----------+----------+
+| city     | count(*) | avg(age) | max(age) |
++----------+----------+----------+----------+
+| Boston   | 2        | 33       | 33       |
+| Dublin   | 1        | 41       | 41       |
+| Helsinki | 1        | 28       | 28       |
+| London   | 1        | 36       | 36       |
+| New York | 2        | 48       | 52       |
++----------+----------+----------+----------+
+(5 rows)
+sql> SELECT COUNT(*), MIN(name), MAX(name) FROM people
++----------+-----------+-----------+
+| count(*) | min(name) | max(name) |
++----------+-----------+-----------+
+| 7        | Ada       | O'Brien   |
++----------+-----------+-----------+
+(1 row)
+sql> UPDATE people SET age = 30 WHERE name = 'Barbara'
+updated 1
+sql> DELETE FROM people WHERE age < 30
+deleted 1
+sql> SELECT name, age FROM people ORDER BY age LIMIT 3
++----------+-----+
+| name     | age |
++----------+-----+
+| Barbara  | 30  |
+| Margaret | 33  |
+| Ada      | 36  |
++----------+-----+
+(3 rows)
+sql> SELECT nope FROM people
+error: no such column: nope
+sql> INSERT INTO people VALUES (8, 'Short')
+error: people has 4 columns, got 2 values
+sql> INSERT INTO people VALUES ('x', 'y', 'z', 1)
+error: column id is INT, got 'x'
+sql> SELECT * FROM missing
+error: no such table: missing
+sql> SELECT name FROM people WHERE age > 30 extra
+error: unexpected 'extra' after the statement

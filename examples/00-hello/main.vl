@@ -1,0 +1,5 @@
+import os;
+
+func main() {
+    println(f"hello from vLang, {os.args().len()} arg(s)");
+}

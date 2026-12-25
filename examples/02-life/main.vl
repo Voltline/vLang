@@ -1,0 +1,103 @@
+// Conway's Game of Life on a torus, using a 2-D value array [H, W]bool.
+//   vlangc run main.vl                -> print generations 0, 10, 30
+//   vlangc run main.vl -- --animate   -> animate in the terminal (Ctrl-C to stop)
+
+import os;
+import std;
+
+const H = 20;
+const W = 40;
+
+struct World {
+    let cells: [20, 40]bool;   // array sizes must be literals
+    let generation: int;
+
+    func alive(r: int, c: int) -> bool {
+        // wrap around the edges
+        let rr = (r + H) % H;
+        let cc = (c + W) % W;
+        return this.cells[rr, cc];
+    }
+
+    func neighbours(r: int, c: int) -> int {
+        let n = 0;
+        for (let dr = -1; dr <= 1; dr += 1) {
+            for (let dc = -1; dc <= 1; dc += 1) {
+                if ((dr != 0 || dc != 0) && this.alive(r + dr, c + dc)) { n += 1; }
+            }
+        }
+        return n;
+    }
+
+    // `this` is the caller's value, so step() updates it in place.
+    func step() {
+        let next: [20, 40]bool;
+        for (let r = 0; r < H; r += 1) {
+            for (let c = 0; c < W; c += 1) {
+                let n = this.neighbours(r, c);
+                next[r, c] = n == 3 || (n == 2 && this.cells[r, c]);
+            }
+        }
+        this.cells = next;
+        this.generation += 1;
+    }
+
+    func population() -> int {
+        let n = 0;
+        for (let r = 0; r < H; r += 1) {
+            for (let c = 0; c < W; c += 1) { if (this.cells[r, c]) { n += 1; } }
+        }
+        return n;
+    }
+
+    func render() -> string {
+        let out = f"generation {this.generation}, population {this.population()}\n";
+        for (let r = 0; r < H; r += 1) {
+            let line = "";
+            for (let c = 0; c < W; c += 1) {
+                if (this.cells[r, c]) { line = line + "#"; } else { line = line + "."; }
+            }
+            out = out + line + "\n";
+        }
+        return out;
+    }
+
+    // Stamp a pattern written as rows of '#' and '.' at (top, left).
+    func place(top: int, left: int, rows: vector<string>) {
+        for (let r = 0; r < rows.len(); r += 1) {
+            let row = rows[r];
+            for (let c = 0; c < row.len(); c += 1) {
+                if (row[c] == '#') { this.cells[(top + r) % H, (left + c) % W] = true; }
+            }
+        }
+    }
+}
+
+func seed() -> World {
+    let w = World();
+    w.place(1, 1, [".#.", "..#", "###"]);                    // glider
+    w.place(2, 20, ["###"]);                                // blinker
+    w.place(10, 8, ["..#", "#.#", ".##"]);                  // another glider
+    w.place(12, 26, [".##..", "##...", ".#..."]);           // R-pentomino
+    return w;
+}
+
+func main() {
+    let w = seed();
+    let animate = false;
+    for a in os.args() { if (a == "--animate") { animate = true; } }
+
+    if (animate) {
+        while (true) {
+            print("\x1b[H\x1b[2J" + w.render());
+            w.step();
+            std.sleep_ms(80);
+        }
+    }
+
+    let checkpoints = [0, 10, 30];
+    for target in checkpoints {
+        while (w.generation < target) { w.step(); }
+        print(w.render());
+    }
+}

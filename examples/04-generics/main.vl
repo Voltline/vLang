@@ -1,0 +1,219 @@
+// Generic data structures: a binary heap, an LRU cache built on a doubly
+// linked list with weak back-pointers, and a generic sort.
+// Generics are monomorphized; ordering is passed in as a function value.
+
+class Heap<T> {
+    let items: vector<T>;
+    let less: func(T, T) -> bool;
+    Heap(less: func(T, T) -> bool) { this.less = less; }
+
+    func size() -> int { return this.items.len(); }
+    func empty() -> bool { return this.items.empty(); }
+    func peek() -> T { return this.items.front(); }
+
+    func push(x: T) {
+        this.items.push(x);
+        let i = this.items.len() - 1;
+        while (i > 0) {
+            let parent = (i - 1) / 2;
+            if (!this.less(this.items[i], this.items[parent])) { break; }
+            this.swap(i, parent);
+            i = parent;
+        }
+    }
+
+    func pop() -> T {
+        let top = this.items.front();
+        let last = this.items.pop();
+        if (this.items.empty()) { return top; }
+        this.items[0] = last;
+        let i = 0;
+        let n = this.items.len();
+        while (true) {
+            let best = i;
+            let l = 2 * i + 1;
+            let r = l + 1;
+            if (l < n && this.less(this.items[l], this.items[best])) { best = l; }
+            if (r < n && this.less(this.items[r], this.items[best])) { best = r; }
+            if (best == i) { break; }
+            this.swap(i, best);
+            i = best;
+        }
+        return top;
+    }
+
+    func swap(a: int, b: int) {
+        let t = this.items[a];
+        this.items[a] = this.items[b];
+        this.items[b] = t;
+    }
+}
+
+// ---------- LRU cache ----------
+
+class Node<K, V> {
+    let key: K;
+    let value: V;
+    let next: Node<K, V>;        // strong forward link
+    let prev: weak Node<K, V>;   // weak back link: no reference cycles
+}
+
+class LruCache<K, V> {
+    let capacity: int;
+    let index: map<K, Node<K, V>>;
+    let head: Node<K, V>;        // most recently used
+    let tail: weak Node<K, V>;   // least recently used
+    let evicted: vector<K>;
+
+    LruCache(capacity: int) { this.capacity = capacity; }
+
+    func get(key: K) -> (V, bool) {
+        let zero: V;
+        if (!this.index.contains(key)) { return zero, false; }
+        let n = this.index[key];
+        this.unlink(n);
+        this.push_front(n);
+        return n.value, true;
+    }
+
+    func put(key: K, value: V) {
+        if (this.index.contains(key)) {
+            let n = this.index[key];
+            n.value = value;
+            this.unlink(n);
+            this.push_front(n);
+            return;
+        }
+        if (this.index.len() == this.capacity) {
+            let old = this.tail.get();
+            this.unlink(old);
+            this.index.erase(old.key);
+            this.evicted.push(old.key);
+        }
+        let n = new Node<K, V>();
+        n.key = key;
+        n.value = value;
+        this.index[key] = n;
+        this.push_front(n);
+    }
+
+    func push_front(n: Node<K, V>) {
+        n.next = this.head;
+        n.prev = nil;
+        if (this.head != nil) { this.head.prev = n; }
+        this.head = n;
+        if (this.tail.get() == nil) { this.tail = n; }
+    }
+
+    func unlink(n: Node<K, V>) {
+        let p = n.prev.get();
+        let nx = n.next;
+        if (p != nil) { p.next = nx; } else { this.head = nx; }
+        if (nx != nil) { nx.prev = p; } else { this.tail = p; }
+        n.next = nil;
+        n.prev = nil;
+    }
+
+    func keys_mru() -> vector<K> {
+        let out: vector<K>;
+        let n = this.head;
+        while (n != nil) {
+            out.push(n.key);
+            n = n.next;
+        }
+        return out;
+    }
+}
+
+// ---------- generic sort and helpers ----------
+
+func sort<T>(v: vector<T>, less: func(T, T) -> bool) {
+    quicksort(v, 0, v.len() - 1, less);
+}
+
+func quicksort<T>(v: vector<T>, lo: int, hi: int, less: func(T, T) -> bool) {
+    if (lo >= hi) { return; }
+    let pivot = v[(lo + hi) / 2];
+    let i = lo;
+    let j = hi;
+    while (i <= j) {
+        while (less(v[i], pivot)) { i += 1; }
+        while (less(pivot, v[j])) { j -= 1; }
+        if (i <= j) {
+            let t = v[i];
+            v[i] = v[j];
+            v[j] = t;
+            i += 1;
+            j -= 1;
+        }
+    }
+    quicksort(v, lo, j, less);
+    quicksort(v, i, hi, less);
+}
+
+func map_vec<A, B>(v: vector<A>, f: func(A) -> B) -> vector<B> {
+    let out: vector<B>;
+    for x in v { out.push(f(x)); }
+    return out;
+}
+
+func join<T>(v: vector<T>, sep: string) -> string {
+    let s = "";
+    for (let i = 0; i < v.len(); i += 1) {
+        if (i > 0) { s = s + sep; }
+        s = s + f"{v[i]}";
+    }
+    return s;
+}
+
+struct Task {
+    let name: string;
+    let priority: int;
+}
+
+func main() {
+    // 1. heap of ints as a min-heap, then as a max-heap
+    let h = new Heap<int>(func(a: int, b: int) -> bool { return a < b; });
+    for x in [5, 3, 9, 1, 7, 2, 8] { h.push(x); }
+    let order: vector<int>;
+    while (!h.empty()) { order.push(h.pop()); }
+    println("min-heap order:", join(order, " "));
+
+    // 2. heap of structs, ordered by priority (highest first), ties by name
+    let tasks = new Heap<Task>(func(a: Task, b: Task) -> bool {
+        if (a.priority != b.priority) { return a.priority > b.priority; }
+        return a.name < b.name;
+    });
+    tasks.push(Task(name: "write docs", priority: 1));
+    tasks.push(Task(name: "fix crash", priority: 5));
+    tasks.push(Task(name: "review PR", priority: 3));
+    tasks.push(Task(name: "deploy", priority: 5));
+    while (!tasks.empty()) {
+        let t = tasks.pop();
+        println(f"  [{t.priority}] {t.name}");
+    }
+
+    // 3. LRU cache: string -> int
+    let cache = new LruCache<string, int>(3);
+    cache.put("a", 1);
+    cache.put("b", 2);
+    cache.put("c", 3);
+    let v, hit = cache.get("a");           // a becomes most recent
+    cache.put("d", 4);                     // evicts b
+    let _, hit_b = cache.get("b");
+    println("cache:", join(cache.keys_mru(), ","), "| a =", v, hit, "| b hit:", hit_b,
+            "| evicted:", join(cache.evicted, ","));
+
+    // dropping the cache frees every node at once: the back links are weak
+    let before = live_objects();
+    cache = nil;
+    println("objects freed with the cache:", before - live_objects());
+
+    // 4. generic sort + map
+    let words = ["pear", "fig", "banana", "kiwi", "apple"];
+    sort(words, func(a: string, b: string) -> bool { return a < b; });
+    println("sorted:", join(words, " "));
+    sort(words, func(a: string, b: string) -> bool { return a.len() < b.len(); });
+    let lens = map_vec<string, int>(words, func(w: string) -> int { return w.len(); });
+    println("by length:", join(words, " "), "->", join(lens, " "));
+}

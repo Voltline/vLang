@@ -1,0 +1,3 @@
+ticks: 20
+background jobs finished: true (wake-ups never exceed jobs: true)
+messages: 5: epoll is level-triggered by default

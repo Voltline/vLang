@@ -1,0 +1,133 @@
+// Sudoku solver: constraint bitmasks + "most constrained cell first"
+// backtracking. The board is a value struct, so each guess works on a copy
+// and backtracking is just returning.
+//   vlangc run main.vl -- puzzles.txt      (one puzzle per line, '.' or '0' = empty)
+
+import os;
+import std;
+
+struct Board {
+    let cells: [81]u8;
+    let rows: [9]u16;      // bit d set = digit d already used in that row
+    let cols: [9]u16;
+    let boxes: [9]u16;
+
+    func can(i: int, d: int) -> bool {
+        let bit = u16(1 << d);
+        return (this.rows[i / 9] | this.cols[i % 9] | this.boxes[box_of(i)]) & bit == 0;
+    }
+    func place(i: int, d: int) {
+        let bit = u16(1 << d);
+        this.cells[i] = u8(d);
+        this.rows[i / 9] |= bit;
+        this.cols[i % 9] |= bit;
+        this.boxes[box_of(i)] |= bit;
+    }
+    func render() -> string {
+        let s = "";
+        for (let r = 0; r < 9; r += 1) {
+            if (r > 0 && r % 3 == 0) { s = s + "------+-------+------\n"; }
+            for (let c = 0; c < 9; c += 1) {
+                if (c > 0 && c % 3 == 0) { s = s + "| "; }
+                let v = this.cells[r * 9 + c];
+                if (v == 0) { s = s + ". "; } else { s = s + f"{v} "; }
+            }
+            s = s + "\n";
+        }
+        return s;
+    }
+}
+
+func box_of(i: int) -> int { return (i / 27) * 3 + (i % 9) / 3; }
+
+func popcount(x: u16) -> int {
+    let n = 0;
+    let v = x;
+    while (v != 0) { v &= v - 1; n += 1; }
+    return n;
+}
+
+func parse(line: string) -> (Board, error) {
+    let b = Board();
+    let n = 0;
+    for ch in line {
+        if (ch == ' ' || ch == '\r') { continue; }
+        if (n == 81) { return b, error("more than 81 cells"); }
+        if (ch >= '1' && ch <= '9') {
+            let d = int(ch - '0');
+            if (!b.can(n, d)) { return b, error(f"digit {d} conflicts at cell {n + 1}"); }
+            b.place(n, d);
+        } else if (ch != '.' && ch != '0') {
+            return b, error(f"bad character '{ch:c}'");
+        }
+        n += 1;
+    }
+    if (n != 81) { return b, error(f"expected 81 cells, got {n}"); }
+    return b, nil;
+}
+
+class Stats {
+    let guesses: i64;
+}
+
+// returns the solved board and true, or the input and false
+func solve(b: Board, st: Stats) -> (Board, bool) {
+    let best = -1;
+    let best_free: u16 = 0;
+    let best_count = 10;
+    for (let i = 0; i < 81; i += 1) {
+        if (b.cells[i] != 0) { continue; }
+        let used = b.rows[i / 9] | b.cols[i % 9] | b.boxes[box_of(i)];
+        let free = ~used & u16(0x3FE);
+        let count = popcount(free);
+        if (count == 0) { return b, false; }      // dead end
+        if (count < best_count) {
+            best = i;
+            best_free = free;
+            best_count = count;
+            if (count == 1) { break; }
+        }
+    }
+    if (best < 0) { return b, true; }            // no empty cell left
+    for (let d = 1; d <= 9; d += 1) {
+        if (best_free & u16(1 << d) == 0) { continue; }
+        st.guesses += 1;
+        let next = b;                            // a copy: b itself is untouched
+        next.place(best, d);
+        let solved, ok = solve(next, st);
+        if (ok) { return solved, true; }
+    }
+    return b, false;
+}
+
+func main() -> int {
+    let args = os.args();
+    let path = "puzzles.txt";
+    if (args.len() > 1) { path = args[1]; }
+    let text, err = os.read_file(path);
+    if (err != nil) { eprintln(err); return 1; }
+    let n = 0;
+    let total_ms = 0.0;
+    for line in text.split("\n") {
+        line = line.trim();
+        if (line == "" || line[0] == '#') { continue; }
+        n += 1;
+        let b, perr = parse(line);
+        if (perr != nil) {
+            println(f"puzzle {n}: {perr}");
+            continue;
+        }
+        let st = new Stats();
+        let t0 = std.clock_ms();
+        let solved, ok = solve(b, st);
+        total_ms += std.clock_ms() - t0;
+        if (!ok) {
+            println(f"puzzle {n}: no solution ({st.guesses} guesses)");
+            continue;
+        }
+        println(f"puzzle {n}: solved with {st.guesses} guesses");
+        print(solved.render());
+    }
+    eprintln(f"{n} puzzles in {total_ms:.1f} ms");
+    return 0;
+}

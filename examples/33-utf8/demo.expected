@@ -1,0 +1,20 @@
+text       bytes  runes  columns
+hello          5      5        5
+héllo          6      5        5
+日本語         9      3        6
+한국어         9      3        6
+ｖＬａｎｇ    15      5       10
+é              3      2        1
+🦀 ok          7      4        5
+invalid sequences found in a broken string: 5
+reversed by code point: 言语新门一是 gnaLv
++--------------------------------+
+| vOS is a small operating       |
+| system for 64-bit RISC-V       |
+| machines, and this paragraph   |
+| exists to be wrapped. 它的第一 |
+| 方语言叫 vLang，支持并发、泛型 |
+| 和引用计数。日本語のテキスト   |
+| も、単語の間にスペースがなくて |
+| も正しく折り返せます。         |
++--------------------------------+

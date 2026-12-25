@@ -1,0 +1,90 @@
+// Runtime reflection: list an object's fields and methods, and call methods
+// by name from a text command. Here it drives a toy "audio device" from a
+// script, the way a debug console or an RPC stub might.
+//   vlangc run main.vl < commands.input
+
+class Device {
+    let name: string;
+    let volume: int;
+    let muted: bool;
+    let channel: int;
+    Device(name: string) { this.name = name; this.volume = 30; }
+
+    func set_volume(v: int) -> int {
+        if (v < 0) { v = 0; }
+        if (v > 100) { v = 100; }
+        this.volume = v;
+        return v;
+    }
+    func louder(step: int) -> int { return this.set_volume(this.volume + step); }
+    func mute() -> int { this.muted = true; return 0; }
+    func unmute() -> int { this.muted = false; return 0; }
+    func tune(ch: int) -> int {
+        if (ch < 1 || ch > 99) { return -1; }
+        this.channel = ch;
+        return ch;
+    }
+    func status() -> int {
+        let state = "playing";
+        if (this.muted) { state = "muted"; }
+        println(f"  {this.name}: volume {this.volume}, channel {this.channel}, {state}");
+        return this.volume;
+    }
+}
+
+class Recorder extends Device {
+    let recording: bool;
+    Recorder(name: string) { super(name); }
+    func record() -> int { this.recording = true; return 1; }
+    func stop() -> int { this.recording = false; return 0; }
+}
+
+func describe(d: Device) {
+    print(f"{typename(d)} has {fieldcount(d)} fields:");
+    for (let i = 0; i < fieldcount(d); i += 1) { print(" " + fieldname(d, i)); }
+    println();
+    print(f"  and {methodcount(d)} methods:");
+    for (let i = 0; i < methodcount(d); i += 1) { print(" " + methodname(d, i)); }
+    println();
+}
+
+func has_method(d: Device, name: string) -> bool {
+    for (let i = 0; i < methodcount(d); i += 1) { if (methodname(d, i) == name) { return true; } }
+    return false;
+}
+
+func main() {
+    let tv = new Device("tv");
+    let deck = new Recorder("deck");
+    describe(tv);
+    describe(deck);
+
+    let targets: map<string, Device>;
+    targets["tv"] = tv;
+    targets["deck"] = deck;
+
+    // each line: <target> <method> [int argument]
+    while (true) {
+        let line, ok = readln();
+        if (!ok) { break; }
+        let w: vector<string>;
+        for part in line.split(" ") { if (part != "") { w.push(part); } }
+        if (w.len() < 2 || w[0][0] == '#') { continue; }
+        println(f"> {line}");
+        if (!targets.contains(w[0])) { println("  no device", w[0]); continue; }
+        let d = targets[w[0]];
+        if (!has_method(d, w[1])) { println(f"  {typename(d)} has no method {w[1]}"); continue; }
+        // invoke picks the overload by the static argument types, so the
+        // two shapes of command are two call sites
+        let result = 0;
+        if (w.len() == 3) {
+            let n, err = parse_int(w[2]);
+            if (err != nil) { println("  bad argument:", err); continue; }
+            let arg = int(n);
+            result = invoke(d, w[1], arg);
+        } else {
+            result = invoke(d, w[1]);
+        }
+        println(f"  -> {result}");
+    }
+}

@@ -1,0 +1,199 @@
+// A small ray tracer: spheres, a checkered floor, shadows and reflections.
+// Rows are rendered in parallel and written to a 24-bit BMP whose header is a
+// @packed struct with exactly the on-disk layout.
+//   vlangc -O2 main.vl -o rt && ./rt scene.bmp [workers]
+
+import os;
+import std;
+
+extern "C" func sqrt(x: f64) -> f64;
+
+const W = 480;
+const H = 270;
+
+struct Vec {
+    let x: f64;
+    let y: f64;
+    let z: f64;
+    operator +(o: Vec) -> Vec { return Vec(x: this.x + o.x, y: this.y + o.y, z: this.z + o.z); }
+    operator -(o: Vec) -> Vec { return Vec(x: this.x - o.x, y: this.y - o.y, z: this.z - o.z); }
+    operator *(k: f64) -> Vec { return Vec(x: this.x * k, y: this.y * k, z: this.z * k); }
+    operator *(o: Vec) -> Vec { return Vec(x: this.x * o.x, y: this.y * o.y, z: this.z * o.z); }
+    func dot(o: Vec) -> f64 { return this.x * o.x + this.y * o.y + this.z * o.z; }
+    func norm() -> Vec { return this * (1.0 / sqrt(this.dot(this))); }
+}
+
+func v(x: f64, y: f64, z: f64) -> Vec { return Vec(x: x, y: y, z: z); }
+
+struct Sphere {
+    let center: Vec;
+    let radius: f64;
+    let color: Vec;
+    let shine: f64;     // 0 = matte, 1 = mirror
+}
+
+struct Hit {
+    let t: f64;
+    let point: Vec;
+    let normal: Vec;
+    let color: Vec;
+    let shine: f64;
+}
+
+// Files on disk are little-endian and unpadded: @packed gives exactly that.
+@packed
+struct BmpHeader {
+    let magic: u16;          // "BM"
+    let file_size: u32;
+    let reserved: u32;
+    let data_offset: u32;
+    let info_size: u32;
+    let width: i32;
+    let height: i32;
+    let planes: u16;
+    let bpp: u16;
+    let compression: u32;
+    let image_size: u32;
+    let xppm: i32;
+    let yppm: i32;
+    let colors: u32;
+    let important: u32;
+}
+
+struct Scene {
+    let spheres: [4]Sphere;
+    let light: Vec;
+
+    func intersect(origin: Vec, dir: Vec) -> (Hit, bool) {
+        let best = Hit(t: 1000000000.0);
+        let found = false;
+        for s in this.spheres {
+            let oc = origin - s.center;
+            let b = oc.dot(dir);
+            let c = oc.dot(oc) - s.radius * s.radius;
+            let disc = b * b - c;
+            if (disc < 0.0) { continue; }
+            let t = -b - sqrt(disc);
+            if (t > 0.001 && t < best.t) {
+                let p = origin + dir * t;
+                best = Hit(t: t, point: p, normal: (p - s.center).norm(), color: s.color, shine: s.shine);
+                found = true;
+            }
+        }
+        // floor plane y = -1 with a checker pattern
+        if (dir.y < -0.0001) {
+            let t = (-1.0 - origin.y) / dir.y;
+            if (t > 0.001 && t < best.t) {
+                let p = origin + dir * t;
+                let check = (int(p.x + 1000.0) + int(p.z + 1000.0)) % 2 == 0;
+                let col = v(0.9, 0.9, 0.9);
+                if (check) { col = v(0.25, 0.25, 0.3); }
+                best = Hit(t: t, point: p, normal: v(0.0, 1.0, 0.0), color: col, shine: 0.15);
+                found = true;
+            }
+        }
+        return best, found;
+    }
+
+    func trace(origin: Vec, dir: Vec, depth: int) -> Vec {
+        let h, ok = this.intersect(origin, dir);
+        if (!ok) {
+            let t = 0.5 * (dir.y + 1.0);    // sky gradient
+            return v(1.0, 1.0, 1.0) * (1.0 - t) + v(0.45, 0.65, 1.0) * t;
+        }
+        let to_light = (this.light - h.point).norm();
+        let _, shadowed = this.intersect(h.point, to_light);
+        let diffuse = h.normal.dot(to_light);
+        if (diffuse < 0.0 || shadowed) { diffuse = 0.0; }
+        let color = h.color * (0.15 + 0.85 * diffuse);
+        if (h.shine > 0.0 && depth < 4) {
+            let r = dir - h.normal * (2.0 * dir.dot(h.normal));
+            color = color * (1.0 - h.shine) + this.trace(h.point, r.norm(), depth + 1) * h.shine;
+        }
+        return color;
+    }
+}
+
+func to_byte(x: f64) -> u8 {
+    if (x <= 0.0) { return 0; }
+    if (x >= 1.0) { return 255; }
+    return u8(sqrt(x) * 255.0);     // gamma 2
+}
+
+struct Row {
+    let y: int;
+    let bgr: string;       // immutable, so nobody can change a row after sending it
+}
+
+func render_row(scene: Scene, y: int) -> Row {
+    let buf = vector<u8>(W * 3);
+    let eye = v(0.0, 0.3, -4.0);
+    for (let x = 0; x < W; x += 1) {
+        let px = (2.0 * (f64(x) + 0.5) / f64(W) - 1.0) * f64(W) / f64(H);
+        let py = 1.0 - 2.0 * (f64(y) + 0.5) / f64(H);
+        let c = scene.trace(eye, v(px, py, 2.0).norm(), 0);
+        buf[x * 3] = to_byte(c.z);
+        buf[x * 3 + 1] = to_byte(c.y);
+        buf[x * 3 + 2] = to_byte(c.x);
+    }
+    return Row(y: y, bgr: string(buf.span()));
+}
+
+func write_bmp(path: string, rows: vector<string>) -> error {
+    let row_size = (W * 3 + 3) / 4 * 4;      // rows are padded to 4 bytes
+    let hdr = BmpHeader(magic: 0x4D42, data_offset: u32(sizeof(BmpHeader)), info_size: 40,
+                        width: W, height: H, planes: 1, bpp: 24,
+                        image_size: u32(row_size * H));
+    hdr.file_size = hdr.data_offset + hdr.image_size;
+    let f = try os.open(path, "w");
+    defer f.close();
+    let hbytes = vector<u8>(sizeof(BmpHeader));
+    unsafe {
+        // copy the packed struct byte-for-byte into the buffer
+        hbytes.span().copy_from(rawptr<u8>(addr_of(hdr)).as_span(sizeof(BmpHeader)));
+    }
+    try f.write_bytes(hbytes.span());
+    let pad = vector<u8>(row_size - W * 3);
+    for (let y = H - 1; y >= 0; y -= 1) {       // BMP stores the bottom row first
+        try f.write_bytes(rows[y].bytes());
+        try f.write_bytes(pad.span());
+    }
+    return nil;
+}
+
+func main() -> int {
+    let args = os.args();
+    let path = "scene.bmp";
+    if (args.len() > 1) { path = args[1]; }
+    let workers = 4;
+    if (args.len() > 2) {
+        let n, err = parse_int(args[2]);
+        if (err == nil && n > 0) { workers = int(n); }
+    }
+
+    let scene = Scene(light: v(-3.0, 5.0, -3.0));
+    scene.spheres[0] = Sphere(center: v(0.0, 0.0, 1.0), radius: 1.0, color: v(0.9, 0.2, 0.2), shine: 0.3);
+    scene.spheres[1] = Sphere(center: v(-2.1, -0.3, 1.8), radius: 0.7, color: v(0.2, 0.8, 0.3), shine: 0.0);
+    scene.spheres[2] = Sphere(center: v(2.0, -0.4, 0.5), radius: 0.6, color: v(0.95, 0.95, 0.95), shine: 0.85);
+    scene.spheres[3] = Sphere(center: v(0.6, -0.75, -0.9), radius: 0.25, color: v(0.2, 0.4, 0.95), shine: 0.2);
+
+    let t0 = std.clock_ms();
+    let results = channel<Row>(H);
+    for (let w = 0; w < workers; w += 1) {
+        spawn {
+            // scene is a struct value: each task gets its own copy
+            for (let y = w; y < H; y += workers) { results.send(render_row(scene, y)); }
+        }
+    }
+    let rows = vector<string>(H);
+    for (let i = 0; i < H; i += 1) {
+        let r = results.recv();
+        rows[r.y] = r.bgr;
+    }
+    let t1 = std.clock_ms();
+    let err = write_bmp(path, rows);
+    if (err != nil) { eprintln(err); return 1; }
+    println(f"wrote {path}: {W}x{H}, header {sizeof(BmpHeader)} bytes");
+    eprintln(f"rendered with {workers} tasks in {t1 - t0:.0f} ms");
+    return 0;
+}

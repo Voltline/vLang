@@ -1,0 +1,223 @@
+// Huffman compression: build the code from byte frequencies, pack the bits
+// into a byte buffer, write a small container file, read it back and decode.
+//   vlangc run main.vl -- input.txt [output.huf]
+
+import os;
+
+class Node {
+    let weight: i64;
+    let symbol: int;        // -1 for internal nodes
+    let left: Node;
+    let right: Node;
+    let order: int;         // tie-breaker so the tree is deterministic
+}
+
+func node_less(a: Node, b: Node) -> bool {
+    if (a.weight != b.weight) { return a.weight < b.weight; }
+    return a.order < b.order;
+}
+
+// a small binary min-heap of nodes
+class Heap {
+    let items: vector<Node>;
+    func push(n: Node) {
+        this.items.push(n);
+        let i = this.items.len() - 1;
+        while (i > 0 && node_less(this.items[i], this.items[(i - 1) / 2])) {
+            let p = (i - 1) / 2;
+            let t = this.items[i];
+            this.items[i] = this.items[p];
+            this.items[p] = t;
+            i = p;
+        }
+    }
+    func pop() -> Node {
+        let top = this.items[0];
+        let last = this.items.pop();
+        if (this.items.empty()) { return top; }
+        this.items[0] = last;
+        let i = 0;
+        while (true) {
+            let m = i;
+            for c in [2 * i + 1, 2 * i + 2] {
+                if (c < this.items.len() && node_less(this.items[c], this.items[m])) { m = c; }
+            }
+            if (m == i) { return top; }
+            let t = this.items[i];
+            this.items[i] = this.items[m];
+            this.items[m] = t;
+            i = m;
+        }
+    }
+}
+
+struct Code {
+    let bits: u64;
+    let len: int;
+}
+
+func build_tree(freq: [256]i64) -> Node {
+    let h = new Heap();
+    let order = 0;
+    for (let s = 0; s < 256; s += 1) {
+        if (freq[s] > 0) {
+            let n = new Node();
+            n.weight = freq[s];
+            n.symbol = s;
+            n.order = order;
+            order += 1;
+            h.push(n);
+        }
+    }
+    if (h.items.len() == 1) {
+        // a single distinct byte still needs one bit per symbol
+        let only = h.pop();
+        let root = new Node();
+        root.symbol = -1;
+        root.left = only;
+        root.weight = only.weight;
+        return root;
+    }
+    while (h.items.len() > 1) {
+        let a = h.pop();
+        let b = h.pop();
+        let n = new Node();
+        n.weight = a.weight + b.weight;
+        n.symbol = -1;
+        n.left = a;
+        n.right = b;
+        n.order = order;
+        order += 1;
+        h.push(n);
+    }
+    return h.pop();
+}
+
+func assign(n: Node, prefix: u64, depth: int, codes: [256]Code) -> [256]Code {
+    if (n == nil) { return codes; }
+    if (n.symbol >= 0) {
+        codes[n.symbol] = Code(bits: prefix, len: depth);
+        return codes;
+    }
+    codes = assign(n.left, prefix << 1, depth + 1, codes);
+    codes = assign(n.right, (prefix << 1) | 1, depth + 1, codes);
+    return codes;
+}
+
+class BitWriter {
+    let out: vector<byte>;
+    let cur: u8;
+    let used: int;
+    func put(code: Code) {
+        for (let i = code.len - 1; i >= 0; i -= 1) {
+            this.cur = (this.cur << 1) | u8((code.bits >> u64(i)) & 1);
+            this.used += 1;
+            if (this.used == 8) {
+                this.out.push(this.cur);
+                this.cur = 0;
+                this.used = 0;
+            }
+        }
+    }
+    func finish() {
+        if (this.used > 0) { this.out.push(this.cur << u8(8 - this.used)); }
+    }
+}
+
+// File format: "HUF1", original length (u64), 256 frequencies (u32 each), packed bits.
+func encode(data: string) -> (vector<byte>, [256]i64) {
+    let freq: [256]i64;
+    for b in data { freq[b] += 1; }
+    let codes: [256]Code;
+    codes = assign(build_tree(freq), 0, 0, codes);
+    let header = vector<byte>(4 + 8 + 256 * 4);
+    let hs = header.span();
+    hs.write_u32(0, 0x31465548);            // "HUF1" little-endian
+    hs.write_u64(4, u64(data.len()));
+    for (let s = 0; s < 256; s += 1) { hs.write_u32(12 + 4 * s, u32(freq[s])); }
+    let w = new BitWriter();
+    w.out = header;
+    for b in data { w.put(codes[b]); }
+    w.finish();
+    return w.out, freq;
+}
+
+func decode(file: span<readonly byte>) -> (string, error) {
+    if (file.len() < 12 + 1024 || file.read_u32(0) != 0x31465548) { return "", error("not a HUF1 file"); }
+    let n = i64(file.read_u64(4));
+    let freq: [256]i64;
+    for (let s = 0; s < 256; s += 1) { freq[s] = i64(file.read_u32(12 + 4 * s)); }
+    let root = build_tree(freq);
+    let out = vector<byte>(int(n));
+    let produced = 0;
+    let node = root;
+    let pos = 12 + 1024;
+    while (produced < n) {
+        if (pos >= file.len()) { return "", error("truncated bit stream"); }
+        let byte_val = file[pos];
+        for (let bit = 7; bit >= 0 && produced < n; bit -= 1) {
+            if ((byte_val >> u8(bit)) & 1 == 0) { node = node.left; } else { node = node.right; }
+            if (node == nil) { return "", error("corrupt bit stream"); }
+            if (node.symbol >= 0) {
+                out[produced] = u8(node.symbol);
+                produced += 1;
+                node = root;
+            }
+        }
+        pos += 1;
+    }
+    return string(out.span()), nil;
+}
+
+func show_symbol(s: int) -> string {
+    if (s == '\n') { return "\\n"; }
+    if (s == ' ') { return "' '"; }
+    if (s < 32 || s >= 127) { return f"0x{s:02x}"; }
+    return f"{s:c}";
+}
+
+func main() -> int {
+    let args = os.args();
+    if (args.len() < 2) { eprintln("usage: huffman <input> [output.huf]"); return 2; }
+    let data, err = os.read_file(args[1]);
+    if (err != nil) { eprintln(err); return 1; }
+
+    let packed, freq = encode(data);
+    let codes: [256]Code;
+    codes = assign(build_tree(freq), 0, 0, codes);
+
+    println("most frequent bytes and their codes:");
+    let shown = vector<bool>(256);
+    for (let rank = 0; rank < 6; rank += 1) {
+        let best = -1;
+        for (let s = 0; s < 256; s += 1) {
+            if (freq[s] > 0 && !shown[s] && (best < 0 || freq[s] > freq[best])) { best = s; }
+        }
+        if (best < 0) { break; }
+        shown[best] = true;
+        let c = codes[best];
+        let bits = "";
+        for (let i = c.len - 1; i >= 0; i -= 1) {
+            if ((c.bits >> u64(i)) & 1 == 1) { bits = bits + "1"; } else { bits = bits + "0"; }
+        }
+        println(f"  {show_symbol(best):<5}{freq[best]:>6}  {bits}");
+    }
+
+    if (args.len() > 2) {
+        let f, ferr = os.open(args[2], "w");
+        if (ferr != nil) { eprintln(ferr); return 1; }
+        let werr = f.write_bytes(packed.span());
+        if (werr != nil) { eprintln(werr); return 1; }
+        f.close();
+        let back, rerr = os.read_file(args[2]);
+        if (rerr != nil) { eprintln(rerr); return 1; }
+        packed = vector<byte>(back.bytes());
+    }
+
+    let restored, derr = decode(packed.span());
+    if (derr != nil) { eprintln("decode:", derr); return 1; }
+    let payload = packed.len() - (12 + 1024);
+    println(f"{data.len()} bytes -> {payload} bytes of code + 1036 header ({100 * payload / data.len()}% before header)");
+    println("round trip identical:", restored == data);
+    return 0;
+}

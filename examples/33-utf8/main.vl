@@ -1,0 +1,178 @@
+// UTF-8 by hand: vLang strings are bytes, so this decodes code points,
+// validates input, measures terminal display width (CJK and fullwidth forms
+// take two columns), reverses text by code point, and wraps a paragraph that
+// mixes English, Chinese and Japanese to a column width, then boxes it.
+//   vlangc run main.vl -- [width]
+
+import os;
+
+struct Rune {
+    let cp: int;        // code point, or -1 for an invalid byte
+    let len: int;       // bytes used
+}
+
+func decode(s: string, i: int) -> Rune {
+    let b0 = int(s[i]);
+    let need = 0;
+    let cp = 0;
+    if (b0 < 0x80) { return Rune(cp: b0, len: 1); }
+    else if (b0 & 0xE0 == 0xC0) { need = 1; cp = b0 & 0x1F; }
+    else if (b0 & 0xF0 == 0xE0) { need = 2; cp = b0 & 0x0F; }
+    else if (b0 & 0xF8 == 0xF0) { need = 3; cp = b0 & 0x07; }
+    else { return Rune(cp: -1, len: 1); }
+    if (i + need >= s.len()) { return Rune(cp: -1, len: 1); }        // truncated at the end
+    for (let k = 1; k <= need; k += 1) {
+        let b = int(s[i + k]);
+        if (b & 0xC0 != 0x80) { return Rune(cp: -1, len: 1); }
+        cp = (cp << 6) | (b & 0x3F);
+    }
+    // reject overlong forms, surrogates and values past U+10FFFF
+    let min: [4]int = [0, 0x80, 0x800, 0x10000];
+    if (cp < min[need] || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) { return Rune(cp: -1, len: 1); }
+    return Rune(cp: cp, len: need + 1);
+}
+
+func encode(cp: int) -> string {
+    let b: [4]byte;
+    let n = 0;
+    if (cp < 0x80) { b[0] = byte(cp); n = 1; }
+    else if (cp < 0x800) { b[0] = byte(0xC0 | (cp >> 6)); b[1] = byte(0x80 | (cp & 0x3F)); n = 2; }
+    else if (cp < 0x10000) {
+        b[0] = byte(0xE0 | (cp >> 12)); b[1] = byte(0x80 | ((cp >> 6) & 0x3F)); b[2] = byte(0x80 | (cp & 0x3F)); n = 3;
+    } else {
+        b[0] = byte(0xF0 | (cp >> 18)); b[1] = byte(0x80 | ((cp >> 12) & 0x3F));
+        b[2] = byte(0x80 | ((cp >> 6) & 0x3F)); b[3] = byte(0x80 | (cp & 0x3F)); n = 4;
+    }
+    return string(b.span(0, n));
+}
+
+func runes(s: string) -> vector<int> {
+    let out: vector<int>;
+    let i = 0;
+    while (i < s.len()) {
+        let r = decode(s, i);
+        out.push(r.cp);
+        i += r.len;
+    }
+    return out;
+}
+
+// columns a code point takes in a terminal (a simplified wcwidth)
+func width(cp: int) -> int {
+    if (cp < 0) { return 1; }                                   // shown as U+FFFD
+    if (cp == 0x200B || (cp >= 0x300 && cp <= 0x36F)) { return 0; }   // zero width, combining marks
+    if ((cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0xA4CF) ||
+        (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+        (cp >= 0xFE30 && cp <= 0xFE4F) || (cp >= 0xFF00 && cp <= 0xFF60) ||
+        (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x1F300 && cp <= 0x1FAFF) ||
+        (cp >= 0x20000 && cp <= 0x3FFFD)) { return 2; }
+    return 1;
+}
+
+func display_width(s: string) -> int {
+    let w = 0;
+    for cp in runes(s) { w += width(cp); }
+    return w;
+}
+
+func is_cjk(cp: int) -> bool { return width(cp) == 2; }
+
+// Break into "words": runs of ASCII letters stay together, every CJK
+// character is its own word (CJK text may break between any two characters),
+// and spaces separate words. Closing punctuation sticks to the word before it.
+func tokens(s: string) -> vector<string> {
+    let out: vector<string>;
+    let cur = "";
+    for cp in runes(s) {
+        let ch = encode(cp);
+        if (cp < 0) { ch = encode(0xFFFD); }
+        if (cp == ' ' || cp == '\n') {
+            if (cur != "") { out.push(cur); cur = ""; }
+            continue;
+        }
+        let closing = cp == 0x3001 || cp == 0x3002 || cp == 0xFF0C || cp == 0xFF01 || cp == 0xFF1F || cp == 0x300D;
+        if (is_cjk(cp) && !closing) {
+            if (cur != "") { out.push(cur); }
+            cur = ch;
+            // the next character starts a new word unless it is punctuation
+            out.push(cur);
+            cur = "";
+            continue;
+        }
+        if (closing && cur == "" && !out.empty()) {
+            out[out.len() - 1] = out.back() + ch;
+            continue;
+        }
+        cur = cur + ch;
+    }
+    if (cur != "") { out.push(cur); }
+    return out;
+}
+
+func needs_space(prev: string, next: string) -> bool {
+    // no space between two CJK words; a space next to Latin words
+    let a = runes(prev);
+    let b = runes(next);
+    return !(is_cjk(a.back()) || is_cjk(a[0])) || !is_cjk(b[0]);
+}
+
+func wrap(text: string, cols: int) -> vector<string> {
+    let lines: vector<string>;
+    let line = "";
+    let lw = 0;
+    let prev = "";
+    for t in tokens(text) {
+        let tw = display_width(t);
+        let gap = 0;
+        if (line != "" && needs_space(prev, t)) { gap = 1; }
+        if (line != "" && lw + gap + tw > cols) {
+            lines.push(line);
+            line = "";
+            lw = 0;
+            gap = 0;
+        }
+        if (gap == 1) { line = line + " "; }
+        line = line + t;
+        lw += gap + tw;
+        prev = t;
+    }
+    if (line != "") { lines.push(line); }
+    return lines;
+}
+
+func repeat(s: string, n: int) -> string { let r = ""; for (let i = 0; i < n; i += 1) { r = r + s; } return r; }
+
+func reverse(s: string) -> string {
+    let rs = runes(s);
+    let out = "";
+    for (let i = rs.len() - 1; i >= 0; i -= 1) { out = out + encode(rs[i]); }
+    return out;
+}
+
+func main() {
+    let cols = 30;
+    let args = os.args();
+    if (args.len() > 1) {
+        let n, err = parse_int(args[1]);
+        if (err == nil && n >= 10) { cols = int(n); }
+    }
+
+    let samples = ["hello", "héllo", "日本語", "한국어", "ｖＬａｎｇ", "e\xcc\x81", "🦀 ok"];
+    println(f"{"text":<10} bytes  runes  columns");
+    for s in samples {
+        let pad = repeat(" ", 10 - display_width(s));
+        println(f"{s}{pad} {s.len():>5}  {runes(s).len():>5}  {display_width(s):>7}");
+    }
+
+    let bad = "ok\xff\xc0\xafend\xe6\x97";
+    let invalid = 0;
+    for cp in runes(bad) { if (cp < 0) { invalid += 1; } }
+    println(f"invalid sequences found in a broken string: {invalid}");
+    println("reversed by code point:", reverse("vLang 是一门新语言"));
+
+    let text = "vOS is a small operating system for 64-bit RISC-V machines, and this paragraph exists to be wrapped. 它的第一方语言叫 vLang，支持并发、泛型和引用计数。日本語のテキストも、単語の間にスペースがなくても正しく折り返せます。";
+    let lines = wrap(text, cols);
+    println("+" + repeat("-", cols + 2) + "+");
+    for l in lines { println("| " + l + repeat(" ", cols - display_width(l)) + " |"); }
+    println("+" + repeat("-", cols + 2) + "+");
+}

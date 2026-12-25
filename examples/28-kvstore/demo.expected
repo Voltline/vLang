@@ -1,0 +1,5 @@
+after 53 writes: {counter=50, lang=vLang}, 53 records, 1146 bytes
+reopened: {counter=50, lang=vLang}, dropped a torn tail of 20 bytes
+compacted: 2 records, 44 bytes
+reopened again: {counter=50, lang=vLang, note=written after compaction}
+after a flipped bit: {counter=50}, dropped 63 bytes

@@ -1,0 +1,33 @@
+# recursion, loops, short-circuit logic
+fn fib(n) {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn gcd(a, b) {
+    while b != 0 { let t = b; b = a % b; a = t; }
+    return a;
+}
+
+fn is_prime(n) {
+    if n < 2 { return 0; }
+    let d = 2;
+    while d * d <= n {
+        if n % d == 0 { return 0; }
+        d = d + 1;
+    }
+    return 1;
+}
+
+let i = 0;
+while i < 10 { print fib(i); i = i + 1; }
+print gcd(1071, 462);
+
+# count primes below 2000
+let count = 0;
+let n = 0;
+while n < 2000 { if is_prime(n) && n != 4 { count = count + 1; } n = n + 1; }
+print count;
+
+# fib(25) as a small benchmark
+print fib(25);

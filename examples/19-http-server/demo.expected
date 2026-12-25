@@ -1,0 +1,6 @@
+GET /              -> HTTP/1.0 200 OK | vLang says hi. Try /hello/<name> or /stats
+GET /hello/vLang   -> HTTP/1.0 200 OK | Hello, vLang!
+GET /hello/        -> HTTP/1.0 200 OK | Hello, stranger!
+GET /nope          -> HTTP/1.0 404 Not Found | no route for /nope
+concurrent clients answered: 10/10
+GET /stats         -> HTTP/1.0 200 OK | requests: 15, bytes sent: 1436

@@ -1,0 +1,107 @@
+// A freestanding "kernel" component: a text console that draws into a
+// framebuffer of 16-bit cells (character + colour, VGA style) owned by the
+// host. Built with --freestanding --no-alloc: no libc, no threads, and the
+// compiler rejects anything that would allocate (new, vectors, f-strings).
+//
+//   vlangc --freestanding --no-alloc -c console.vl -o console.o
+//   clang host.c console.o -o host && ./host
+
+struct Console {
+    let cells: rawptr<u16>;     // framebuffer, width * height cells
+    let width: int;
+    let height: int;
+    let col: int;
+    let row: int;
+    let attr: u16;              // colour in the high byte
+}
+
+// The host passes a pointer to a Console it allocated; the module never
+// allocates. export "C" gives the functions plain C names.
+export "C" func console_init(c: rawptr<Console>, cells: rawptr<u16>, width: int, height: int) {
+    unsafe {
+        c.write(Console(cells: cells, width: width, height: height, attr: 0x0700));
+        clear(c);
+    }
+}
+
+export "C" func console_set_color(c: rawptr<Console>, fg: u8, bg: u8) {
+    unsafe {
+        let s = c.read();
+        s.attr = u16((u16(bg) << 4 | u16(fg)) << 8);
+        c.write(s);
+    }
+}
+
+func clear(c: rawptr<Console>) {
+    unsafe {
+        let s = c.read();
+        let fb = s.cells.as_span(s.width * s.height);
+        fb.fill(s.attr | u16(' '));
+        s.col = 0;
+        s.row = 0;
+        c.write(s);
+    }
+}
+
+// scroll everything up one line when the cursor falls off the bottom
+func scroll(s: Console) -> Console {
+    unsafe {
+        let fb = s.cells.as_span(s.width * s.height);
+        fb.span(0, s.width * (s.height - 1)).copy_from(fb.span(s.width, s.width * (s.height - 1)));
+        fb.span(s.width * (s.height - 1), s.width).fill(s.attr | u16(' '));
+    }
+    s.row = s.height - 1;
+    return s;
+}
+
+func put(s: Console, ch: byte) -> Console {
+    if (ch == '\n') {
+        s.col = 0;
+        s.row += 1;
+    } else if (ch == '\t') {
+        s.col = (s.col + 8) / 8 * 8;
+    } else if (ch == '\x08') {        // backspace (vLang has no \b escape)
+        if (s.col > 0) { s.col -= 1; }
+    } else {
+        unsafe { s.cells.offset(s.row * s.width + s.col).write(s.attr | u16(ch)); }
+        s.col += 1;
+    }
+    if (s.col >= s.width) { s.col = 0; s.row += 1; }
+    if (s.row >= s.height) { s = scroll(s); }
+    return s;
+}
+
+export "C" func console_write(c: rawptr<Console>, text: rawptr<byte>, len: int) {
+    unsafe {
+        let s = c.read();
+        let bytes = text.as_span(len);
+        for b in bytes { s = put(s, b); }
+        c.write(s);
+    }
+}
+
+// print a signed number without any allocation: digits go into a stack array
+export "C" func console_write_int(c: rawptr<Console>, value: i64) {
+    let digits: [20]byte;
+    let n = 0;
+    let neg = value < 0;
+    let v = u64(value);
+    if (neg) { v = u64(-value); }
+    while (true) {
+        digits[n] = byte(u64('0') + v % 10);
+        n += 1;
+        v /= 10;
+        if (v == 0) { break; }
+    }
+    unsafe {
+        let s = c.read();
+        if (neg) { s = put(s, '-'); }
+        while (n > 0) {
+            n -= 1;
+            s = put(s, digits[n]);
+        }
+        c.write(s);
+    }
+}
+
+export "C" func console_layout_check() -> int { return sizeof(Console); }

@@ -1,0 +1,158 @@
+// Actors: each one is a task that owns its state and is reached only
+// through its mailbox (a channel of a payload enum). Requests that need an
+// answer carry a reply channel inside the message. Here a chat room actor
+// fans messages out to client actors, and a moderator actor filters words.
+//   vlangc run main.vl
+
+enum ToRoom {
+    Join(name: string, inbox: channel<ToClient>),
+    Leave(name: string),
+    Say(name: string, text: string),
+    Who(reply: channel<string>),
+    Shutdown(done: channel<int>)
+}
+
+enum ToClient {
+    Line(text: string),
+    Transcript(reply: channel<string>),
+    Stop
+}
+
+enum ToModerator {
+    Check(text: string, reply: channel<string>),
+    Stop(done: channel<int>)
+}
+
+func moderator(inbox: channel<ToModerator>) {
+    let banned = ["spam", "ads"];
+    let censored = 0;
+    for m in inbox {
+        match m {
+            case Check(text, reply) {
+                let out = text;
+                for w in banned {
+                    while (out.contains(w)) {
+                        out = out.replace(w, "***");
+                        censored += 1;
+                    }
+                }
+                reply.send(out);
+            }
+            case Stop(done) {
+                done.send(censored);
+                return;
+            }
+        }
+    }
+}
+
+func room(inbox: channel<ToRoom>, moderator: channel<ToModerator>) {
+    let members: map<string, channel<ToClient>>;
+    let order: vector<string>;          // join order, for stable broadcasts
+    let said = 0;
+
+    // a nested function shares the room's state (named nested functions
+    // capture by reference)
+    func broadcast(text: string, except: string) {
+        for n in order { if (n != except) { members[n].send(ToClient.Line(text: text)); } }
+    }
+    func remove(name: string) {
+        let kept: vector<string>;
+        for n in order { if (n != name) { kept.push(n); } }
+        order = kept;
+        members.erase(name);
+    }
+
+    for m in inbox {
+        match m {
+            case Join(name, box) {
+                members[name] = box;
+                order.push(name);
+                broadcast(f"* {name} joined", name);
+            }
+            case Leave(name) {
+                if (members.contains(name)) {
+                    members[name].send(ToClient.Line(text: "* you left"));
+                    remove(name);
+                    broadcast(f"* {name} left", "");
+                }
+            }
+            case Say(name, text) {
+                if (!members.contains(name)) { continue; }
+                // ask the moderator and wait for its answer
+                let answer = channel<string>(1);
+                moderator.send(ToModerator.Check(text: text, reply: answer));
+                broadcast(f"<{name}> {answer.recv()}", name);
+                said += 1;
+            }
+            case Who(reply) {
+                let s = "";
+                for (let i = 0; i < order.len(); i += 1) { if (i > 0) { s = s + ", "; } s = s + order[i]; }
+                reply.send(s);
+            }
+            case Shutdown(done) {
+                done.send(said);
+                return;
+            }
+        }
+    }
+}
+
+func client(name: string, inbox: channel<ToClient>) {
+    let seen: vector<string>;
+    for m in inbox {
+        match m {
+            case Line(text) { seen.push(text); }
+            case Transcript(reply) {
+                let s = f"--- what {name} saw ({seen.len()} lines)\n";
+                for l in seen { s = s + "  " + l + "\n"; }
+                reply.send(s);
+            }
+            case Stop { return; }
+        }
+    }
+}
+
+func who(r: channel<ToRoom>) -> string {
+    let reply = channel<string>(1);
+    r.send(ToRoom.Who(reply: reply));
+    return reply.recv();
+}
+
+func main() {
+    let mod_box = channel<ToModerator>(8);
+    let room_box = channel<ToRoom>(8);
+    spawn { moderator(mod_box); }
+    spawn { room(room_box, mod_box); }
+
+    let names = ["alice", "bob", "carol"];
+    let boxes: map<string, channel<ToClient>>;
+    for n in names {
+        let box = channel<ToClient>(32);
+        boxes[n] = box;
+        spawn { client(n, box); }
+        room_box.send(ToRoom.Join(name: n, inbox: box));
+    }
+    println("in the room:", who(room_box));
+
+    room_box.send(ToRoom.Say(name: "alice", text: "hi all"));
+    room_box.send(ToRoom.Say(name: "bob", text: "buy cheap ads, no spam, honest"));
+    room_box.send(ToRoom.Leave(name: "carol"));
+    room_box.send(ToRoom.Say(name: "carol", text: "am I still here?"));   // ignored: carol left
+    room_box.send(ToRoom.Say(name: "alice", text: "bye carol"));
+    println("in the room:", who(room_box));
+
+    let done = channel<int>(1);
+    room_box.send(ToRoom.Shutdown(done: done));
+    println(f"the room relayed {done.recv()} messages");
+    let mod_done = channel<int>(1);
+    mod_box.send(ToModerator.Stop(done: mod_done));
+    println(f"the moderator censored {mod_done.recv()} words");
+
+    for n in names {
+        let reply = channel<string>(1);
+        boxes[n].send(ToClient.Transcript(reply: reply));
+        print(reply.recv());
+        boxes[n].send(ToClient.Stop);
+    }
+}

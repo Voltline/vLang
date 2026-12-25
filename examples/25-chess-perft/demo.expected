@@ -1,0 +1,6 @@
+start        d1=20 ok  d2=400 ok  d3=8902 ok  d4=197281 ok
+kiwipete     d1=48 ok  d2=2039 ok  d3=97862 ok  d4=4085603 ok
+position 3   d1=14 ok  d2=191 ok  d3=2812 ok  d4=43238 ok
+position 4   d1=6 ok  d2=264 ok  d3=9467 ok  d4=422333 ok
+position 5   d1=44 ok  d2=1486 ok  d3=62379 ok  d4=2103487 ok
+all perft counts match

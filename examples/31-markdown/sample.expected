@@ -1,0 +1,26 @@
+<h1>vLang examples</h1>
+<p>A <strong>small</strong> language for <em>vOS</em>, with <code>spawn</code> and <a href="https://example.com/chan?a=1&amp;b=2">channels</a>.</p>
+<h2>Lists</h2>
+<ul>
+  <li>errors are values</li>
+  <li><code>try</code> passes them up</li>
+  <li>and <strong>defer</strong> cleans up</li>
+</ul>
+<ol>
+  <li>build <code>vlangc</code></li>
+  <li>run the examples</li>
+  <li>read the <em>issue list</em></li>
+</ol>
+<blockquote>
+<p>Quotes can hold <strong>Markdown</strong>:</p>
+<ul>
+  <li>even lists</li>
+  <li>like this one</li>
+</ul>
+</blockquote>
+<hr>
+<pre><code class="language-vlang">func main() {
+    println(&quot;&lt;html&gt; &amp; friends are escaped&quot;);
+}
+</code></pre>
+<p>Plain text with a &lt; sign, an &amp; and a #hash that is not a heading. Second line of the same paragraph.</p>
