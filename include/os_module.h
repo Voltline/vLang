@@ -3,16 +3,16 @@
 // os 模块的源码：import os; 时与用户文件一同编译。__os_* 由运行时提供（runtime/vlang_os.c）
 inline const char* const osModuleSource = R"vlang(
 // error.kind() 的取值，与 vlang_os_error_kind 一致
-enum Kind { OTHER, NOT_FOUND, EXISTS, PERMISSION, NOT_DIR, IS_DIR, NOT_EMPTY, INVALID, INTERRUPTED, BROKEN_PIPE, NO_SPACE, WOULD_BLOCK }
+pub enum Kind { OTHER, NOT_FOUND, EXISTS, PERMISSION, NOT_DIR, IS_DIR, NOT_EMPTY, INVALID, INTERRUPTED, BROKEN_PIPE, NO_SPACE, WOULD_BLOCK }
 
 // 采用 Linux 的编号；其他系统由运行时转换
-enum Signal {
+pub enum Signal {
     SIGHUP = 1, SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE, SIGKILL, SIGUSR1, SIGSEGV, SIGUSR2,
     SIGPIPE, SIGALRM, SIGTERM, SIGSTKFLT, SIGCHLD, SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGXCPU,
     SIGXFSZ, SIGVTALRM, SIGPROF, SIGWINCH, SIGIO, SIGPWR, SIGSYS
 }
 
-class Error extends error {
+pub class Error extends error {
     let number: readonly int;
     Error(what: string, number: int) {
         super(f"{what}: {__os_strerror(number)}");
@@ -30,18 +30,18 @@ func __check(what: string, result: int) -> error {
 
 // ===== 环境 =====
 
-func args() -> vector<string> { return __os_args(); }
-func env(name: string) -> string { return __os_getenv(name); }
-func environ() -> vector<string> { return __os_environ(); }
-func set_env(name: string, value: string) -> error { return __check(name, __os_setenv(name, value)); }
-func pid() -> int { return __os_getpid(); }
-func uid() -> int { return __os_getuid(); }
-func user_name(uid: int) -> string { return __os_user_name(uid); }
-func group_name(gid: int) -> string { return __os_group_name(gid); }
-func chdir(path: string) -> error { return __check(path, __os_chdir(path)); }
-func exit(code: int) -> void { __os_exit(code); }
+pub func args() -> vector<string> { return __os_args(); }
+pub func env(name: string) -> string { return __os_getenv(name); }
+pub func environ() -> vector<string> { return __os_environ(); }
+pub func set_env(name: string, value: string) -> error { return __check(name, __os_setenv(name, value)); }
+pub func pid() -> int { return __os_getpid(); }
+pub func uid() -> int { return __os_getuid(); }
+pub func user_name(uid: int) -> string { return __os_user_name(uid); }
+pub func group_name(gid: int) -> string { return __os_group_name(gid); }
+pub func chdir(path: string) -> error { return __check(path, __os_chdir(path)); }
+pub func exit(code: int) -> void { __os_exit(code); }
 
-func cwd() -> (string, error) {
+pub func cwd() -> (string, error) {
     let path = __os_getcwd();
     if (path.len() == 0) { return "", __fail("cwd"); }
     return path, nil;
@@ -49,7 +49,7 @@ func cwd() -> (string, error) {
 
 // ===== 文件 =====
 
-class File {
+pub class File {
     let name: string;
     let handle: i64;
 
@@ -92,43 +92,43 @@ class File {
     }
 }
 
-func stdin() -> File { return new File("stdin", __os_stdio(0)); }
-func stdout() -> File { return new File("stdout", __os_stdio(1)); }
-func stderr() -> File { return new File("stderr", __os_stdio(2)); }
+pub func stdin() -> File { return new File("stdin", __os_stdio(0)); }
+pub func stdout() -> File { return new File("stdout", __os_stdio(1)); }
+pub func stderr() -> File { return new File("stderr", __os_stdio(2)); }
 
 // 把已有的文件描述符（例如 sys 模块得到的）包成 File；File 取得它的所有权，关闭或销毁时关闭它
-func from_fd(fd: int, name: string) -> (File, error) {
+pub func from_fd(fd: int, name: string) -> (File, error) {
     let handle = __os_from_fd(fd);
     if (handle == 0) { return nil, __fail(name); }
     return new File(name, handle), nil;
 }
 
 // mode："r" 读取，"w" 清空后写入，"a" 追加，"r+" 读写
-func open(path: string, mode: string) -> (File, error) {
+pub func open(path: string, mode: string) -> (File, error) {
     let handle = __os_open(path, mode);
     if (handle == 0) { return nil, __fail(path); }
     return new File(path, handle), nil;
 }
 
-func read_file(path: string) -> (string, error) {
+pub func read_file(path: string) -> (string, error) {
     let file = try open(path, "r");
     defer file.close();
     return file.read_all();
 }
 
-func write_file(path: string, data: string) -> error {
+pub func write_file(path: string, data: string) -> error {
     let file = try open(path, "w");
     defer file.close();
     return file.write(data);
 }
 
-func append_file(path: string, data: string) -> error {
+pub func append_file(path: string, data: string) -> error {
     let file = try open(path, "a");
     defer file.close();
     return file.write(data);
 }
 
-class Stat {
+pub class Stat {
     let size: i64;
     let mode: int;      // 权限位，如 0644
     let type: byte;     // 'f' 文件 'd' 目录 'l' 符号链接 'c' 'b' 设备 'p' 管道 's' 套接字
@@ -167,28 +167,28 @@ func __stat(path: string, follow: bool) -> (Stat, error) {
     return st, nil;
 }
 
-func stat(path: string) -> (Stat, error) { return __stat(path, true); }
-func lstat(path: string) -> (Stat, error) { return __stat(path, false); } // 不跟随符号链接
-func exists(path: string) -> bool { return __os_stat(path, true) == 0; }
-func is_dir(path: string) -> bool { return __os_stat(path, true) == 0 && __os_stat_field(2) == 'd'; }
+pub func stat(path: string) -> (Stat, error) { return __stat(path, true); }
+pub func lstat(path: string) -> (Stat, error) { return __stat(path, false); } // 不跟随符号链接
+pub func exists(path: string) -> bool { return __os_stat(path, true) == 0; }
+pub func is_dir(path: string) -> bool { return __os_stat(path, true) == 0 && __os_stat_field(2) == 'd'; }
 
 // 目录中的名称，已排序，不含 . 与 ..
-func list_dir(path: string) -> (vector<string>, error) {
+pub func list_dir(path: string) -> (vector<string>, error) {
     let names = __os_list_dir(path);
     if (!__last_ok()) { return [], __fail(path); }
     return names, nil;
 }
 
-func mkdir(path: string) -> error { return __check(path, __os_mkdir(path)); }
-func remove(path: string) -> error { return __check(path, __os_remove(path)); } // 文件或空目录
-func rename(from: string, to: string) -> error { return __check(from, __os_rename(from, to)); }
-func chmod(path: string, mode: int) -> error { return __check(path, __os_chmod(path, mode)); }
-func chown(path: string, uid: int, gid: int) -> error { return __check(path, __os_chown(path, uid, gid)); }
-func symlink(target: string, path: string) -> error { return __check(path, __os_symlink(target, path)); }
-func link(target: string, path: string) -> error { return __check(path, __os_link(target, path)); }
-func set_times(path: string, atime: i64, mtime: i64) -> error { return __check(path, __os_set_times(path, atime, mtime)); }
+pub func mkdir(path: string) -> error { return __check(path, __os_mkdir(path)); }
+pub func remove(path: string) -> error { return __check(path, __os_remove(path)); } // 文件或空目录
+pub func rename(from: string, to: string) -> error { return __check(from, __os_rename(from, to)); }
+pub func chmod(path: string, mode: int) -> error { return __check(path, __os_chmod(path, mode)); }
+pub func chown(path: string, uid: int, gid: int) -> error { return __check(path, __os_chown(path, uid, gid)); }
+pub func symlink(target: string, path: string) -> error { return __check(path, __os_symlink(target, path)); }
+pub func link(target: string, path: string) -> error { return __check(path, __os_link(target, path)); }
+pub func set_times(path: string, atime: i64, mtime: i64) -> error { return __check(path, __os_set_times(path, atime, mtime)); }
 
-func readlink(path: string) -> (string, error) {
+pub func readlink(path: string) -> (string, error) {
     let target = __os_readlink(path);
     if (!__last_ok()) { return "", __fail(path); }
     return target, nil;
@@ -196,7 +196,7 @@ func readlink(path: string) -> (string, error) {
 
 // ===== 进程 =====
 
-class Process {
+pub class Process {
     let name: string;
     let pid: int;
     let status: int;
@@ -218,7 +218,7 @@ class Process {
 }
 
 // 启动程序而不等待；input / output 为 nil 时沿用当前进程的标准输入输出
-func start(command: vector<string>, input: File, output: File) -> (Process, error) {
+pub func start(command: vector<string>, input: File, output: File) -> (Process, error) {
     if (command.len() == 0) { return nil, error("empty command"); }
     let from: i64 = 0;
     let to: i64 = 0;
@@ -230,13 +230,13 @@ func start(command: vector<string>, input: File, output: File) -> (Process, erro
 }
 
 // 运行程序直到结束，返回退出码
-func run(command: vector<string>) -> (int, error) {
+pub func run(command: vector<string>) -> (int, error) {
     let process = try start(command, nil, nil);
     return process.wait();
 }
 
 // 运行程序并返回其标准输出；退出码不为 0 时同时返回 error
-func output(command: vector<string>) -> (string, error) {
+pub func output(command: vector<string>) -> (string, error) {
     let reader, writer = try pipe();
     defer reader.close();
     defer writer.close();
@@ -249,16 +249,16 @@ func output(command: vector<string>) -> (string, error) {
 }
 
 // 管道的读端与写端
-func pipe() -> (File, File, error) {
+pub func pipe() -> (File, File, error) {
     let reader = __os_pipe();
     if (reader == 0) { return nil, nil, __fail("pipe"); }
     return new File("pipe", reader), new File("pipe", __os_pipe_writer()), nil;
 }
 
-func kill(pid: int, signal: int) -> error { return __check(f"{pid}", __os_kill(pid, signal)); }
+pub func kill(pid: int, signal: int) -> error { return __check(f"{pid}", __os_kill(pid, signal)); }
 
 // 之后收到的这些信号不再终止程序，而是送入返回的 channel
-func signals(list: vector<int>) -> channel<int, 16> {
+pub func signals(list: vector<int>) -> channel<int, 16> {
     let received: channel<int, 16>;
     for signal in list { __os_notify(received, signal); }
     return received;
@@ -267,24 +267,24 @@ func signals(list: vector<int>) -> channel<int, 16> {
 // ===== 终端 =====
 
 // 列数与行数
-func terminal_size() -> (int, int, error) {
+pub func terminal_size() -> (int, int, error) {
     let size = __os_terminal_size();
     if (size < 0) { return 0, 0, __fail("terminal"); }
     return size >> 16, size & 65535, nil;
 }
 
 // 逐键读取：不回显、不等待换行。退出程序时自动恢复
-func raw_mode() -> error { return __check("terminal", __os_raw_mode(true)); }
-func restore_mode() -> void { __os_raw_mode(false); }
+pub func raw_mode() -> error { return __check("terminal", __os_raw_mode(true)); }
+pub func restore_mode() -> void { __os_raw_mode(false); }
 )vlang";
 
 // sys 模块的源码：import sys; 时编译。__sys_* 由运行时提供（runtime/vlang_os.c 末尾）
 // 常量采用 Linux 的编号，其他系统由运行时转换；只有 Linux（含 vOS）提供的功能在别处以 ENOSYS 失败
 inline const char* const sysModuleSource = R"vlang(
 // error.kind() 的取值，与 os 模块相同：非阻塞的读写没有数据时是 WOULD_BLOCK，被信号打断是 INTERRUPTED
-enum Kind { OTHER, NOT_FOUND, EXISTS, PERMISSION, NOT_DIR, IS_DIR, NOT_EMPTY, INVALID, INTERRUPTED, BROKEN_PIPE, NO_SPACE, WOULD_BLOCK }
+pub enum Kind { OTHER, NOT_FOUND, EXISTS, PERMISSION, NOT_DIR, IS_DIR, NOT_EMPTY, INVALID, INTERRUPTED, BROKEN_PIPE, NO_SPACE, WOULD_BLOCK }
 
-class Error extends error {
+pub class Error extends error {
     let number: readonly int;
     Error(what: string, number: int) {
         super(f"{what}: {__os_strerror(number)}");
@@ -307,42 +307,42 @@ func __flag(on: bool) -> int {
 
 // ===== 文件描述符 =====
 
-func close(fd: int) -> error { return __check("close", __sys_close(fd)); }
-func read(fd: int, buf: span<byte>) -> (int, error) {
+pub func close(fd: int) -> error { return __check("close", __sys_close(fd)); }
+pub func read(fd: int, buf: span<byte>) -> (int, error) {
     let n = __sys_read(fd, buf);
     if (n < 0) { return 0, __fail("read"); }
     return int(n), nil;
 }
-func write(fd: int, data: span<readonly byte>) -> (int, error) {
+pub func write(fd: int, data: span<readonly byte>) -> (int, error) {
     let n = __sys_write(fd, data);
     if (n < 0) { return 0, __fail("write"); }
     return int(n), nil;
 }
-func ftruncate(fd: int, len: i64) -> error { return __check("ftruncate", __sys_ftruncate(fd, len)); }
+pub func ftruncate(fd: int, len: i64) -> error { return __check("ftruncate", __sys_ftruncate(fd, len)); }
 
 // fcntl 的 cmd 与 arg 原样交给系统（数值随系统而定）；常用的设置用下面的函数
-func fcntl(fd: int, cmd: int, arg: i64) -> (int, error) {
+pub func fcntl(fd: int, cmd: int, arg: i64) -> (int, error) {
     let r = __sys_fcntl(fd, cmd, arg);
     if (r < 0) { return 0, __fail("fcntl"); }
     return r, nil;
 }
-func set_nonblocking(fd: int, on: bool) -> error { return __check("fcntl", __sys_set_nonblocking(fd, __flag(on))); }
-func set_cloexec(fd: int, on: bool) -> error { return __check("fcntl", __sys_set_cloexec(fd, __flag(on))); }
+pub func set_nonblocking(fd: int, on: bool) -> error { return __check("fcntl", __sys_set_nonblocking(fd, __flag(on))); }
+pub func set_cloexec(fd: int, on: bool) -> error { return __check("fcntl", __sys_set_cloexec(fd, __flag(on))); }
 
-const F_SEAL_SEAL = 1;
-const F_SEAL_SHRINK = 2;
-const F_SEAL_GROW = 4;
-const F_SEAL_WRITE = 8;
-func add_seals(fd: int, seals: int) -> error { return __check("add_seals", __sys_add_seals(fd, seals)); }
-func get_seals(fd: int) -> (int, error) {
+pub const F_SEAL_SEAL = 1;
+pub const F_SEAL_SHRINK = 2;
+pub const F_SEAL_GROW = 4;
+pub const F_SEAL_WRITE = 8;
+pub func add_seals(fd: int, seals: int) -> error { return __check("add_seals", __sys_add_seals(fd, seals)); }
+pub func get_seals(fd: int) -> (int, error) {
     let r = __sys_get_seals(fd);
     if (r < 0) { return 0, __fail("get_seals"); }
     return r, nil;
 }
 
-const IOC_NONE = 0;
+pub const IOC_NONE = 0;
 // arg 是整数，或用 addr_of(x).addr() / span.raw_ptr().addr() 得到的地址
-func ioctl(fd: int, request: u64, arg: u64) -> (int, error) {
+pub func ioctl(fd: int, request: u64, arg: u64) -> (int, error) {
     let r = __sys_ioctl(fd, i64(request), i64(arg));
     if (r < 0) { return 0, __fail("ioctl"); }
     return r, nil;
@@ -350,16 +350,16 @@ func ioctl(fd: int, request: u64, arg: u64) -> (int, error) {
 
 // ===== 内存映射 =====
 
-const PROT_NONE = 0;
-const PROT_READ = 1;
-const PROT_WRITE = 2;
-const MAP_SHARED = 1;
-const MAP_PRIVATE = 2;
-const MAP_ANONYMOUS = 0x20;
+pub const PROT_NONE = 0;
+pub const PROT_READ = 1;
+pub const PROT_WRITE = 2;
+pub const MAP_SHARED = 1;
+pub const MAP_PRIVATE = 2;
+pub const MAP_ANONYMOUS = 0x20;
 
 // 映射的内存在 addr 开始的 len 字节；unmap() 或对象销毁时解除映射。
 // 取得视图：unsafe { let px = rawptr<u32>(m.addr).as_span(m.len / 4); }，视图不能比映射活得久
-class Mapping {
+pub class Mapping {
     let addr: u64;
     let len: i64;
     Mapping(addr: u64, len: i64) { this.addr = addr; this.len = len; }
@@ -378,7 +378,7 @@ class Mapping {
 }
 
 // fd 为 -1 且 flags 含 MAP_ANONYMOUS 时映射匿名内存
-func mmap(fd: int, len: i64, prot: int, flags: int, offset: i64) -> (Mapping, error) {
+pub func mmap(fd: int, len: i64, prot: int, flags: int, offset: i64) -> (Mapping, error) {
     let addr = __sys_mmap(len, prot, flags, fd, offset);
     if (addr == -1) { return nil, __fail("mmap"); }
     return new Mapping(u64(addr), len), nil;
@@ -386,22 +386,22 @@ func mmap(fd: int, len: i64, prot: int, flags: int, offset: i64) -> (Mapping, er
 
 // ===== 等待多个描述符 =====
 
-const POLLIN = 0x1;
-const POLLPRI = 0x2;
-const POLLOUT = 0x4;
-const POLLERR = 0x8;
-const POLLHUP = 0x10;
-const POLLNVAL = 0x20;
+pub const POLLIN = 0x1;
+pub const POLLPRI = 0x2;
+pub const POLLOUT = 0x4;
+pub const POLLERR = 0x8;
+pub const POLLHUP = 0x10;
+pub const POLLNVAL = 0x20;
 
 // 布局与 C 的 struct pollfd 相同
-struct PollFd {
+pub struct PollFd {
     let fd: int;
     let events: i16;
     let revents: i16;
 }
 
 // 返回就绪的个数；timeout_ms 为 -1 时一直等待
-func poll(fds: span<PollFd>, timeout_ms: int) -> (int, error) {
+pub func poll(fds: span<PollFd>, timeout_ms: int) -> (int, error) {
     let addr: u64 = 0;
     unsafe { addr = fds.raw_ptr().addr(); }
     let r = __sys_poll(i64(addr), i64(fds.len()), timeout_ms);
@@ -409,33 +409,33 @@ func poll(fds: span<PollFd>, timeout_ms: int) -> (int, error) {
     return r, nil;
 }
 
-const EPOLLIN = 0x1;
-const EPOLLPRI = 0x2;
-const EPOLLOUT = 0x4;
-const EPOLLERR = 0x8;
-const EPOLLHUP = 0x10;
-const EPOLLRDHUP = 0x2000;
-const EPOLLET = 0x80000000;
-const EPOLL_CTL_ADD = 1;
-const EPOLL_CTL_DEL = 2;
-const EPOLL_CTL_MOD = 3;
+pub const EPOLLIN = 0x1;
+pub const EPOLLPRI = 0x2;
+pub const EPOLLOUT = 0x4;
+pub const EPOLLERR = 0x8;
+pub const EPOLLHUP = 0x10;
+pub const EPOLLRDHUP = 0x2000;
+pub const EPOLLET = 0x80000000;
+pub const EPOLL_CTL_ADD = 1;
+pub const EPOLL_CTL_DEL = 2;
+pub const EPOLL_CTL_MOD = 3;
 
-struct EpollEvent {
+pub struct EpollEvent {
     let events: u32;
     let data: u64;
 }
 
 // 只在 Linux（含 vOS）上可用；描述符带 close-on-exec
-func epoll_create() -> (int, error) {
+pub func epoll_create() -> (int, error) {
     let fd = __sys_epoll_create();
     if (fd < 0) { return -1, __fail("epoll_create"); }
     return fd, nil;
 }
-func epoll_ctl(epfd: int, op: int, fd: int, events: u32, data: u64) -> error {
+pub func epoll_ctl(epfd: int, op: int, fd: int, events: u32, data: u64) -> error {
     return __check("epoll_ctl", __sys_epoll_ctl(epfd, op, fd, i64(events), i64(data)));
 }
 // 一次至多取 64 个事件
-func epoll_wait(epfd: int, events: span<EpollEvent>, timeout_ms: int) -> (int, error) {
+pub func epoll_wait(epfd: int, events: span<EpollEvent>, timeout_ms: int) -> (int, error) {
     let addr: u64 = 0;
     unsafe { addr = events.raw_ptr().addr(); }
     let r = __sys_epoll_wait(epfd, i64(addr), i64(events.len()), timeout_ms);
@@ -445,67 +445,67 @@ func epoll_wait(epfd: int, events: span<EpollEvent>, timeout_ms: int) -> (int, e
 
 // ===== memfd、eventfd、timerfd（只在 Linux 上可用，描述符都带 close-on-exec） =====
 
-const MFD_ALLOW_SEALING = 2;
-func memfd_create(name: string, flags: int) -> (int, error) {
+pub const MFD_ALLOW_SEALING = 2;
+pub func memfd_create(name: string, flags: int) -> (int, error) {
     let fd = __sys_memfd_create(name, flags);
     if (fd < 0) { return -1, __fail("memfd_create"); }
     return fd, nil;
 }
 
-const EFD_SEMAPHORE = 1;
-const EFD_NONBLOCK = 0x800;
+pub const EFD_SEMAPHORE = 1;
+pub const EFD_NONBLOCK = 0x800;
 // 读写都是 8 字节的计数（span<byte> 的 read_u64 / write_u64）
-func eventfd(initial: int, flags: int) -> (int, error) {
+pub func eventfd(initial: int, flags: int) -> (int, error) {
     let fd = __sys_eventfd(initial, flags);
     if (fd < 0) { return -1, __fail("eventfd"); }
     return fd, nil;
 }
 
-const TFD_NONBLOCK = 0x800;
+pub const TFD_NONBLOCK = 0x800;
 // 基于单调时钟；读出 8 字节的到期次数
-func timerfd_create(flags: int) -> (int, error) {
+pub func timerfd_create(flags: int) -> (int, error) {
     let fd = __sys_timerfd_create(flags);
     if (fd < 0) { return -1, __fail("timerfd_create"); }
     return fd, nil;
 }
 // initial_ns 后第一次到期，之后每 interval_ns 一次（0 表示只一次）；initial_ns 为 0 时停止
-func timerfd_set(fd: int, initial_ns: i64, interval_ns: i64) -> error {
+pub func timerfd_set(fd: int, initial_ns: i64, interval_ns: i64) -> error {
     return __check("timerfd_set", __sys_timerfd_set(fd, initial_ns, interval_ns));
 }
 
 // CLOCK_MONOTONIC，纳秒
-func monotonic_ns() -> i64 { return __sys_monotonic_ns(); }
+pub func monotonic_ns() -> i64 { return __sys_monotonic_ns(); }
 
 // ===== Unix 域套接字 =====
 
-const SOCK_STREAM = 1;
-const SOCK_DGRAM = 2;
-const SOCK_SEQPACKET = 5;
+pub const SOCK_STREAM = 1;
+pub const SOCK_DGRAM = 2;
+pub const SOCK_SEQPACKET = 5;
 
 // 绑定到 path 并开始监听（path 已存在时失败，需要先删掉）
-func unix_listen(path: string, type: int) -> (int, error) {
+pub func unix_listen(path: string, type: int) -> (int, error) {
     let fd = __sys_unix_listen(path, type, 64);
     if (fd < 0) { return -1, __fail(path); }
     return fd, nil;
 }
-func unix_connect(path: string, type: int) -> (int, error) {
+pub func unix_connect(path: string, type: int) -> (int, error) {
     let fd = __sys_unix_connect(path, type);
     if (fd < 0) { return -1, __fail(path); }
     return fd, nil;
 }
-func accept(fd: int) -> (int, error) {
+pub func accept(fd: int) -> (int, error) {
     let client = __sys_accept(fd);
     if (client < 0) { return -1, __fail("accept"); }
     return client, nil;
 }
-func socketpair(type: int) -> (int, int, error) {
+pub func socketpair(type: int) -> (int, int, error) {
     let pair = __sys_socketpair(type);
     if (pair == -1) { return -1, -1, __fail("socketpair"); }
     return int(pair & 0xffffffff), int(pair >> 32), nil;
 }
 
 // 发送 data，并附带 fds（SCM_RIGHTS，至多 32 个）；data 为空时发送一个 0 字节
-func send_fds(fd: int, data: span<readonly byte>, fds: span<readonly int>) -> (int, error) {
+pub func send_fds(fd: int, data: span<readonly byte>, fds: span<readonly int>) -> (int, error) {
     let addr: u64 = 0;
     unsafe { addr = fds.raw_ptr().addr(); }
     let n = __sys_send_fds(fd, data, i64(addr), i64(fds.len()));
@@ -514,7 +514,7 @@ func send_fds(fd: int, data: span<readonly byte>, fds: span<readonly int>) -> (i
 }
 
 // 返回收到的字节数和描述符个数；描述符写入 fds 的开头（放不下的会被关闭），都带 close-on-exec
-func recv_fds(fd: int, buf: span<byte>, fds: span<int>) -> (int, int, error) {
+pub func recv_fds(fd: int, buf: span<byte>, fds: span<int>) -> (int, int, error) {
     let addr: u64 = 0;
     unsafe { addr = fds.raw_ptr().addr(); }
     let n = __sys_recv_fds(fd, buf, i64(addr), i64(fds.len()));

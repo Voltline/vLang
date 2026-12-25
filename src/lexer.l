@@ -169,6 +169,7 @@ ident {letter}({letter}|[0-9])*
                 return builtinGeneric(yytext);
             }
 "unsafe"    { updateLocationAndColumn(); return UNSAFE_KW; }
+"pub"       { updateLocationAndColumn(); return PUB; }
 "asm"       { updateLocationAndColumn(); return ASM_KW; }
 "spawn"     { updateLocationAndColumn(); return SPAWN; }
 "defer"     { updateLocationAndColumn(); return DEFER; }

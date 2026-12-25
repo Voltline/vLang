@@ -1,6 +1,6 @@
 // Phase 4 Step 3: freestanding + no-alloc 模块测试（无 main、无 libc、无堆分配）
 
-struct RingStat {
+pub struct RingStat {
     let head: u32;
     let tail: u32;
     let sum: i64;

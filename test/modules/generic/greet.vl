@@ -1,5 +1,5 @@
 // 被导入模块里的接口
-interface Greeter {
+pub interface Greeter {
     func greet(who: string) -> string;
 }
-func twice(g: Greeter) -> string { return g.greet("a") + g.greet("b"); }
+pub func twice(g: Greeter) -> string { return g.greet("a") + g.greet("b"); }

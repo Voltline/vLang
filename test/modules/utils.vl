@@ -1,8 +1,8 @@
 // test_modules 使用的模块
 import geometry.deep;
 
-enum Color { RED, GREEN }
-class Point {
+pub enum Color { RED, GREEN }
+pub class Point {
     let x: int;
     let y: int;
     Point(a: int, b: int) {
@@ -19,15 +19,15 @@ class Point {
     }
 }
 
-func bias() -> int {
+pub func bias() -> int {
     return 100;
 }
 
-func trim(s: string) -> string {
+pub func trim(s: string) -> string {
     return "[" + s + "]";
 }
 
-func parse(s: string) -> (Point, error) {
+pub func parse(s: string) -> (Point, error) {
     if (s.len() == 0) {
         return nil, error("empty");
     }
@@ -35,6 +35,6 @@ func parse(s: string) -> (Point, error) {
     return new Point(s.len(), 1), nil;
 }
 
-func d() -> int {
+pub func d() -> int {
     return deep.level();
 }

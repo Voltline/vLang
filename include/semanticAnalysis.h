@@ -76,6 +76,10 @@ private:
     std::map<Scope*, std::unordered_map<std::string, std::string>> bareEnumHints; // 旧裸枚举名 → 限定名 Fix-It 提示
     Scope* moduleScope = nullptr;  // 正在分析的源文件的顶层作用域
     std::map<Scope*, std::set<std::string>> moduleAliases; // 各文件导入的模块名
+    // 各文件经由导入可以看到、但对方没有写 pub 的名字（"模块.名字"）；过渡期使用时给出警告
+    std::map<Scope*, std::set<std::string>> privateAliases;
+    std::set<std::pair<Scope*, std::string>> warnedPrivate;
+    void checkPub(const ASTNode& node, const std::string& qualified);
     ClassDecl* currentClass = nullptr;
     bool inCtor = false; // 正在分析 currentClass 的构造函数
     // 字段 name 在类 className（含父类）中的声明；owner 为声明它的类

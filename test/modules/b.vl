@@ -1,14 +1,14 @@
 // 与 a 互相导入
 import a;
 
-class Peer {
+pub class Peer {
     let o: a.Base;
     Peer(o: a.Base) {
         this.o = o;
     }
 }
 
-func odd(n: int) -> bool {
+pub func odd(n: int) -> bool {
     if (n == 0) {
         return false;
     }

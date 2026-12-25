@@ -171,6 +171,7 @@ struct ASTNode
     int endLine = 0;
     int endColumn = 0;
     int fileId = currentFileId;
+    bool isPub = false; // 顶层声明写了 pub：其他模块可以使用
 
     void reportError(const std::string& msg) const;
 };
@@ -219,6 +220,7 @@ struct ExternFuncDecl: public ASTNode
 struct ImportDecl
 {
     std::string path;          // 以 . 分隔的模块路径
+    std::string alias;         // import a.b as c; 的 c；为空时用末段名 b
     int lineno = 0;
     int column = 0;
     Program* module = nullptr; // 用户模块；内置模块为空

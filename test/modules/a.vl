@@ -2,7 +2,7 @@
 import b;
 import geometry.c;
 
-class Base {
+pub class Base {
     let id: int;
     Base(i: int) {
         this.id = i;
@@ -22,7 +22,7 @@ class Base {
     }
 }
 
-func even(n: int) -> bool {
+pub func even(n: int) -> bool {
     if (n == 0) {
         return true;
     }
@@ -30,7 +30,7 @@ func even(n: int) -> bool {
     return b.odd(n - 1);
 }
 
-func run(n: int) -> int {
+pub func run(n: int) -> int {
     let ch: channel<int, 2>;
     spawn {
         ch.send(c.twice(n));

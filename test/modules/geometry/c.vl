@@ -2,10 +2,10 @@
 import modules.a;
 import d;
 
-func twice(n: int) -> int {
+pub func twice(n: int) -> int {
     return d.id(n) * 2;
 }
 
-func mk() -> a.Base {
+pub func mk() -> a.Base {
     return new a.Base(50);
 }

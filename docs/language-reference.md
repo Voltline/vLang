@@ -41,7 +41,7 @@
 
 | 分类 | 关键字 |
 | --- | --- |
-| 声明与结构 | `func` `extern` `export` `class` `struct` `union` `enum` `interface` `extends` `implements` `operator` `override` `import` `let` `const` `readonly` |
+| 声明与结构 | `func` `extern` `export` `class` `struct` `union` `enum` `interface` `extends` `implements` `operator` `override` `import` `pub` `let` `const` `readonly` |
 | 控制流 | `if` `else` `while` `for` `in` `break` `continue` `return` `match` `case` `default` `select` `defer` `try` |
 | 并发与底层 | `spawn` `unsafe` `asm` |
 | 对象与内存 | `this` `super` `new` `delete` `weak` `nil` `true` `false` |
@@ -578,8 +578,9 @@ select {
 
 ### 8.1 多文件导入
 
-- `import a.b;` 按顺序在当前文件目录、主程序目录及 `-I <dir>` 指定的目录中查找 `a/b.vl`（或 `.l25`）。
-- 通过末段名称访问导出符号：`b.fn()`、`new b.Type()`、`b.Enum.Val`。
+- `import a.b;` 按顺序在当前文件目录、主程序目录、`-I <dir>` 指定的目录、环境变量 `VLANG_PATH` 中的目录（以 `:` 分隔）以及编译器旁的 `<prefix>/lib/vlang` 中查找 `a/b.vl`（或 `.l25`）。
+- 通过末段名称访问导出符号：`b.fn()`、`new b.Type()`、`b.Enum.Val`。末段同名的两个模块用 `import a.b as c;` 起别名（`as` 只在这里有意义，不是关键字）。
+- **可见性**：只有写了 `pub` 的顶层声明（`func`、`class`、`struct`、`union`、`enum`、`interface`、`const`、`extern`）才能在模块外使用；可见类型的字段与方法都可见。过渡期内使用非 `pub` 声明是警告，之后改为错误；`tools/migrate_pub.py` 给已有模块补上 `pub`。
 - 允许模块间循环导入；被导入文件不可包含 `main`。
 
 ### 8.2 内置全局函数
@@ -693,6 +694,7 @@ vlangc [run | bindgen] <source.vl | header.h> [options] [-- run-args...]
 ```ebnf
 program         = { top_level_item } ;
 top_level_item  = import_stmt
+                | "pub" top_level_item
                 | top_const_decl
                 | enum_decl
                 | class_decl | struct_decl | union_decl | interface_decl
@@ -700,7 +702,7 @@ top_level_item  = import_stmt
                 | func_decl
                 | top_level_at_if ;
 
-import_stmt     = "import" dotted_name ";" ;
+import_stmt     = "import" dotted_name [ "as" IDENT ] ";" ;
 top_const_decl  = "const" IDENT [ ":" type ] "=" expr ";" ;
 
 func_decl       = { "@section" "(" STRING ")" | "@link_name" "(" STRING ")" }

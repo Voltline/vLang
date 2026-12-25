@@ -1,0 +1,6 @@
+// pub 可见性：pub 的声明可以在模块外使用，其余只在本模块内
+pub struct Point { let x: int; let y: int; }
+pub func make(x: int) -> Point { return Point(x: x, y: scale(x)); }
+pub const ORIGIN = 0;
+func scale(v: int) -> int { return v * FACTOR; }
+const FACTOR = 10;

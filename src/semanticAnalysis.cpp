@@ -679,13 +679,14 @@ void SemanticAnalyzer::linkImports(Program& module)
     enterModule(module);
     std::map<std::string, std::string> aliases;
     for (const auto& import : module.imports) {
-        const std::string alias = lastSegment(import.path);
+        const std::string alias = import.alias.empty() ? lastSegment(import.path) : import.alias;
         auto [it, inserted] = aliases.emplace(alias, import.path);
         moduleAliases[moduleScope].insert(alias);
         if (!inserted) {
             if (it->second != import.path) {
                 reportErrorAt("语义分析", import.lineno, import.column,
-                              "导入的模块重名：" + import.path + " 与 " + it->second + " 都以 " + alias + " 访问");
+                              "导入的模块重名：" + import.path + " 与 " + it->second + " 都以 " + alias + " 访问；"
+                              "可以给其中一个起别名，例如 import " + import.path + " as " + alias + "2;");
             }
             continue;
         }
@@ -694,22 +695,37 @@ void SemanticAnalyzer::linkImports(Program& module)
             continue;
         }
         if (!import.module) continue; // 加载时已报告
-        auto expose = [&](const std::string& name) {
-            if (SymbolInfo* symbol = import.module->scope->lookupLocal(name)) moduleScope->alias(alias + "." + name, symbol);
+        auto expose = [&](const std::string& name, bool isPub) {
+            if (SymbolInfo* symbol = import.module->scope->lookupLocal(name)) {
+                moduleScope->alias(alias + "." + name, symbol);
+                if (!isPub) privateAliases[moduleScope].insert(alias + "." + name);
+            }
         };
-        for (const auto& ext : import.module->externFuncs) expose(ext->name->ident);
-        for (const auto& func : import.module->functions) expose(func->name->ident);
-        for (const auto& cls : import.module->classes) expose(lastSegment(cls->name->ident));
+        for (const auto& ext : import.module->externFuncs) expose(ext->name->ident, ext->isPub);
+        for (const auto& func : import.module->functions) expose(func->name->ident, func->isPub);
+        for (const auto& cls : import.module->classes) expose(lastSegment(cls->name->ident), cls->isPub);
         for (const auto& enumDecl : import.module->enums) {
             const std::string enumShort = lastSegment(enumDecl->name);
-            expose(enumShort);
+            expose(enumShort, enumDecl->isPub);
             for (const auto& v : enumDecl->variants) {
                 bareEnumHints[moduleScope][alias + "." + v.name] = alias + "." + enumShort + "." + v.name;
             }
         }
-        for (const auto& cd : import.module->constDecls) expose(cd->name->ident);
-        for (const auto& iface : import.module->interfaces) expose(lastSegment(iface->name));
+        for (const auto& cd : import.module->constDecls) expose(cd->name->ident, cd->isPub);
+        for (const auto& iface : import.module->interfaces) expose(lastSegment(iface->name), iface->isPub);
     }
+}
+
+// 使用其他模块里没有写 pub 的声明：过渡期内是警告，之后会是错误。同一文件里同一个名字只提示一次
+void SemanticAnalyzer::checkPub(const ASTNode& node, const std::string& qualified)
+{
+    if (qualified.find('.') == std::string::npos) return;
+    auto it = privateAliases.find(moduleScope);
+    if (it == privateAliases.end() || !it->second.count(qualified)) return;
+    if (!warnedPrivate.insert({ moduleScope, qualified }).second) return;
+    const std::string module = qualified.substr(0, qualified.find('.'));
+    reportWarningAt(node, "语义分析", qualified + " 在模块 " + module + " 中没有声明 pub；只有写了 pub 的顶层声明才能在模块外使用"
+                                     "（现在是警告，下一个版本起是错误；可以用 tools/migrate_pub.py 给模块补上 pub）");
 }
 
 SymbolInfo* SemanticAnalyzer::resolveClass(const std::string& name)
@@ -721,6 +737,7 @@ SymbolInfo* SemanticAnalyzer::resolveClass(const std::string& name)
 void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool allowTuple)
 {
     const int level = type.pointerLevel;
+    if (type.kind == SymbolKind::Class) checkPub(node, type.className);
     // 不带类型参数的同步类型名（mutex、condvar、once 等）：没有同名的用户类型时是内建类型
     if (type.kind == SymbolKind::Class && type.typeParams.empty() && type.pointerLevel == 1) {
         static const std::set<std::string> plainSync{ "mutex", "rwlock", "condvar", "once", "cancel_token", "atomic" };
@@ -929,6 +946,7 @@ std::string SemanticAnalyzer::resolveBaseClass(ClassDecl& cls)
         }
         return base.className;
     }
+    checkPub(*cls.baseClass, baseName);
     if (SymbolInfo* base = resolveClass(baseName)) {
         if (interfaceMethods.count(base->className)) {
             reportError(*cls.baseClass, baseName + " 是接口，请写作 implements " + baseName);
@@ -1026,6 +1044,7 @@ void SemanticAnalyzer::registerClass(ClassDecl& cls)
 
     // implements：检查每个接口方法都有签名一致的实现（可以继承自父类）
     for (const auto& ifaceName : cls.interfaces) {
+        checkPub(*ifaceName, ifaceName->ident);
         SymbolInfo* symbol = resolveClass(ifaceName->ident);
         if (!symbol || !interfaceMethods.count(symbol->className)) {
             reportError(*ifaceName, (symbol ? ifaceName->ident + " 不是接口" : "未知的接口：" + ifaceName->ident)
@@ -3057,7 +3076,9 @@ SymbolInfo* SemanticAnalyzer::moduleMember(const Expr* target, const std::string
     SymbolInfo* variable = currentScope->lookup(ident->ident);
     if (variable && variable->kind != SymbolKind::Program && variable->kind != SymbolKind::Function
         && findSymbolScope(ident->ident) != moduleScope) return nullptr;
-    return moduleScope->lookup(ident->ident + "." + member);
+    SymbolInfo* symbol = moduleScope->lookup(ident->ident + "." + member);
+    if (symbol) checkPub(*ident, ident->ident + "." + member);
+    return symbol;
 }
 
 // target 是已导入的模块但没有该成员时报错
@@ -3905,6 +3926,7 @@ void SemanticAnalyzer::analyzeNew(NewExpr& expr)
             return;
         }
     } else {
+        checkPub(*expr.className, expr.className->ident);
         cls = resolveClass(expr.className->ident);
     }
     if (!cls) {

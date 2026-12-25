@@ -1,0 +1,2 @@
+// 和 vis/a/shapes.vl 同名的另一个模块，用 import ... as 区分
+pub func name() -> string { return "b.shapes"; }

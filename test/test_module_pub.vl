@@ -1,0 +1,8 @@
+// pub 可见性与 import ... as：同名模块用别名区分，pub 声明在模块外可用
+import modules.vis.a.shapes;
+import modules.vis.b.shapes as other;
+func main() {
+    let p = shapes.make(4);
+    let q: shapes.Point = shapes.Point(x: shapes.ORIGIN, y: 1);
+    println(p.x, p.y, q.y, other.name());
+}

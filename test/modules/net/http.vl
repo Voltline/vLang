@@ -1,9 +1,9 @@
 // test_modules 使用的模块
-func get(u: string) -> string {
+pub func get(u: string) -> string {
     return "GET " + u;
 }
 
-class Client {
+pub class Client {
     let n: int;
     func hit() -> int {
         this.n += 1;

@@ -528,6 +528,20 @@ int main(int argc, const char* argv[])
 
     // 解析主程序及其导入的文件
     std::unique_ptr<Program> program = parseFile(inputFile);
+    // 模块搜索路径：-I 目录，然后是 VLANG_PATH（以 : 分隔）和安装目录 <prefix>/lib/vlang
+    if (const char* vlangPath = std::getenv("VLANG_PATH")) {
+        std::string paths = vlangPath;
+        for (size_t start = 0; start <= paths.size();) {
+            size_t end = paths.find(':', start);
+            if (end == std::string::npos) end = paths.size();
+            if (end > start) includeDirs.push_back(paths.substr(start, end - start));
+            start = end + 1;
+        }
+    }
+    {
+        std::filesystem::path exe = llvm::sys::fs::getMainExecutable(argv[0], reinterpret_cast<void*>(&findTool));
+        includeDirs.push_back(exe.parent_path().parent_path() / "lib" / "vlang");
+    }
     if (program && !errorLimitReached()) loadModules(*program, inputFile, includeDirs);
     if (program && usesPrelude) {
         if (auto prelude = parsePrelude()) program->modules.insert(program->modules.begin(), std::move(prelude));

@@ -1,4 +1,4 @@
 // 由 c 导入
-func id(n: int) -> int {
+pub func id(n: int) -> int {
     return n;
 }

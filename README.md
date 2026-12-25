@@ -286,7 +286,19 @@ func main() {
 
 ### Multiple files
 
-`import a.b;` looks for `a/b.vl` next to the importing file, then next to the main file. Members are accessed through the last segment: `b.func()`, `new b.Type()`, `b.ENUM_VALUE`. All top-level declarations are visible, cyclic imports are allowed, and imported files cannot contain `main`. `std`, `net`, and `os` are always the built-in modules.
+`import a.b;` looks for `a/b.vl` next to the importing file, then next to the main file, then in the `-I` directories, the directories in `VLANG_PATH` (separated by `:`), and `<prefix>/lib/vlang` next to the compiler. Members are accessed through the last segment: `b.func()`, `new b.Type()`, `b.Enum.VALUE`. When two imports end in the same name, rename one: `import gfx.shapes as gshapes;`. Cyclic imports are allowed, and imported files cannot contain `main`. `std`, `net`, `os`, and `sys` are always the built-in modules.
+
+Only top-level declarations marked `pub` can be used from other modules:
+
+```vlang
+// geometry/shapes.vl
+pub struct Point { let x: int; let y: int; }
+pub func make(x: int) -> Point { return Point(x: x, y: scale(x)); }
+func scale(v: int) -> int { return v * 10; }   // internal to this module
+```
+
+- `pub` goes before `func`, `class`, `struct`, `union`, `enum`, `interface`, `const`, and `extern` declarations. Fields and methods of a visible type are all visible.
+- For now, using a declaration without `pub` from another module is a warning; it will become an error. `tools/migrate_pub.py FILE...` adds `pub` to every top-level declaration of existing modules (except names starting with `__`), after which `pub` can be removed from what should stay internal.
 
 ### The `os` module
 

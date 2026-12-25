@@ -258,7 +258,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 
 %token FUNC EXTERN EXPORT_KW AT_SECTION AT_LINK_NAME ELLIPSIS LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT MATCH_KW CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE SIZEOF_KW ALIGNOF_KW OFFSETOF_KW
-%token INTERFACE IMPLEMENTS OPERATOR
+%token INTERFACE IMPLEMENTS OPERATOR PUB
 %token VECTOR MAP DEQUE QUEUE CHANNEL SPAN_KW RAWPTR_KW UNSAFE_KW ASM_KW SPAWN IN WEAK
 %token FSTR_BEGIN FSTR_OPEN FSTR_CLOSE FSTR_END
 %token ARROW
@@ -333,8 +333,20 @@ top_level_item
     : IMPORT dotted_name SEMICOLON
     {
         $$ = new TopLevelAggregate();
-        $$->imports.push_back({ *$2, @2.first_line, @2.first_column });
+        $$->imports.push_back({ *$2, "", @2.first_line, @2.first_column });
         delete $2;
+    }
+    | IMPORT dotted_name IDENT IDENT SEMICOLON
+    {
+        /* import a.b as c;：as 只在这里有意义，不是关键字 */
+        $$ = new TopLevelAggregate();
+        if (*$3 != "as") {
+            reportErrorAt("语法分析", @3.first_line, @3.first_column, "import 后面只能写 as 别名，例如 import " + *$2 + " as " + *$4 + ";");
+        }
+        $$->imports.push_back({ *$2, *$4, @2.first_line, @2.first_column });
+        delete $2;
+        delete $3;
+        delete $4;
     }
     | enum_def
     {
@@ -379,6 +391,20 @@ top_level_item
     | top_level_at_if
     {
         $$ = $1;
+    }
+    | PUB top_level_item
+    {
+        /* pub 让其他模块可以使用这些声明 */
+        $$ = $2;
+        if (!$$->imports.empty()) {
+            reportErrorAt("语法分析", @1.first_line, @1.first_column, "import 不能写 pub");
+        }
+        for (auto& e : $$->enums) e->isPub = true;
+        for (auto& c : $$->classes) c->isPub = true;
+        for (auto& ef : $$->externFuncs) ef->isPub = true;
+        for (auto& f : $$->functions) f->isPub = true;
+        for (auto& cd : $$->constDecls) cd->isPub = true;
+        for (auto& i : $$->interfaces) i->isPub = true;
     }
     | error SEMICOLON
     {
@@ -957,6 +983,7 @@ member_name:
     | EXTENDS     { $$ = new std::string("extends"); }
     | OPERATOR    { $$ = new std::string("operator"); }
     | OVERRIDE    { $$ = new std::string("override"); }
+    | PUB         { $$ = new std::string("pub"); }
     ;
 
 generic_name:
