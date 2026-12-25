@@ -583,6 +583,7 @@ select {
 - **可见性**：只有写了 `pub` 的顶层声明（`func`、`class`、`struct`、`union`、`enum`、`interface`、`const`、`extern`）才能在模块外使用；可见类型的字段与方法都可见。过渡期内使用非 `pub` 声明是警告，之后改为错误；`tools/migrate_pub.py` 给已有模块补上 `pub`。
 - **测试**：`vlangc test [目录或文件...]` 运行 `*_test.vl` 中的 `func test_名字() -> error`（返回 `nil` 表示通过），每个测试在单独的进程里运行；测试文件不能有 `main`。内置模块 `testing` 提供 `expect`、`equal`、`ok`、`fail`，都返回 `error`，可以配合 `try`。
 - **格式化**：`vlangfmt [-w | -l | --check] [文件或目录...]` 统一缩进与空格，保留换行和注释；格式化前后的词法单元必须一致，否则拒绝写入。
+- **增量编译**：链接可执行文件时按源文件拆分模块，以各模块的 IR 为键缓存目标文件，只重新编译有变化的模块；缓存目录为 `--cache-dir`、`$VLANG_CACHE` 或 `~/.cache/vlang`，`--no-cache` 关闭。`-emit-interface` 输出各模块的接口元数据（JSON，`vlm` 格式第 1 版）。
 - 允许模块间循环导入；被导入文件不可包含 `main`。
 
 ### 8.2 内置全局函数

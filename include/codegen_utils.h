@@ -1,6 +1,7 @@
 #pragma once
 #include "ast.h"
 #include <functional>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -98,6 +99,11 @@ private:
 
 // 生成函数体：准备返回槽与返回块后执行 body，body 必须以 emitReturn 结束
 // origin 与 name 用于调试信息：函数在源码中的位置和在调试器里显示的名字
+// 增量编译：生成了函数体的函数属于哪个源文件（fileId）。没有记录的定义是各文件共用的辅助代码
+extern std::map<const llvm::GlobalValue*, int> globalOwners;
+// 每个源文件各自的编号（闭包、spawn），让一个文件的改动不影响其他文件生成的名字
+int nextFileCounter(const std::string& kind, int fileId);
+
 void emitFunctionBody(CodeGenContext& ctx, llvm::Function* function, const TypeInfo& returnType,
                       const std::function<void()>& body, const ASTNode* origin = nullptr, const std::string& name = "");
 // 返回类型对应的 LLVM 类型；void 为 LLVM void

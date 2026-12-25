@@ -116,5 +116,24 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# 增量编译：按模块缓存目标文件。没有改动时不重新编译；改了一个模块只重新编译它，结果正确
+inc_ok=1
+INC="$OUT_DIR/incremental"; rm -rf "$INC"; mkdir -p "$INC/src"
+cp test/test_module_pub.vl "$INC/src/main.vl"; cp -R test/modules "$INC/src/"
+build_inc() { VLANG_CACHE="$INC/cache" ./vlangc -v "$INC/src/main.vl" -o "$INC/app" 2>&1 | grep -o "重新编译 [0-9]* 个"; }
+[ "$(build_inc)" != "重新编译 0 个" ] || inc_ok=0
+[ "$(build_inc)" = "重新编译 0 个" ] || inc_ok=0
+sed -i.bak 's/"b.shapes"/"b.changed"/' "$INC/src/modules/vis/b/shapes.vl"
+[ "$(build_inc)" = "重新编译 1 个" ] || inc_ok=0
+[ "$("$INC/app")" = "4 40 1 b.changed" ] || inc_ok=0
+./vlangc -emit-interface "$INC/src/main.vl" | grep -q '"signature": "func make(x: int) -> modules.vis.a.shapes.Point"' || inc_ok=0
+if [ $inc_ok -eq 1 ]; then
+    echo "[PASS] 增量编译"
+    PASS=$((PASS + 1))
+else
+    echo "[FAIL] 增量编译"
+    FAIL=$((FAIL + 1))
+fi
+
 echo "结果: $PASS 通过, $FAIL 失败 (共 $((PASS + FAIL)) 个)"
 [ "$FAIL" -eq 0 ]

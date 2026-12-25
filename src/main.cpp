@@ -30,6 +30,7 @@
 #include "comptime.h"
 #include "debuginfo.h"
 #include "testrunner.h"
+#include "incremental.h"
 #include <llvm/IR/Verifier.h>
 #include "errorReporter.h"
 #include "os_module.h"
@@ -143,6 +144,9 @@ void printHelp()
               << "\n优化与代码生成:\n"
               << "  -O0 / -O1 / -O2 / -O3 / -Os  设置优化级别\n"
               << "  -g                      生成调试信息\n"
+              << "  --cache-dir <dir>       增量编译的目标文件缓存目录（默认 $VLANG_CACHE 或 ~/.cache/vlang）\n"
+              << "  --no-cache              不用缓存，整个程序一起编译（VLANG_CACHE=off 同样）\n"
+              << "  -emit-interface         输出各模块的接口元数据（JSON，vlm 第 1 版）\n"
               << "  --target <triple>       指定目标平台 Triple（交叉编译）\n"
               << "  --freestanding          独立/无宿主模式（仅链接 libvlangrt-core，无 libc/线程）\n"
               << "  --no-alloc              编译期禁止一切隐式堆分配\n"
@@ -362,6 +366,8 @@ int main(int argc, const char* argv[])
     bool sharedLink = false;
     bool freestanding = false;
     bool noAlloc = false;
+    bool emitInterface = false;
+    std::string cacheDir;     // 空：默认目录；"off"：不用缓存
     bool testHarness = false; // vlangc test 内部使用：给测试文件加上运行测试的 main
 
     std::vector<std::filesystem::path> includeDirs;
@@ -438,6 +444,9 @@ int main(int argc, const char* argv[])
         else if (arg == "--check" || arg == "-fsyntax-only") checkOnly = true;
         else if (arg == "--run" || (arg == "run" && !runMode && inputFile.empty() && !std::filesystem::exists(arg))) runMode = true;
         else if (arg == "-g") debugInfo = true;
+        else if (arg == "--no-cache") cacheDir = "off";
+        else if (arg == "--cache-dir" && i + 1 < argc) cacheDir = argv[++i];
+        else if (arg == "-emit-interface") emitInterface = true;
         else if (arg == "-v" || arg == "--verbose") verbose = true;
         else if (arg == "-static") staticLink = true;
         else if (arg == "-shared") sharedLink = true;
@@ -600,6 +609,13 @@ int main(int argc, const char* argv[])
     if (emitScope && program->scope)
         program->scope->print();
 
+    if (emitInterface) {
+        const std::string text = moduleInterfaces(*program);
+        if (outputFile.empty() || outputFile == "-" || outputFile == "a.out") std::cout << text;
+        else std::ofstream(outputFile) << text;
+        return 0;
+    }
+
     if (checkOnly) {
         printDiagnosticSummary();
         if (verbose) {
@@ -756,9 +772,32 @@ int main(int argc, const char* argv[])
         cmd.push_back("-o");
         cmd.push_back(outputFile);
     } else {
+        // 增量编译：按源文件拆开，没变的模块直接用缓存里的目标文件
+        std::vector<std::string> objects;
+        if (cacheDir.empty()) cacheDir = defaultCacheDir();
+        if (!cacheDir.empty() && cacheDir != "off") {
+            std::vector<SplitPart> parts;
+            std::string why;
+            if (splitModule(module, *program, parts, why)) {
+                ObjectCache cache;
+                cache.dir = cacheDir;
+                cache.compileArgs = cmd; // clang、目标、优化级别、-g
+                cache.salt = "vlangc " VLANGC_VERSION " " LLVM_VERSION_STRING;
+                cache.verbose = verbose;
+                if (!buildObjects(cache, parts, objects)) {
+                    objects.clear();
+                    if (verbose) std::cerr << "[vlangc] 增量编译失败，改为整体编译\n";
+                } else if (verbose) {
+                    std::cerr << "[vlangc] 增量编译：" << parts.size() << " 个模块，重新编译 " << cache.rebuilt << " 个\n";
+                }
+            } else if (verbose) {
+                std::cerr << "[vlangc] 无法按模块拆分（" << why << "），改为整体编译\n";
+            }
+        }
         if (staticLink) cmd.push_back("-static");
         if (sharedLink) cmd.push_back("-shared");
-        cmd.push_back(llFile.string());
+        if (objects.empty()) cmd.push_back(llFile.string());
+        else cmd.insert(cmd.end(), objects.begin(), objects.end());
         for (const auto& extra : extraInputs) cmd.push_back(extra);
 
         // 搜索运行时库：与 vlangc 同目录，或当前目录

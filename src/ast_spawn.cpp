@@ -23,8 +23,7 @@ void SpawnStmt::print(int indent) const {
 
 llvm::Value* SpawnStmt::codeGen(CodeGenContext& ctx) const
 {
-    static int spawnCounter = 0;
-    const std::string id = std::to_string(spawnCounter++);
+    const std::string id = std::to_string(fileId) + "_" + std::to_string(nextFileCounter("spawn", fileId));
     auto& b = ctx.builder;
     auto* ptrTy = llvm::PointerType::get(ctx.context, 0);
     auto* voidTy = llvm::Type::getVoidTy(ctx.context);

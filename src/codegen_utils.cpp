@@ -994,9 +994,18 @@ llvm::Type* returnLLVMType(const TypeInfo& type, CodeGenContext& ctx)
     return ty ? ty : i32Ty(ctx);
 }
 
+std::map<const llvm::GlobalValue*, int> globalOwners;
+
+int nextFileCounter(const std::string& kind, int fileId)
+{
+    static std::map<std::pair<std::string, int>, int> counters;
+    return counters[{ kind, fileId }]++;
+}
+
 void emitFunctionBody(CodeGenContext& ctx, llvm::Function* function, const TypeInfo& returnType,
                       const std::function<void()>& body, const ASTNode* origin, const std::string& name)
 {
+    if (origin) globalOwners[function] = origin->fileId;
     FunctionScope scope(ctx);
     ctx.currentFunction = function;
     ctx.builder.SetInsertPoint(llvm::BasicBlock::Create(ctx.context, "entry", function));
@@ -2550,9 +2559,9 @@ bool needsOwner(const TypeInfo& type)
 
 llvm::Value* emitClosure(const LambdaExpr& lambda, CodeGenContext& ctx)
 {
-    static int counter = 0;
     auto& b = ctx.builder;
-    const std::string className = "__closure." + std::to_string(counter++);
+    const std::string className = "__closure." + std::to_string(lambda.fileId) + "."
+                                + std::to_string(nextFileCounter("closure", lambda.fileId));
     const TypeInfo type = evaluateExprType(&lambda);
     llvm::FunctionType* fnType = closureFunctionType(type, ctx);
     if (!fnType) {

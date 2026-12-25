@@ -521,6 +521,14 @@ func test_shout() -> error {
 
 The built-in `testing` module has `expect(ok, what)`, `equal(got, want, what)`, `ok(err, what)` and `fail(what)`; each returns an `error` (or `nil`), so they compose with `try`. Options: `-run TEXT` runs only tests whose name contains TEXT, `-v` also shows the output of passing tests, `-timeout SECONDS` (default 60) limits each test, and `-I`, `-D`, `-g`, `-O` are passed to the compiler. The output lists `ok` or `FAIL` per test with the failing test's output and error, and the exit status is 1 when any test fails.
 
+### Incremental builds
+
+When `vlangc` links an executable, it splits the program into one LLVM module per source file and caches each module's object file, keyed by that module's IR and the backend command. Rebuilding after a change recompiles only the modules whose code actually changed (editing a comment, or a function body in another module, leaves the rest alone). Stale modules compile in parallel. The front end still reads the whole program, which keeps generics, interfaces and diagnostics exact.
+
+- The cache lives in `--cache-dir DIR`, else `$VLANG_CACHE`, else `$XDG_CACHE_HOME/vlang` or `~/.cache/vlang`. Entries unused for 14 days are removed. `--no-cache` or `VLANG_CACHE=off` compiles the whole program as one module (slightly better cross-module inlining).
+- `-v` reports how many modules were rebuilt. `-c`, `-S` and `-emit-ir` are unchanged.
+- `vlangc -emit-interface main.vl` prints the interface metadata of every module in the program (JSON, format `vlm`, version 1): the module's imports, the signatures of its `pub` declarations, and hashes of its source and of its interface.
+
 ### Formatting
 
 `vlangfmt` formats vLang source: 4-space indentation by brackets, one space around binary operators and after commas, `f(x)` / `if (x)` / `x[i]` / `vector<int>` spacing, at most one blank line, no trailing whitespace. It keeps your line breaks and comments, keeps continuation lines aligned inside parentheses, and never wraps lines. After formatting it re-reads the result and refuses to write it unless the tokens are exactly the same as before, so formatting cannot change a program.
