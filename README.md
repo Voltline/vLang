@@ -503,6 +503,24 @@ make test          # Compile all cases in test/; run those with a .expected file
 
 Or use `toolchain/vlang-vos app.vl -o app.elf` from the sibling [vOS](https://github.com/Voltline/vOS) repository.
 
+### Testing
+
+`vlangc test [dir or file...]` finds every `*_test.vl` (default: the current directory, skipping hidden directories and `build`), compiles each file into a test program, and runs each test in its own process, so a panic or an endless loop fails only that test. A test is a top-level `func test_name() -> error` that returns `nil` to pass. Test files must not contain `main`; they can import modules like any other file.
+
+```vlang
+// strings_test.vl
+import testing;
+
+func shout(s: string) -> string { return s.to_upper() + "!"; }
+
+func test_shout() -> error {
+    try testing.equal(shout("hi"), "HI!", "shout");    // "shout: got X, want Y"
+    return testing.expect(shout("").len() == 1, "empty input");
+}
+```
+
+The built-in `testing` module has `expect(ok, what)`, `equal(got, want, what)`, `ok(err, what)` and `fail(what)`; each returns an `error` (or `nil`), so they compose with `try`. Options: `-run TEXT` runs only tests whose name contains TEXT, `-v` also shows the output of passing tests, `-timeout SECONDS` (default 60) limits each test, and `-I`, `-D`, `-g`, `-O` are passed to the compiler. The output lists `ok` or `FAIL` per test with the failing test's output and error, and the exit status is 1 when any test fails.
+
 ### Debugging
 
 `vlangc -g app.vl -o app` adds DWARF debug information, so gdb (also on vOS) and lldb can set breakpoints on vLang functions and lines, step, and print parameters and local variables:

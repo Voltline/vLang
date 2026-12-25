@@ -581,6 +581,7 @@ select {
 - `import a.b;` 按顺序在当前文件目录、主程序目录、`-I <dir>` 指定的目录、环境变量 `VLANG_PATH` 中的目录（以 `:` 分隔）以及编译器旁的 `<prefix>/lib/vlang` 中查找 `a/b.vl`（或 `.l25`）。
 - 通过末段名称访问导出符号：`b.fn()`、`new b.Type()`、`b.Enum.Val`。末段同名的两个模块用 `import a.b as c;` 起别名（`as` 只在这里有意义，不是关键字）。
 - **可见性**：只有写了 `pub` 的顶层声明（`func`、`class`、`struct`、`union`、`enum`、`interface`、`const`、`extern`）才能在模块外使用；可见类型的字段与方法都可见。过渡期内使用非 `pub` 声明是警告，之后改为错误；`tools/migrate_pub.py` 给已有模块补上 `pub`。
+- **测试**：`vlangc test [目录或文件...]` 运行 `*_test.vl` 中的 `func test_名字() -> error`（返回 `nil` 表示通过），每个测试在单独的进程里运行；测试文件不能有 `main`。内置模块 `testing` 提供 `expect`、`equal`、`ok`、`fail`，都返回 `error`，可以配合 `try`。
 - 允许模块间循环导入；被导入文件不可包含 `main`。
 
 ### 8.2 内置全局函数

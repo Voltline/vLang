@@ -1,0 +1,18 @@
+// vlangc test 的样例：测试是 func test_名字() -> error，返回 nil 表示通过
+import testing;
+
+func shout(s: string) -> string { return s.to_upper() + "!"; }
+
+func test_shout() -> error {
+    try testing.equal(shout("hi"), "HI!", "shout");
+    return testing.expect(shout("").len() == 1, "empty input");
+}
+
+func test_parse() -> error {
+    let n, err = parse_int("42");
+    try testing.ok(err, "parse_int");
+    return testing.equal(n, i64(42), "value");
+}
+
+// 不是测试：名字不以 test_ 开头
+func helper() -> int { return 1; }

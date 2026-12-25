@@ -522,3 +522,27 @@ pub func recv_fds(fd: int, buf: span<byte>, fds: span<int>) -> (int, int, error)
     return int(n), __sys_received_fds(), nil;
 }
 )vlang";
+
+// 内置模块 testing：给 vlangc test 的测试函数用的检查函数，失败时返回描述问题的 error
+inline const char* const testingModuleSource = R"vlang(
+// 条件不成立时返回 error(what)
+pub func expect(ok: bool, what: string) -> error {
+    if (ok) { return nil; }
+    return new error(what);
+}
+
+// got 与 want 不相等时返回 "what: got X, want Y"
+pub func equal<T>(got: T, want: T, what: string) -> error {
+    if (got == want) { return nil; }
+    return new error(f"{what}: got {got}, want {want}");
+}
+
+// err 不是 nil 时返回带上 what 的 error
+pub func ok(err: error, what: string) -> error {
+    if (err == nil) { return nil; }
+    return new error(f"{what}: {err}");
+}
+
+// 让测试失败
+pub func fail(what: string) -> error { return new error(what); }
+)vlang";

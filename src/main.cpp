@@ -29,6 +29,7 @@
 #include "ast.h"
 #include "comptime.h"
 #include "debuginfo.h"
+#include "testrunner.h"
 #include <llvm/IR/Verifier.h>
 #include "errorReporter.h"
 #include "os_module.h"
@@ -233,11 +234,12 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
 {
     namespace fs = std::filesystem;
     std::map<std::string, Program*> loaded{ { fs::weakly_canonical(mainFile).string(), &main } };
-    std::set<std::string> names{ "error", "os", "sys" };
+    std::set<std::string> names{ "error", "os", "sys", "testing" };
     std::vector<std::pair<Program*, fs::path>> queue{ { &main, fs::path(mainFile).parent_path() } };
     const fs::path mainDir = fs::path(mainFile).parent_path();
     Program* osModule = nullptr;
     Program* sysModule = nullptr;
+    Program* testingModule = nullptr;
     for (size_t next = 0; next < queue.size(); ++next) {
         auto [program, directory] = queue[next];
         for (auto& import : program->imports) {
@@ -268,6 +270,16 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
                 import.module = sysModule;
                 continue;
             }
+            if (import.path == "testing") {
+                if (!testingModule) {
+                    if (auto module = parseText("testing", testingModuleSource)) {
+                        testingModule = module.get();
+                        main.modules.push_back(std::move(module));
+                    }
+                }
+                import.module = testingModule;
+                continue;
+            }
             std::string relative = import.path;
             std::replace(relative.begin(), relative.end(), '.', '/');
             fs::path file;
@@ -283,7 +295,7 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
             currentFileId = program->fileId;
             if (file.empty()) {
                 reportErrorAt("语义分析", import.lineno, import.column,
-                              "未知的模块：" + import.path + "（可用：std、net、os、sys，或同目录 / -I 目录下的 " + relative + ".vl）");
+                              "未知的模块：" + import.path + "（可用：std、net、os、sys、testing，或同目录 / -I 目录下的 " + relative + ".vl）");
                 continue;
             }
             const std::string key = fs::weakly_canonical(file).string();
@@ -350,6 +362,7 @@ int main(int argc, const char* argv[])
     bool sharedLink = false;
     bool freestanding = false;
     bool noAlloc = false;
+    bool testHarness = false; // vlangc test 内部使用：给测试文件加上运行测试的 main
 
     std::vector<std::filesystem::path> includeDirs;
     std::vector<std::string> libDirs;
@@ -400,6 +413,10 @@ int main(int argc, const char* argv[])
         for (int j = i + 1; j < argc; ++j) bgArgs.push_back(argv[j]);
         return runProcess(bgArgs, false);
     }
+    if (i < argc && std::string(argv[i]) == "test") {
+        std::vector<std::string> testArgs(argv + i + 1, argv + argc);
+        return runTests(llvm::sys::fs::getMainExecutable(argv[0], reinterpret_cast<void*>(&findTool)), testArgs);
+    }
     if (i < argc && std::string(argv[i]) == "run") {
         runMode = true;
         ++i;
@@ -412,6 +429,7 @@ int main(int argc, const char* argv[])
             break;
         }
         if (arg == "-emit-ast") emitAST = true;
+        else if (arg == "--test-harness") testHarness = true;
         else if (arg == "-emit-scope") emitScope = true;
         else if (arg == "-emit-ir") emitIR = true;
         else if (arg == "-emit-bc") emitBC = true;
@@ -528,6 +546,20 @@ int main(int argc, const char* argv[])
 
     // 解析主程序及其导入的文件
     std::unique_ptr<Program> program = parseFile(inputFile);
+    if (program && testHarness) {
+        std::vector<std::string> tests;
+        std::string problem;
+        const std::string harness = makeTestMain(*program, tests, problem);
+        currentFileId = program->fileId;
+        if (!problem.empty()) {
+            reportErrorAt("语义分析", 1, 1, problem);
+        } else {
+            program->imports.push_back({ "os", "__test_os", 1, 1 });
+            if (auto extra = parseSnippet(program->fileId, harness)) {
+                for (auto& f : extra->functions) program->functions.push_back(std::move(f));
+            }
+        }
+    }
     // 模块搜索路径：-I 目录，然后是 VLANG_PATH（以 : 分隔）和安装目录 <prefix>/lib/vlang
     if (const char* vlangPath = std::getenv("VLANG_PATH")) {
         std::string paths = vlangPath;

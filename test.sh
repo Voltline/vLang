@@ -77,5 +77,26 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# vlangc test：通过的目录退出码为 0；失败的测试报告错误、输出与 panic，退出码为 1
+unit_ok=1
+./vlangc test test/unit -run test_ > "$OUT_DIR/unit.out" 2>&1; status=$?
+# test/unit 包含 fail/，其中两个测试失败
+[ $status -eq 1 ] || unit_ok=0
+grep -q "^ok   test/unit/strings_test.vl test_shout" "$OUT_DIR/unit.out" || unit_ok=0
+grep -q "^ok   test/unit/strings_test.vl test_parse" "$OUT_DIR/unit.out" || unit_ok=0
+grep -q "^FAIL test/unit/fail/broken_test.vl test_wrong" "$OUT_DIR/unit.out" || unit_ok=0
+grep -q "sum: got 2, want 3" "$OUT_DIR/unit.out" || unit_ok=0
+grep -q "output of the failing test" "$OUT_DIR/unit.out" || unit_ok=0
+grep -q "^FAIL test/unit/fail/broken_test.vl test_panic" "$OUT_DIR/unit.out" || unit_ok=0
+grep -q "FAIL：3 个通过，2 个失败" "$OUT_DIR/unit.out" || unit_ok=0
+./vlangc test test/unit/strings_test.vl > "$OUT_DIR/unit2.out" 2>&1 || unit_ok=0
+if [ $unit_ok -eq 1 ]; then
+    echo "[PASS] vlangc test"
+    PASS=$((PASS + 1))
+else
+    echo "[FAIL] vlangc test"; cat "$OUT_DIR/unit.out"
+    FAIL=$((FAIL + 1))
+fi
+
 echo "结果: $PASS 通过, $FAIL 失败 (共 $((PASS + FAIL)) 个)"
 [ "$FAIL" -eq 0 ]
