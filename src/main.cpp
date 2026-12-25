@@ -674,16 +674,6 @@ int main(int argc, const char* argv[])
         return 0;
     }
 
-    if (checkOnly) {
-        printDiagnosticSummary();
-        if (verbose) {
-            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                          std::chrono::steady_clock::now() - startTime).count();
-            std::cerr << "[vlangc] check ok (" << ms << " ms)\n";
-        }
-        return 0;
-    }
-
     llvm::LLVMContext context;
     llvm::IRBuilder<> builder(context);
 
@@ -696,6 +686,19 @@ int main(int argc, const char* argv[])
 #endif
     module.setDataLayout("e-i64:64-i128:128-n32:64-S128");
     CodeGenContext ctx{ context, module, builder };
+    if (checkOnly) {
+        // 有些类型错误要到代码生成时才报告：--check 也生成一遍 IR（不调用后端）
+        program->codeGen(ctx);
+        printDiagnosticSummary();
+        if (hasError) return 1;
+        if (verbose) {
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - startTime).count();
+            std::cerr << "[vlangc] check ok (" << ms << " ms)\n";
+        }
+        return 0;
+    }
+
     if (debugInfo) debugInit(module, inputFile, !optLevel.empty() && optLevel != "-O0");
 
     llvm::Value* val = program->codeGen(ctx);
