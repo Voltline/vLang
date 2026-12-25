@@ -2158,6 +2158,39 @@ void emitElementStore(llvm::Value* containerPtr, const TypeInfo& container, llvm
 
 // ===== 运算与调用 =====
 
+// 整数除法与取余：除数为 0 时以源码位置 panic；有符号的 MIN / -1 按补码回绕（商为 MIN，余数为 0），
+// 不交给硬件（x86 上会陷入）
+static llvm::Value* emitIntDivision(const ASTNode& node, char op, llvm::Value* lhs, llvm::Value* rhs,
+                                    bool isUnsigned, CodeGenContext& ctx)
+{
+    auto& b = ctx.builder;
+    auto* ty = llvm::cast<llvm::IntegerType>(rhs->getType());
+    auto* constDivisor = llvm::dyn_cast<llvm::ConstantInt>(rhs);
+    if (!constDivisor || constDivisor->isZero()) {
+        llvm::Function* fn = b.GetInsertBlock()->getParent();
+        auto* zeroBB = llvm::BasicBlock::Create(ctx.context, "divzero", fn);
+        auto* okBB = llvm::BasicBlock::Create(ctx.context, "divok", fn);
+        b.CreateCondBr(b.CreateICmpEQ(rhs, llvm::ConstantInt::get(ty, 0)), zeroBB, okBB,
+                       llvm::MDBuilder(ctx.context).createBranchWeights(1, 1 << 20));
+        b.SetInsertPoint(zeroBB);
+        std::string where = sourceFileName(node.fileId) + ":" + std::to_string(node.lineno) + ":" + std::to_string(node.column);
+        b.CreateCall(runtimeFn(ctx, "vlang_panic", voidTy(ctx), { ptrTy(ctx) }),
+                     { cString(ctx, where + ": 整数除以零") });
+        b.CreateUnreachable();
+        b.SetInsertPoint(okBB);
+    }
+    if (isUnsigned) {
+        return op == '/' ? b.CreateUDiv(lhs, rhs, "udiv") : b.CreateURem(lhs, rhs, "urem");
+    }
+    if (constDivisor && !constDivisor->isMinusOne()) {
+        return op == '/' ? b.CreateSDiv(lhs, rhs, "sdiv") : b.CreateSRem(lhs, rhs, "srem");
+    }
+    llvm::Value* isNegOne = b.CreateICmpEQ(rhs, llvm::ConstantInt::getSigned(ty, -1));
+    llvm::Value* safe = b.CreateSelect(isNegOne, llvm::ConstantInt::get(ty, 1), rhs);
+    if (op == '%') return b.CreateSRem(lhs, safe, "srem");
+    return b.CreateSelect(isNegOne, b.CreateSub(llvm::ConstantInt::get(ty, 0), lhs), b.CreateSDiv(lhs, safe), "sdiv");
+}
+
 llvm::Value* emitArithmetic(const ASTNode& node, char op, llvm::Value* lhs, llvm::Value* rhs, CodeGenContext& ctx)
 {
     auto& b = ctx.builder;
@@ -2196,8 +2229,8 @@ llvm::Value* emitArithmetic(const ASTNode& node, char op, llvm::Value* lhs, llvm
     case '+': return b.CreateAdd(lhs, rhs, "add");
     case '-': return b.CreateSub(lhs, rhs, "sub");
     case '*': return b.CreateMul(lhs, rhs, "mul");
-    case '/': return b.CreateSDiv(lhs, rhs, "div");
-    case '%': return b.CreateSRem(lhs, rhs, "rem");
+    case '/':
+    case '%': return emitIntDivision(node, op, lhs, rhs, false, ctx);
     }
     node.reportError("不支持的二元运算符: " + opName);
     return nullptr;
@@ -2269,8 +2302,8 @@ llvm::Value* emitArithmetic(const ASTNode& node, char op, llvm::Value* lhs, llvm
     case '+': return b.CreateAdd(lhs, rhs, "add");
     case '-': return b.CreateSub(lhs, rhs, "sub");
     case '*': return b.CreateMul(lhs, rhs, "mul");
-    case '/': return isUnsignedOp ? b.CreateUDiv(lhs, rhs, "udiv") : b.CreateSDiv(lhs, rhs, "sdiv");
-    case '%': return isUnsignedOp ? b.CreateURem(lhs, rhs, "urem") : b.CreateSRem(lhs, rhs, "srem");
+    case '/':
+    case '%': return emitIntDivision(node, op, lhs, rhs, isUnsignedOp, ctx);
     }
     node.reportError("不支持的二元运算符: " + opName);
     return nullptr;

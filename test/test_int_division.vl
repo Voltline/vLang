@@ -1,0 +1,29 @@
+// 整数除法：向零取整，MIN / -1 按补码回绕，除数为编译期以外的 0 时 panic（见 docs/reference/03-expressions.md）
+enum Kind { A, B }
+
+func classify(k: Kind) -> string {
+    match k {
+        case A { return "a"; }
+        case B { return "b"; }
+    }
+}
+
+func forever(n: int) -> int {
+    while (true) {
+        if (n > 3) { return n; }
+        n += 1;
+    }
+}
+
+func main() {
+    let min32 = -2147483647 - 1;
+    let m = -1;
+    let min64: i64 = -9223372036854775807 - 1;
+    let m64: i64 = -1;
+    println(min32 / m, min32 % m, min64 / m64, min64 % m64);
+    println(7 / 2, -7 / 2, 7 % -2, -7 % 2, u32(4000000000) / u32(3));
+    let x = 9;
+    x /= 2;
+    x %= 3;
+    println(x, classify(Kind.B), forever(0));
+}

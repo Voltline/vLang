@@ -163,8 +163,9 @@ private:
     void analyzeLambda(LambdaExpr& lambda);
     void analyzeDefer(DeferStmt& defer);
     // 在新的捕获环境中分析函数体
+    void reportMissingReturn(const ASTNode& owner, const StmtList* body, const TypeInfo& type);
     void analyzeBody(Scope*& bodyScope, std::vector<SymbolInfo*>& captures, bool shared, const ParamList* params,
-                     const StmtList* body, ReturnKind kind, const TypeInfo& type);
+                     const StmtList* body, ReturnKind kind, const TypeInfo& type, const ASTNode* owner = nullptr);
     void analyzeSelect(SelectStmt& select);
     void analyzeMatch(MatchStmt& match);
     void analyzeReturn(ReturnStmt& stmt);

@@ -159,7 +159,6 @@ func show(t: Token) -> string {
         case Word(w) { return "word " + w; }
         case End { return "end"; }
     }
-    return "";
 }
 
 func main() {

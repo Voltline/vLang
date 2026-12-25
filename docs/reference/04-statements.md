@@ -156,7 +156,6 @@ func area(s: Shape) -> f64 {
         case Rect(w, h) { return w * h; }
         case Empty { return 0.0; }
     }
-    return 0.0;
 }
 
 func name(code: int) -> string {
@@ -165,7 +164,6 @@ func name(code: int) -> string {
         case 404 { return "not found"; }
         default { return "other"; }
     }
-    return "";
 }
 
 func main() {

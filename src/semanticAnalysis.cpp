@@ -1422,8 +1422,79 @@ void SemanticAnalyzer::declareParams(const ParamList* params)
     for (const auto& param : params->params) declareVariable(*param, param->ident, param->type);
 }
 
+// 一段语句是否在每条路径上都不会执行到末尾：以 return 结束、调用 os.exit、
+// 两个分支都如此的 if/else、每个分支都如此的 match 与 select、没有 break 的 while (true)
+static bool alwaysExits(const StmtList* list);
+
+static bool containsBreak(const StmtList* list)
+{
+    if (!list) return false;
+    for (const auto& stmt : list->stmts) {
+        const Stmt* s = stmt.get();
+        if (dynamic_cast<const BreakStmt*>(s)) return true;
+        // 内层循环里的 break 属于内层循环；嵌套函数、spawn 里不能 break 外层
+        if (auto* i = dynamic_cast<const IfStmt*>(s)) {
+            if (containsBreak(i->if_body.get()) || containsBreak(i->else_body.get())) return true;
+        } else if (auto* u = dynamic_cast<const UnsafeStmt*>(s)) {
+            if (containsBreak(u->body.get())) return true;
+        } else if (auto* m = dynamic_cast<const MatchStmt*>(s)) {
+            for (const auto& arm : m->arms) if (containsBreak(arm.body.get())) return true;
+        } else if (auto* sel = dynamic_cast<const SelectStmt*>(s)) {
+            for (const auto& c : sel->cases) if (containsBreak(c->body.get())) return true;
+        }
+    }
+    return false;
+}
+
+static bool stmtAlwaysExits(const Stmt* s)
+{
+    if (dynamic_cast<const ReturnStmt*>(s)) return true;
+    if (auto* e = dynamic_cast<const ExprStmt*>(s)) {
+        auto* call = dynamic_cast<const MethodCallExpr*>(e->expr.get());
+        auto* target = call ? dynamic_cast<const IdentExpr*>(call->target.get()) : nullptr;
+        return call && target && call->function && call->method->ident == "exit" && target->ident == "os";
+    }
+    if (auto* i = dynamic_cast<const IfStmt*>(s)) {
+        return i->else_body && alwaysExits(i->if_body.get()) && alwaysExits(i->else_body.get());
+    }
+    if (auto* u = dynamic_cast<const UnsafeStmt*>(s)) return alwaysExits(u->body.get());
+    if (auto* m = dynamic_cast<const MatchStmt*>(s)) {
+        // 分支是否覆盖所有情况由 match 的检查负责（整数与字符串必须有 default，枚举必须穷尽或有 default）
+        if (m->arms.empty()) return false;
+        for (const auto& arm : m->arms) if (!alwaysExits(arm.body.get())) return false;
+        return true;
+    }
+    if (auto* sel = dynamic_cast<const SelectStmt*>(s)) {
+        if (sel->cases.empty()) return false;
+        for (const auto& c : sel->cases) if (!alwaysExits(c->body.get())) return false;
+        return true;
+    }
+    if (auto* w = dynamic_cast<const WhileStmt*>(s)) {
+        ConstEvalValue cond;
+        return w->condition && tryEvalConstExpr(w->condition.get(), cond) && cond.kind == ConstEvalValue::Kind::Int
+            && cond.intVal != 0 && !containsBreak(w->loop_body.get());
+    }
+    return false;
+}
+
+static bool alwaysExits(const StmtList* list)
+{
+    if (!list) return false;
+    for (const auto& stmt : list->stmts) {
+        if (stmtAlwaysExits(stmt.get())) return true;
+    }
+    return false;
+}
+
+// 有返回值的函数不能执行到末尾
+static bool needsReturnCheck(const TypeInfo& type)
+{
+    return !type.isVoid && type.kind != SymbolKind::Invalid;
+}
+
 void SemanticAnalyzer::analyzeBody(Scope*& bodyScope, std::vector<SymbolInfo*>& captures, bool shared,
-                                   const ParamList* params, const StmtList* body, ReturnKind kind, const TypeInfo& type)
+                                   const ParamList* params, const StmtList* body, ReturnKind kind, const TypeInfo& type,
+                                   const ASTNode* owner)
 {
     bodyScope = enterScope();
     captureFrames.push_back({ currentScope, &captures, shared });
@@ -1432,6 +1503,9 @@ void SemanticAnalyzer::analyzeBody(Scope*& bodyScope, std::vector<SymbolInfo*>& 
     const TypeInfo outerReturnType = std::exchange(returnType, type);
     declareParams(params);
     analyzeStmts(body);
+    if (kind == ReturnKind::Value && body && needsReturnCheck(type) && !alwaysExits(body)) {
+        reportMissingReturn(owner ? *owner : static_cast<const ASTNode&>(*body), body, type);
+    }
     returnType = outerReturnType;
     returnKind = outerReturnKind;
     loopDepth = outerLoopDepth;
@@ -1439,10 +1513,18 @@ void SemanticAnalyzer::analyzeBody(Scope*& bodyScope, std::vector<SymbolInfo*>& 
     exitScope();
 }
 
+// 指向函数体的最后一条语句；函数体为空时指向函数本身
+void SemanticAnalyzer::reportMissingReturn(const ASTNode& owner, const StmtList* body, const TypeInfo& type)
+{
+    const ASTNode* at = body->stmts.empty() ? &owner : body->stmts.back().get();
+    reportError(*at, "函数返回 " + describeType(type) + "，但可能执行到末尾而没有 return；请在每条路径的最后写 return");
+}
+
 void SemanticAnalyzer::analyzeFunc(Func& func)
 {
     func.scope = currentScope;
-    analyzeBody(func.body_scope, func.captures, true, func.params.get(), func.stmts.get(), ReturnKind::Value, func.returnType);
+    analyzeBody(func.body_scope, func.captures, true, func.params.get(), func.stmts.get(), ReturnKind::Value, func.returnType,
+                func.lineno > 0 ? static_cast<const ASTNode*>(&func) : func.name.get());
 }
 
 void SemanticAnalyzer::analyzeSpawn(SpawnStmt& spawn)
@@ -1576,7 +1658,7 @@ void SemanticAnalyzer::analyzeLambda(LambdaExpr& lambda)
     resolveParams(lambda.params.get());
     resolveType(lambda, lambda.returnType, true);
     analyzeBody(lambda.bodyScope, lambda.captures, true, lambda.params.get(), lambda.body.get(),
-                ReturnKind::Value, lambda.returnType);
+                ReturnKind::Value, lambda.returnType, &lambda);
 }
 
 // defer 的语句体在作用域出口执行，不能改变控制流
@@ -1652,6 +1734,9 @@ void SemanticAnalyzer::analyzeMember(ASTNode& member, Scope*& bodyScope, ParamLi
     declareParams(params);
     analyzeStmts(body);
     if (returnValue) analyzeExpr(*returnValue);
+    else if (kind == ReturnKind::Value && body && needsReturnCheck(type) && !alwaysExits(body)) {
+        reportMissingReturn(member, body, type);
+    }
     returnKind = ReturnKind::None;
     exitScope();
 }
@@ -3555,6 +3640,13 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
             if (isUserValueOrObject(lhsType)) {
                 reportError(*binary, describeType(lhsType) + " 没有定义 operator " + symbol);
                 return;
+            }
+        }
+        auto isFloaty = [](const TypeInfo& t) { return t.isFloat || t.kind == SymbolKind::Float; };
+        if ((binary->op == '/' || binary->op == '%') && !isFloaty(lhsType) && !isFloaty(rhsType)) {
+            ConstEvalValue divisor;
+            if (tryEvalConstExpr(binary->rhs.get(), divisor) && divisor.kind == ConstEvalValue::Kind::Int && divisor.intVal == 0) {
+                reportError(*binary->rhs, "整数除以零");
             }
         }
         if (evalComptimeFlag("no_alloc") && binary->op == '+') {

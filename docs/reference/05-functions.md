@@ -51,7 +51,45 @@ let _, r2 = divmod(9, 4);
 
 多个返回值不能整体存进一个变量，也不能直接参与运算或作为一个实参传递。
 
-省略返回类型的函数没有返回值，在其中 `return 1;` 是编译错误。有返回值的函数如果执行到末尾而没有 `return`，返回零值；编译器目前不检查这种情况，请确保每条路径都写了 `return`。
+省略返回类型的函数没有返回值，在其中 `return 1;` 是编译错误。
+
+有返回值的函数不能执行到末尾：编译器检查每条路径都以 `return` 结束，否则报错。这些语句算作“不会执行到后面”：`return`、`os.exit(...)`、两个分支都不会执行到后面的 `if`/`else`、每个分支都不会执行到后面的 `match` 和 `select`，以及不含 `break` 的 `while (true)`。检查不分析条件的值，所以 `if (x > 0) { return 1; } if (x <= 0) { return 0; }` 仍然要在最后补一个 `return`。
+
+```vlang
+enum Dir { Up, Down }
+
+func step(d: Dir) -> int {
+    match d {
+        case Up { return 1; }
+        case Down { return -1; }
+    }
+}
+
+func first_power_above(limit: int) -> int {
+    let n = 1;
+    while (true) {
+        if (n > limit) { return n; }
+        n *= 2;
+    }
+}
+
+func main() { println(step(Dir.Down), first_power_above(100)); }
+```
+```text
+-1 128
+```
+
+```vlang error
+func sign(x: int) -> int {
+    if (x > 0) { return 1; }
+    if (x < 0) { return -1; }
+}
+
+func main() {}
+```
+```text
+可能执行到末尾而没有 return
+```
 
 ## 5.3 error 与 try
 
