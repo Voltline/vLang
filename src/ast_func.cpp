@@ -183,7 +183,7 @@ llvm::Value* TupleExpr::codeGen(CodeGenContext& ctx) const
     std::vector<llvm::Value*> values;
     for (size_t i = 0; i < elements.size(); ++i) {
         const Expr* element = elements[i].get();
-        llvm::Value* val = convertValue(*element, element, element->codeGen(ctx), type.typeParams[i], ctx);
+        llvm::Value* val = emitConvertedValue(*element, element, type.typeParams[i], ctx);
         if (!val) return nullptr;
         bool laterMayRun = false;
         for (size_t j = i + 1; j < elements.size(); ++j) laterMayRun = laterMayRun || mayRunCode(elements[j].get());

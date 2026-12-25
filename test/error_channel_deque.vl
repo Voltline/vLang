@@ -1,0 +1,4 @@
+func main() {
+    let ch: channel<deque<int>>;
+    println(ch.len());
+}

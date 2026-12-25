@@ -61,7 +61,7 @@ vlangfmt: $(SRCDIR)/vlangfmt.cpp
 	$(CXX) -std=c++20 -O2 -Wall -o vlangfmt $(SRCDIR)/vlangfmt.cpp
 
 vlangc: lexer.o parser.o $(AST_OBJS) symbol.o semanticAnalysis.o errorReporter.o main.o
-	$(CXX) $(CXXFLAGS) $(LLVM_LDFLAGS) $(LLVM_LIBS) -o vlangc lexer.o parser.o $(AST_OBJS) symbol.o semanticAnalysis.o errorReporter.o main.o
+	$(CXX) $(CXXFLAGS) -o vlangc lexer.o parser.o $(AST_OBJS) symbol.o semanticAnalysis.o errorReporter.o main.o $(LLVM_LDFLAGS) $(LLVM_LIBS)
 
 # Bison / Flex 生成规则（生成文件留在根目录）
 parser.tab.cpp parser.tab.hpp: $(SRCDIR)/parser.y

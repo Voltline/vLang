@@ -168,7 +168,15 @@ static const VlangType rwlock_plain  = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, size
 
 void* vlang_rwlock_create(const VlangType* value) {
     RwLock* l = (RwLock*)vlang_alloc(value && value->trace ? &rwlock_traced : &rwlock_plain, 0);
+#ifdef PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP
+    pthread_rwlockattr_t attr;
+    pthread_rwlockattr_init(&attr);
+    pthread_rwlockattr_setkind_np(&attr, PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
+    pthread_rwlock_init(&l->lock, &attr);
+    pthread_rwlockattr_destroy(&attr);
+#else
     pthread_rwlock_init(&l->lock, NULL);
+#endif
     l->value = value;
     l->data = value_block(value);
     return l;

@@ -123,11 +123,33 @@ std::vector<Token> tokenize(const std::string& src)
         } else if (c == '\'') {
             quoted('\'');
             push(Kind::Char, start);
-        } else if (std::isdigit(static_cast<unsigned char>(c))) {
-            while (i < src.size() && isIdentChar(src[i])) ++i;
-            const bool radix = i - start > 1 && src[start] == '0' && std::strchr("xXbBoO", src[start + 1]);
-            if (!radix && i + 1 < src.size() && src[i] == '.' && std::isdigit(static_cast<unsigned char>(src[i + 1]))) {
-                ++i;
+        } else if (std::isdigit(static_cast<unsigned char>(c))
+                   || (c == '.' && i + 1 < src.size() && std::isdigit(static_cast<unsigned char>(src[i + 1])))) {
+            const bool radix = c == '0' && i + 1 < src.size() && std::strchr("xXbBoO", src[i + 1]);
+            if (radix) {
+                i += 2;
+                while (i < src.size() && isIdentChar(src[i])) ++i;
+            } else {
+                auto hasExponent = [&](size_t pos) {
+                    if (pos >= src.size() || (src[pos] != 'e' && src[pos] != 'E')) return false;
+                    size_t j = pos + 1;
+                    if (j < src.size() && (src[j] == '+' || src[j] == '-')) ++j;
+                    return j < src.size() && std::isdigit(static_cast<unsigned char>(src[j]));
+                };
+                if (c == '.') ++i;
+                while (i < src.size() && (std::isdigit(static_cast<unsigned char>(src[i])) || src[i] == '_')) ++i;
+                if (c != '.' && i < src.size() && src[i] == '.'
+                    && (i + 1 >= src.size()
+                        || (!isIdentStart(src[i + 1]) && src[i + 1] != '.')
+                        || hasExponent(i + 1))) {
+                    ++i;
+                    while (i < src.size() && (std::isdigit(static_cast<unsigned char>(src[i])) || src[i] == '_')) ++i;
+                }
+                if (hasExponent(i)) {
+                    ++i;
+                    if (i < src.size() && (src[i] == '+' || src[i] == '-')) ++i;
+                    while (i < src.size() && std::isdigit(static_cast<unsigned char>(src[i]))) ++i;
+                }
                 while (i < src.size() && isIdentChar(src[i])) ++i;
             }
             push(Kind::Number, start);
@@ -218,7 +240,7 @@ std::string spacing(const Token* before, const Token& a, const Token& b)
     if (is(&a, ".") || is(&b, ".")) return "";
     if (is(&a, "...") || is(&b, "...")) return kept;
     if (is(&a, ",") || is(&a, ";")) return " ";
-    if (is(&b, ":")) return "";
+    if (is(&b, ":")) return before && before->kind == Kind::Word && before->text == "enum" ? " " : "";
     if (is(&a, ":")) return " ";
     if (is(&b, "?")) return "";
     const bool nameAfter = before && (is(before, ".") || (before->kind == Kind::Word && before->text == "func"));
@@ -230,7 +252,7 @@ std::string spacing(const Token* before, const Token& a, const Token& b)
         return " ";
     }
     if (is(&b, "[")) {
-        if (a.kind == Kind::Word) return isControlWord(&a) && !nameAfter ? " " : "";
+        if (a.kind == Kind::Word) return (isControlWord(&a) || a.text == "readonly" || a.text == "const") && !nameAfter ? " " : "";
         if (is(&a, ")") || is(&a, "]") || a.kind == Kind::Str) return "";
         if ((is(&a, "!") || is(&a, "~")) || ((is(&a, "-") || is(&a, "+") || is(&a, "*") || is(&a, "&")) && unaryAfter(before))) return "";
         return " ";

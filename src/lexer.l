@@ -65,11 +65,19 @@ static std::string unescape(const char* text, size_t size, bool isFormat)
     for (size_t i = 0; i < size; ++i) {
         const char c = text[i];
         if (c == '\\' && i + 1 < size) {
-            switch (text[++i]) {
-            case 'n': result += '\n'; break;
-            case 't': result += '\t'; break;
-            case 'r': result += '\r'; break;
-            case '0': result += '\0'; break;
+            const char esc = text[++i];
+            switch (esc) {
+            case 'n':  result += '\n'; break;
+            case 't':  result += '\t'; break;
+            case 'r':  result += '\r'; break;
+            case '0':  result += '\0'; break;
+            case 'a':  result += '\a'; break;
+            case 'b':  result += '\b'; break;
+            case 'f':  result += '\f'; break;
+            case 'v':  result += '\v'; break;
+            case '\\': result += '\\'; break;
+            case '"':  result += '"'; break;
+            case '\'': result += '\''; break;
             case 'x': // \xHH：恰好两位十六进制数
                 if (i + 2 < size && isxdigit((unsigned char)text[i + 1]) && isxdigit((unsigned char)text[i + 2])) {
                     result += static_cast<char>(std::stoi(std::string(text + i + 1, 2), nullptr, 16));
@@ -78,7 +86,11 @@ static std::string unescape(const char* text, size_t size, bool isFormat)
                     reportErrorAt("词法分析", yylloc.first_line, yylloc.first_column, "\\x 之后需要两位十六进制数，如 \\x1b");
                 }
                 break;
-            default:  result += text[i]; break;
+            default:
+                reportErrorAt("词法分析", yylloc.first_line, yylloc.first_column,
+                              std::string("未知的转义序列 '\\") + esc + "'");
+                result += esc;
+                break;
             }
         } else {
             result += c;
@@ -91,7 +103,9 @@ static std::string unescape(const char* text, size_t size, bool isFormat)
 
 letter [a-zA-Z_]
 number [0-9]+
-floatnumber (([0-9]+\.[0-9]*)|([0-9]*\.[0-9]+))
+floatexp ([eE][+-]?[0-9]+)
+floatbase (([0-9]+\.[0-9]*)|([0-9]*\.[0-9]+))
+floatnumber ({floatbase}{floatexp}?|[0-9]+{floatexp})
 ident {letter}({letter}|[0-9])*
 
 %%
@@ -199,7 +213,21 @@ ident {letter}({letter}|[0-9])*
                 yylval.num = static_cast<long long>(std::strtoull(s.c_str(), nullptr, 8));
                 return NUMBER;
             }
-{floatnumber} { updateLocationAndColumn(); yylval.fnum = atof(yytext); return FLOATNUMBER; }
+{floatnumber} { updateLocationAndColumn(); yylval.fnum = std::strtod(yytext, nullptr); return FLOATNUMBER; }
+({floatbase}|[0-9]+)[eE][+-]?[a-zA-Z0-9_]* {
+                updateLocationAndColumn();
+                reportErrorSpan("词法分析", yylloc.first_line, yylloc.first_column, yylloc.last_line, yylloc.last_column,
+                                std::string("非法的数字字面量 '") + yytext + "'");
+                yylval.fnum = 0.0;
+                return FLOATNUMBER;
+            }
+{floatnumber}[a-zA-Z_][a-zA-Z0-9_]* {
+                updateLocationAndColumn();
+                reportErrorSpan("词法分析", yylloc.first_line, yylloc.first_column, yylloc.last_line, yylloc.last_column,
+                                std::string("非法的数字字面量 '") + yytext + "'");
+                yylval.fnum = 0.0;
+                return FLOATNUMBER;
+            }
 [0-9][0-9_]*[a-zA-Z][a-zA-Z0-9_]* {
                 updateLocationAndColumn();
                 reportErrorSpan("词法分析", yylloc.first_line, yylloc.first_column, yylloc.last_line, yylloc.last_column,

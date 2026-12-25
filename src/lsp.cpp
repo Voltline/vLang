@@ -41,28 +41,39 @@ namespace {
 
 // ===== 最小的 JSON =====
 
+struct JsonMember;
+
 struct Json {
     enum Type { Null, Bool, Number, String, Array, Object } type = Null;
     bool b = false;
     double num = 0;
     std::string str;
     std::vector<Json> arr;
-    std::vector<std::pair<std::string, Json>> obj;
+    std::vector<JsonMember> obj;
 
-    const Json& operator[](const std::string& key) const
-    {
-        static const Json none;
-        for (const auto& [k, v] : obj) if (k == key) return v;
-        return none;
-    }
-    const Json& operator[](size_t i) const
-    {
-        static const Json none;
-        return i < arr.size() ? arr[i] : none;
-    }
+    const Json& operator[](const std::string& key) const;
+    const Json& operator[](size_t i) const;
     int asInt(int fallback = 0) const { return type == Number ? static_cast<int>(num) : fallback; }
     const std::string& asString() const { return str; }
 };
+
+struct JsonMember {
+    std::string key;
+    Json val;
+};
+
+const Json& Json::operator[](const std::string& key) const
+{
+    static const Json none;
+    for (const auto& m : obj) if (m.key == key) return m.val;
+    return none;
+}
+
+const Json& Json::operator[](size_t i) const
+{
+    static const Json none;
+    return i < arr.size() ? arr[i] : none;
+}
 
 struct JsonParser {
     const std::string& s;
@@ -138,7 +149,8 @@ struct JsonParser {
                 if (i >= s.size() || s[i] != '"') { ok = false; return v; }
                 std::string key = string();
                 if (!eat(':')) { ok = false; return v; }
-                v.obj.emplace_back(key, value());
+                Json val = value();
+                v.obj.push_back(JsonMember{ std::move(key), std::move(val) });
             } while (ok && eat(','));
             if (!eat('}')) ok = false;
         } else if (c == '[') {
@@ -213,7 +225,7 @@ std::string dump(const Json& v)
     }
     case Json::Object: {
         std::string out = "{";
-        for (size_t i = 0; i < v.obj.size(); ++i) out += (i ? "," : "") + q(v.obj[i].first) + ":" + dump(v.obj[i].second);
+        for (size_t i = 0; i < v.obj.size(); ++i) out += (i ? "," : "") + q(v.obj[i].key) + ":" + dump(v.obj[i].val);
         return out + "}";
     }
     }

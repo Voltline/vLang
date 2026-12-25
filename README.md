@@ -131,7 +131,7 @@ func main() {
 
 ## Build
 
-Requires `flex`, `bison`, and LLVM (18–23, e.g., Homebrew `llvm` on macOS or `llvm-18` on Linux):
+Requires `flex`, `bison`, and LLVM (18–23, e.g., Homebrew `llvm` on macOS, or `flex bison clang-18 llvm-18-dev` on Ubuntu/Debian):
 
 ```bash
 make vlangc        # Build the vlangc compiler

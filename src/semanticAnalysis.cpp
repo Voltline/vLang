@@ -786,6 +786,13 @@ void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool all
             reportError(node, "span<T> 只能用作函数参数和局部变量，不能存放在容器、数组或元组中");
         }
     }
+    if (type.kind == SymbolKind::Channel && !type.typeParams.empty() && unsafeDepth == 0) {
+        std::string found;
+        if (containsMutableContainer(type.typeParams[0], found)) {
+            reportError(node, "channel 不能传递可变容器 " + found
+                              + "；多个任务共享同一容器会产生数据竞争，请改用 mutex<" + found + "> 或在 unsafe 块中使用");
+        }
+    }
     if (type.kind == SymbolKind::Sync && type.className == "atomic" && !type.typeParams.empty()) {
         const TypeInfo& value = type.typeParams[0];
         if (value.kind != SymbolKind::Int || value.pointerLevel != 0 || value.intBits > 64) {
@@ -1308,13 +1315,43 @@ static bool constValueFits(const TypeInfo& type, const ConstEvalValue& val)
     return (type.kind == SymbolKind::String) == (val.kind == ConstEvalValue::Kind::String);
 }
 
+static bool hasExplicitF32(const Expr* expr)
+{
+    if (!expr) return false;
+    if (auto* ref = dynamic_cast<const ExprRef*>(expr)) return hasExplicitF32(ref->target);
+    if (dynamic_cast<const FloatNumberExpr*>(expr) || dynamic_cast<const NumberExpr*>(expr)) return false;
+    if (auto* u = dynamic_cast<const UnaryExpr*>(expr)) {
+        if (!u->overload) return hasExplicitF32(u->rhs.get());
+    }
+    if (auto* b = dynamic_cast<const BinaryExpr*>(expr)) {
+        if (!b->overload) return hasExplicitF32(b->lhs.get()) || hasExplicitF32(b->rhs.get());
+    }
+    const TypeInfo t = evaluateExprType(expr);
+    return (t.kind == SymbolKind::Float || t.isFloat) && t.pointerLevel == 0 && t.floatBits == 32;
+}
+
+static void checkConstShift(const ASTNode& rhsNode, const TypeInfo& lhsType, const Expr* rhsExpr)
+{
+    if (lhsType.pointerLevel != 0) return;
+    if (lhsType.kind != SymbolKind::Int && lhsType.kind != SymbolKind::Enum) return;
+    ConstEvalValue shift;
+    if (!tryEvalConstExpr(rhsExpr, shift) || shift.kind != ConstEvalValue::Kind::Int) return;
+    const int bitWidth = std::max(32, lhsType.intBits);
+    if (shift.intVal < 0 || shift.intVal >= bitWidth) {
+        reportWarningAt(rhsNode, "语义分析",
+                        "移位数 " + std::to_string(shift.intVal) + " 超出类型位宽（0.."
+                            + std::to_string(bitWidth - 1) + "），将按 " + std::to_string(bitWidth) + " 取模");
+    }
+}
+
 static void storeConstValue(SymbolInfo& sym, const TypeInfo& type, const ConstEvalValue& val)
 {
     sym.hasConstValue = true;
     if (type.kind == SymbolKind::String) {
         sym.constStrValue = val.strVal;
     } else if (type.kind == SymbolKind::Float || type.isFloat) {
-        sym.constFloatValue = (val.kind == ConstEvalValue::Kind::Float) ? val.floatVal : static_cast<double>(val.intVal);
+        double v = (val.kind == ConstEvalValue::Kind::Float) ? val.floatVal : static_cast<double>(val.intVal);
+        sym.constFloatValue = type.floatBits == 32 ? static_cast<float>(v) : v;
     } else {
         sym.constIntValue = (val.kind == ConstEvalValue::Kind::Float) ? static_cast<int64_t>(val.floatVal) : val.intVal;
     }
@@ -1330,7 +1367,13 @@ void SemanticAnalyzer::analyzeModule(Program& module)
             analyzeExpr(*cd->expr);
             if (type.isInferred) {
                 TypeInfo inferred = evaluateExprType(cd->expr.get());
-                if (inferred.kind != SymbolKind::Invalid) type = inferred;
+                if (inferred.kind != SymbolKind::Invalid) {
+                    type = inferred;
+                    if ((type.kind == SymbolKind::Float || type.isFloat) && type.pointerLevel == 0
+                        && !hasExplicitF32(cd->expr.get())) {
+                        type.floatBits = 64;
+                    }
+                }
                 type.isInferred = false;
                 type.isConst = true;
             }
@@ -1653,6 +1696,44 @@ bool SemanticAnalyzer::isShareableClass(const std::string& className, std::strin
     return ok;
 }
 
+bool SemanticAnalyzer::containsMutableContainer(const TypeInfo& type, std::string& found)
+{
+    if (isSyncType(type) || (type.kind == SymbolKind::Channel && type.pointerLevel == 0)) return false;
+    if (type.pointerLevel == 0
+        && (type.kind == SymbolKind::Vector || type.kind == SymbolKind::Map
+            || type.kind == SymbolKind::Deque || type.kind == SymbolKind::Queue)) {
+        found = describeType(type);
+        return true;
+    }
+    if (type.kind == SymbolKind::Array && type.pointerLevel == 0) {
+        return containsMutableContainer(arrayElemType(type), found);
+    }
+    if (isTupleType(type)) {
+        for (const auto& part : type.typeParams) {
+            if (containsMutableContainer(part, found)) return true;
+        }
+        return false;
+    }
+    if (isTaggedEnumType(type)) {
+        for (const auto& v : taggedEnumLayouts[type.className].variants) {
+            for (const auto& [fn, ft] : v.fields) {
+                (void)fn;
+                if (containsMutableContainer(ft, found)) return true;
+            }
+        }
+        return false;
+    }
+    if (type.kind == SymbolKind::Class && type.pointerLevel == 0) {
+        auto it = classSymbols.find(type.className);
+        if (it == classSymbols.end()) return false;
+        for (const auto& [fieldName, fieldType] : it->second->classFields) {
+            (void)fieldName;
+            if (containsMutableContainer(fieldType, found)) return true;
+        }
+    }
+    return false;
+}
+
 void SemanticAnalyzer::analyzeLambda(LambdaExpr& lambda)
 {
     resolveParams(lambda.params.get());
@@ -1869,6 +1950,10 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
                     type = inferred; // 下面的 expectType 不再重复报错
                 } else if (inferred.kind != SymbolKind::Invalid) {
                     type = inferred;
+                    if (wantConst && (type.kind == SymbolKind::Float || type.isFloat) && type.pointerLevel == 0
+                        && !hasExplicitF32(decl->expr.get())) {
+                        type.floatBits = 64;
+                    }
                     // struct 方法里的 this 是指向接收者的指针；let c = this 得到一份副本
                     if (type.kind == SymbolKind::Class && type.pointerLevel == 1 && structTypeNames.count(type.className)) {
                         type.pointerLevel = 0;
@@ -1910,6 +1995,10 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
                 storeConstValue(*sym, type, cval);
             }
         }
+    } else if (auto assign = dynamic_cast<AssignStmt*>(&stmt); assign && dynamic_cast<IdentExpr*>(assign->name.get())
+               && static_cast<IdentExpr*>(assign->name.get())->ident == "_") {
+        if (!assign->compoundOp.empty()) reportError(*assign, "不能对 _ 使用复合赋值");
+        analyzeExpr(*assign->expr);
     } else if (auto assign = dynamic_cast<AssignStmt*>(&stmt); assign && analyzeOperatorAssign(*assign)) {
         // 运算符重载的赋值已处理
     } else if (auto assign = dynamic_cast<AssignStmt*>(&stmt)) {
@@ -1917,6 +2006,9 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
         analyzeExpr(*assign->expr);
         TypeInfo lhsType = evaluateExprType(assign->name.get());
         expectType(*assign, lhsType, assign->expr.get());
+        if (assign->compoundOp == "l" || assign->compoundOp == "r") {
+            checkConstShift(*assign->expr, lhsType, assign->expr.get());
+        }
         if (isSpanType(lhsType)) {
             if (auto* id = dynamic_cast<IdentExpr*>(assign->name.get()); id && id->symbol) {
                 Scope* targetDeclScope = findSymbolScope(id->ident);
@@ -2012,6 +2104,19 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
 void SemanticAnalyzer::analyzeForIn(ForInStmt& stmt)
 {
     analyzeExpr(*stmt.iterable);
+    // for x in [a, b, c] 用定长数组遍历，避免每轮在堆上分配 vector
+    if (auto* list = dynamic_cast<ListExpr*>(stmt.iterable.get());
+        list && list->type.kind == SymbolKind::Vector && !list->elements.empty()) {
+        TypeInfo elem = containerElemType(list->type);
+        if (elem.kind != SymbolKind::Invalid && !elem.isVoid && !containsSpan(elem)) {
+            TypeInfo arrType{ SymbolKind::Array, { static_cast<int>(list->elements.size()) }, 0, elem.isFloat };
+            arrType.intBits = elem.intBits;
+            arrType.isUnsigned = elem.isUnsigned;
+            arrType.floatBits = elem.floatBits;
+            arrType.typeParams.push_back(elem);
+            list->type = std::move(arrType);
+        }
+    }
     const TypeInfo type = stmt.iterableType = evaluateExprType(stmt.iterable.get());
     const bool isValue = type.pointerLevel == 0;
     if (isValue && isStringType(type)) {
@@ -2022,12 +2127,13 @@ void SemanticAnalyzer::analyzeForIn(ForInStmt& stmt)
         stmt.elemType = arrayElemType(type);
     } else if (isValue && isSpanType(type)) {
         stmt.elemType = spanElemType(type);
-        stmt.elemType.isReadonly = false;
     } else if (isValue && (type.kind == SymbolKind::Vector || type.kind == SymbolKind::Deque || type.kind == SymbolKind::Channel)) {
         stmt.elemType = containerElemType(type);
     } else if (type.kind != SymbolKind::Invalid) {
         reportError(stmt, "for-in 可以遍历 vector、deque、map、string 与 channel，实际为 " + describeType(type));
     }
+    stmt.elemType.isConst = false;
+    stmt.elemType.isReadonly = false;
     stmt.loopBodyScope = enterScope();
     declareVariable(stmt, stmt.valName, stmt.elemType);
     loopDepth++;
@@ -2193,12 +2299,17 @@ void SemanticAnalyzer::analyzeMultiDeclare(MultiDeclareStmt& stmt)
     types.resize(stmt.names.size()); // 右侧有误时仍登记变量（类型未知），避免后续重复报错
 
     bool anyNew = false;
+    bool allDiscard = true;
     for (size_t i = 0; i < stmt.names.size(); ++i) {
         const std::string& name = stmt.names[i];
+        if (name != "_") allDiscard = false;
         SymbolInfo* existing = name == "_" ? nullptr : currentScope->lookupLocal(name);
         stmt.isNew.push_back(name != "_" && !existing);
         if (stmt.isNew.back()) {
-            declareSymbol(name, SymbolInfo{ name, types[i] });
+            TypeInfo varType = types[i];
+            varType.isConst = false;
+            varType.isReadonly = false;
+            declareSymbol(name, SymbolInfo{ name, varType });
             anyNew = true;
         } else if (existing) {
             const TypeInfo type = typeInfoFromSymbol(existing);
@@ -2210,7 +2321,7 @@ void SemanticAnalyzer::analyzeMultiDeclare(MultiDeclareStmt& stmt)
             existing->isAssigned = true;
         }
     }
-    if (!anyNew) reportError(stmt, "左侧没有新变量，赋值请去掉 let");
+    if (!anyNew && !allDiscard) reportError(stmt, "左侧没有新变量，赋值请去掉 let");
 }
 
 void SemanticAnalyzer::analyzeMultiAssign(MultiAssignStmt& stmt)
@@ -2865,6 +2976,15 @@ void SemanticAnalyzer::unifyType(const TypeInfo& pattern, const TypeInfo& actual
         value.isInferred = false;
         if (value.className == "nil") return; // nil 不能确定类型
         bound.emplace(pattern.className, value);
+        return;
+    }
+    // 函数值类型（func(A) -> R）与多返回值元组：typeParams[0] 为返回类型，后续为参数类型
+    if (isFuncValueType(pattern) || isTupleType(pattern)) {
+        if (isFuncValueType(pattern) != isFuncValueType(actual) || isTupleType(pattern) != isTupleType(actual)) return;
+        if (pattern.typeParams.size() != actual.typeParams.size()) return;
+        for (size_t i = 0; i < pattern.typeParams.size(); ++i) {
+            unifyType(pattern.typeParams[i], actual.typeParams[i], params, bound);
+        }
         return;
     }
     // 形参是泛型类型的实例（Stack<T>），实参是已实例化的类型（Stack<int>）
@@ -3547,7 +3667,10 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         std::vector<TypeInfo> types;
         for (const auto& element : tuple->elements) {
             analyzeExpr(*element);
-            types.push_back(evaluateExprType(element.get()));
+            TypeInfo elemType = evaluateExprType(element.get());
+            elemType.isConst = false;
+            elemType.isReadonly = false;
+            types.push_back(elemType);
             if (types.back().isVoid || isTupleType(types.back())) {
                 reportError(*element, "此处需要单个值，实际为 " + describeType(types.back()));
             }
@@ -3648,6 +3771,9 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
             if (tryEvalConstExpr(binary->rhs.get(), divisor) && divisor.kind == ConstEvalValue::Kind::Int && divisor.intVal == 0) {
                 reportError(*binary->rhs, "整数除以零");
             }
+        }
+        if ((binary->op == 'l' || binary->op == 'r') && !isFloaty(lhsType) && !isFloaty(rhsType)) {
+            checkConstShift(*binary->rhs, lhsType, binary->rhs.get());
         }
         if (evalComptimeFlag("no_alloc") && binary->op == '+') {
             if (isStringType(evaluateExprType(binary->lhs.get())) || isStringType(evaluateExprType(binary->rhs.get()))) {
@@ -3958,8 +4084,12 @@ void SemanticAnalyzer::analyzeList(ListExpr& list)
             if (elem.intBits != type.intBits) elem.intBits = std::max({ 32, elem.intBits, type.intBits });
         } else if (elem.kind == SymbolKind::Int && type.kind == SymbolKind::Float) {
             elem = type;
+        } else if (elem.kind == SymbolKind::Float && type.kind == SymbolKind::Float && elem.pointerLevel == 0 && type.pointerLevel == 0) {
+            elem.floatBits = std::max(elem.floatBits, type.floatBits);
         }
     }
+    elem.isConst = false;
+    elem.isReadonly = false;
     list.type.typeParams.push_back(elem);
     for (const auto& element : list.elements) expectType(list, elem, element.get());
 }

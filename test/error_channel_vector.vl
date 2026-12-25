@@ -1,0 +1,4 @@
+func main() {
+    let ch: channel<vector<int>>;
+    println(ch.len());
+}

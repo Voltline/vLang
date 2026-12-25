@@ -153,5 +153,104 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# bindgen：生成的顶层声明全部带 pub，可直接作为模块导入
+bg_ok=1
+BG_DIR="$OUT_DIR/bindgen"; mkdir -p "$BG_DIR"
+cat > "$BG_DIR/demo.h" <<'EOF'
+#define DEMO_MAX 42
+typedef enum { DEMO_A = 0, DEMO_B = 1 } DemoKind;
+typedef struct __attribute__((packed)) { unsigned char tag; unsigned int len; } DemoHdr;
+typedef union { int i; float f; } DemoVal;
+int demo_add(int a, int b);
+EOF
+./vlangc bindgen "$BG_DIR/demo.h" -o "$BG_DIR/demo.vl" || bg_ok=0
+grep -q "^pub const DEMO_MAX: i64 = 42;" "$BG_DIR/demo.vl" || bg_ok=0
+grep -q "^pub enum DemoKind : i32" "$BG_DIR/demo.vl" || bg_ok=0
+grep -q "^pub @packed$" "$BG_DIR/demo.vl" || bg_ok=0
+grep -q "^pub union DemoVal" "$BG_DIR/demo.vl" || bg_ok=0
+grep -q '^pub extern "C" func demo_add(' "$BG_DIR/demo.vl" || bg_ok=0
+cat > "$BG_DIR/use_demo.vl" <<'EOF'
+import demo;
+func main() {
+    let h = demo.DemoHdr(tag: 1, len: 2);
+    let v = demo.DemoVal(i: int(demo.DEMO_MAX));
+    let k = demo.DemoKind.DEMO_B;
+    println(h.tag, v.i, int(k));
+}
+EOF
+./vlangc --check "$BG_DIR/use_demo.vl" > "$BG_DIR/check.out" 2>&1 || bg_ok=0
+! grep -q "warning:" "$BG_DIR/check.out" || bg_ok=0
+if [ $bg_ok -eq 1 ]; then
+    echo "[PASS] vlangc bindgen pub"
+    PASS=$((PASS + 1))
+else
+    echo "[FAIL] vlangc bindgen pub"; cat "$BG_DIR/demo.vl" "$BG_DIR/check.out" 2>/dev/null
+    FAIL=$((FAIL + 1))
+fi
+
+# vlangc test 自动将 . 加入模块搜索路径（子目录测试可直接 import 根目录下的模块）
+tpath_ok=1
+TP_DIR="$OUT_DIR/tpath"; mkdir -p "$TP_DIR/pkg" "$TP_DIR/tests"
+cat > "$TP_DIR/pkg/util.vl" <<'EOF'
+pub func double(x: int) -> int { return x * 2; }
+EOF
+cat > "$TP_DIR/tests/util_test.vl" <<'EOF'
+import testing;
+import pkg.util;
+func test_double() -> error { return testing.equal(util.double(21), 42, "double"); }
+EOF
+(cd "$TP_DIR" && "$OLDPWD/vlangc" test tests) > "$TP_DIR/out.txt" 2>&1 || tpath_ok=0
+grep -q "^ok   tests/util_test.vl test_double" "$TP_DIR/out.txt" || tpath_ok=0
+if [ $tpath_ok -eq 1 ]; then
+    echo "[PASS] vlangc test 自动 -I ."
+    PASS=$((PASS + 1))
+else
+    echo "[FAIL] vlangc test 自动 -I ."; cat "$TP_DIR/out.txt"
+    FAIL=$((FAIL + 1))
+fi
+
+# L10 常量移位越界/负数警告 + New-4 for-in 字面量不分配堆 vector
+warn_ok=1
+cat > "$OUT_DIR/shift_warn.vl" <<'EOF'
+func main() {
+    let a = 1 << 32;
+    let b = 1 >> -1;
+    let c: i64 = 1;
+    let d = c << 64;
+    let e = 1;
+    e <<= 32;
+    println(a, b, d, e);
+}
+EOF
+./vlangc --check "$OUT_DIR/shift_warn.vl" > "$OUT_DIR/shift_warn.out" 2>&1 || warn_ok=0
+[ "$(grep -c "超出类型位宽" "$OUT_DIR/shift_warn.out")" -eq 4 ] || warn_ok=0
+cat > "$OUT_DIR/shift_ok.vl" <<'EOF'
+func main() {
+    let a: i64 = 1;
+    let b: u8 = 1;
+    let c = (a << 33) + (b << 24);
+    println(c);
+}
+EOF
+./vlangc --check -Werror "$OUT_DIR/shift_ok.vl" > "$OUT_DIR/shift_ok.out" 2>&1 || warn_ok=0
+cat > "$OUT_DIR/forin_noalloc.vl" <<'EOF'
+func main() -> int {
+    let s = 0;
+    for d in [1, -1, 16, -16] { s += d; }
+    return s;
+}
+EOF
+./vlangc --no-alloc -emit-ir "$OUT_DIR/forin_noalloc.vl" -o "$OUT_DIR/forin_noalloc.ll" > "$OUT_DIR/forin_noalloc.out" 2>&1 || warn_ok=0
+! grep -q "call .*@vlang_vector_" "$OUT_DIR/forin_noalloc.ll" || warn_ok=0
+grep -q "\.forin\.lit" "$OUT_DIR/forin_noalloc.ll" || warn_ok=0
+if [ $warn_ok -eq 1 ]; then
+    echo "[PASS] 移位警告与 for-in 零堆分配"
+    PASS=$((PASS + 1))
+else
+    echo "[FAIL] 移位警告与 for-in 零堆分配"
+    cat "$OUT_DIR/shift_warn.out" "$OUT_DIR/shift_ok.out" "$OUT_DIR/forin_noalloc.out" 2>/dev/null
+    FAIL=$((FAIL + 1))
+fi
+
 echo "结果: $PASS 通过, $FAIL 失败 (共 $((PASS + FAIL)) 个)"
 [ "$FAIL" -eq 0 ]

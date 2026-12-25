@@ -1,0 +1,9 @@
+// New-3: \a, \b, \f, \v escape sequences in char, string, and f-string literals
+
+func main() {
+    println(int('\a'), int('\b'), int('\f'), int('\v'));
+    let s = "\a\b\f\v";
+    println(s.len(), int(s[0]), int(s[1]), int(s[2]), int(s[3]));
+    let fs = f"\a\b\f\v{1}";
+    println(fs.len(), int(fs[0]), int(fs[1]), int(fs[2]), int(fs[3]), int(fs[4]));
+}

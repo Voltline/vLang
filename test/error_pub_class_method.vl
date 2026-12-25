@@ -1,0 +1,7 @@
+class Greeter {
+    pub func hello() -> int {
+        return 1;
+    }
+}
+
+func main() {}

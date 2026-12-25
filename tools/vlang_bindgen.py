@@ -24,7 +24,7 @@ VLANG_KEYWORDS: Set[str] = {
     "break", "continue", "true", "false", "enum", "import", "select", "match",
     "case", "default", "vector", "map", "deque", "queue", "channel", "span",
     "rawptr", "unsafe", "asm", "spawn", "in", "weak", "defer", "sizeof",
-    "alignof", "offsetof", "try", "as", "type",
+    "alignof", "offsetof", "try", "as", "type", "pub",
 }
 
 
@@ -241,7 +241,7 @@ class BindgenState:
                 expr = clean_int_macro_expr(val)
                 if expr is not None and name not in self.emitted_consts:
                     self.emitted_consts.add(name)
-                    self.consts_out.append(f"const {sanitize_ident(name)}: i64 = {expr};")
+                    self.consts_out.append(f"pub const {sanitize_ident(name)}: i64 = {expr};")
 
         # 去掉所有预处理指令行，准备解析 C 声明
         no_pp_lines = [ln for ln in joined.splitlines() if not re.match(r"^\s*#", ln)]
@@ -295,18 +295,19 @@ class BindgenState:
                 self.known_enums.add(name)
                 if tag and alias and tag != alias:
                     self.typedefs[tag] = alias
-                self.enums_out.append(f"enum {name} : i32 {{\n" + ",\n".join(variants) + "\n}")
+                self.enums_out.append(f"pub enum {name} : i32 {{\n" + ",\n".join(variants) + "\n}")
 
-        # 4. 提取 struct / typedef struct
+        # 4. 提取 struct / union（含 typedef struct / typedef union）
         struct_pat = re.compile(
-            r"(typedef\s+)?struct\s*(?:__attribute__\s*\(\([^)]*\)\)\s*)?([A-Za-z_]\w*)?\s*\{([^{}]*)\}\s*(__attribute__\s*\(\([^)]*\)\))?\s*([A-Za-z_]\w*)?\s*;",
+            r"(typedef\s+)?(struct|union)\s*(?:__attribute__\s*\(\([^)]*\)\)\s*)?([A-Za-z_]\w*)?\s*\{([^{}]*)\}\s*(__attribute__\s*\(\([^)]*\)\))?\s*([A-Za-z_]\w*)?\s*;",
             re.S,
         )
         for m in struct_pat.finditer(body):
             full = m.group(0)
-            tag = m.group(2)
-            fields_raw = m.group(3)
-            alias = m.group(5)
+            kind = m.group(2)
+            tag = m.group(3)
+            fields_raw = m.group(4)
+            alias = m.group(6)
             name = alias or tag
             if not name or name in self.emitted_structs:
                 continue
@@ -351,8 +352,8 @@ class BindgenState:
                 field_lines.append(f"    let {fname}: {ftype};")
             if ok and field_lines:
                 self.emitted_structs.add(name)
-                prefix = "@packed\n" if packed else ""
-                self.structs_out.append(f"{prefix}struct {name} {{\n" + "\n".join(field_lines) + "\n}")
+                prefix = "pub @packed\n" if (packed and kind == "struct") else "pub "
+                self.structs_out.append(f"{prefix}{kind} {name} {{\n" + "\n".join(field_lines) + "\n}")
 
         # 5. 移除 struct/enum/union 花括号块与函数体，再提取顶层函数原型
         stripped = self._strip_brace_blocks(body)
@@ -381,7 +382,7 @@ class BindgenState:
             plist = ", ".join(params_out)
             if is_variadic:
                 plist = (plist + ", ...") if plist else "..."
-            self.funcs_out.append(f'extern "C" func {sanitize_ident(fn_name)}({plist}) -> {ret_type};')
+            self.funcs_out.append(f'pub extern "C" func {sanitize_ident(fn_name)}({plist}) -> {ret_type};')
 
     def _strip_brace_blocks(self, text: str) -> str:
         out: List[str] = []

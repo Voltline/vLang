@@ -19,3 +19,6 @@ func call(a: int,
 @if (os == "vos") {
 func onlyVos(){}
 }
+enum Op:u8 { Add, Sub }
+struct Bank { let accounts:readonly[16]int; }
+func sci() -> f64 { return 1e+2+1.5e-3+2E10+.5e2+1.e-2; }

@@ -1,0 +1,48 @@
+// L1: generic type inference inspects return types of function and lambda arguments
+
+func map_vec<T, U>(xs: vector<T>, f: func(T) -> U) -> vector<U> {
+    let out: vector<U>;
+    for x in xs {
+        out.push(f(x));
+    }
+    return out;
+}
+
+func apply0<R>(f: func() -> R) -> R {
+    return f();
+}
+
+func word_len(s: string) -> int {
+    return s.len();
+}
+
+func try_map_first<T, U>(xs: vector<T>, f: func(T) -> (U, error)) -> (U, error) {
+    return f(xs[0]);
+}
+
+func main() {
+    let words = ["a", "bb", "ccc"];
+    let lens1 = map_vec(words, func(w: string) -> int { return w.len(); });
+    let lens2 = map_vec(words, word_len);
+    let tagged = map_vec(lens1, func(n: int) -> string { return f"#{n}"; });
+    let msg = apply0(func() -> string { return "inferred"; });
+    let first, err = try_map_first(words, func(w: string) -> (int, error) { return w.len() * 10, nil; });
+    println(lens1[0], lens1[1], lens1[2], lens2[2], tagged[1], msg, first, err == nil);
+
+    // S1 positive: mutex-wrapped containers and unsafe channel<vector<int>> are still allowed
+    let safe_ch = channel<mutex<vector<int>>>(1);
+    let box: mutex<vector<int>>;
+    box.lock();
+    box.get().push(42);
+    box.unlock();
+    safe_ch.send(box);
+    let got = safe_ch.recv();
+    got.lock();
+    println(got.get()[0]);
+    got.unlock();
+    unsafe {
+        let uch = channel<vector<int>>(1);
+        uch.send([9]);
+        println(uch.recv()[0]);
+    }
+}

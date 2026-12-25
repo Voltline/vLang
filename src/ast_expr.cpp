@@ -97,13 +97,19 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
 
     // ===== 比较运算 =====
     auto& b = ctx.builder;
-    if (isFuncValueType(evaluateExprType(lhs.get())) && isFuncValueType(evaluateExprType(rhs.get()))) {
+    const TypeInfo lhsType = evaluateExprType(lhs.get());
+    const TypeInfo rhsType = evaluateExprType(rhs.get());
+    if (isFuncValueType(lhsType) && isFuncValueType(rhsType)) {
         reportError("函数值只能与 nil 比较");
         return nullptr;
     }
-    llvm::Value* lhsVal = lhs->codeGen(ctx);
+    const bool doubleCmp = !isStringType(lhsType) && !isStringType(rhsType)
+        && (isDoubleType(lhsType) || isDoubleType(rhsType));
+    llvm::Value* lhsVal = (doubleCmp && isPromotableToDouble(lhs.get()))
+        ? emitExprAsDouble(lhs.get(), ctx) : lhs->codeGen(ctx);
     lhsVal = stabilize(lhsVal, lhs.get(), mayRunCode(rhs.get()), ctx);
-    llvm::Value* rhsVal = rhs->codeGen(ctx);
+    llvm::Value* rhsVal = (doubleCmp && isPromotableToDouble(rhs.get()))
+        ? emitExprAsDouble(rhs.get(), ctx) : rhs->codeGen(ctx);
     if (!lhsVal || !rhsVal) {
         reportError("布尔表达式左右子表达式生成失败");
         return nullptr;
@@ -114,7 +120,7 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
     const bool isEq = symbol == "==", isNe = symbol == "!=";
 
     // 字符串按内容比较
-    const bool lhsString = isStringType(evaluateExprType(lhs.get())), rhsString = isStringType(evaluateExprType(rhs.get()));
+    const bool lhsString = isStringType(lhsType), rhsString = isStringType(rhsType);
     if (lhsString || rhsString) {
         if (lhsString != rhsString) {
             reportError("字符串只能与字符串比较");
@@ -138,8 +144,6 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
         return nullptr;
     }
 
-    const TypeInfo lhsType = evaluateExprType(lhs.get());
-    const TypeInfo rhsType = evaluateExprType(rhs.get());
     if (lhsTy->isFloatingPointTy() || rhsTy->isFloatingPointTy()) {
         TypeInfo ftype{ SymbolKind::Float, {}, 0, true };
         ftype.floatBits = (lhsTy->isDoubleTy() || rhsTy->isDoubleTy()) ? 64 : 32;
@@ -346,15 +350,19 @@ void BinaryExpr::print(int indent) const
 llvm::Value* BinaryExpr::codeGen(CodeGenContext& ctx) const
 {
     if (overload) return overload->codeGen(ctx);
-    llvm::Value* lhsVal = lhs->codeGen(ctx);
+    const TypeInfo lhsType = evaluateExprType(lhs.get());
+    const TypeInfo rhsType = evaluateExprType(rhs.get());
+    const bool doubleOp = !isStringType(lhsType) && !isStringType(rhsType)
+        && (isDoubleType(lhsType) || isDoubleType(rhsType));
+    llvm::Value* lhsVal = (doubleOp && isPromotableToDouble(lhs.get()))
+        ? emitExprAsDouble(lhs.get(), ctx) : lhs->codeGen(ctx);
     lhsVal = stabilize(lhsVal, lhs.get(), mayRunCode(rhs.get()), ctx);
-    llvm::Value* rhsVal = rhs->codeGen(ctx);
+    llvm::Value* rhsVal = (doubleOp && isPromotableToDouble(rhs.get()))
+        ? emitExprAsDouble(rhs.get(), ctx) : rhs->codeGen(ctx);
     if (!lhsVal || !rhsVal) {
         reportError("二元运算的子表达式生成失败");
         return nullptr;
     }
-    const TypeInfo lhsType = evaluateExprType(lhs.get());
-    const TypeInfo rhsType = evaluateExprType(rhs.get());
     if (isFuncValueType(lhsType) || isFuncValueType(rhsType)) {
         reportError("函数值不支持算术运算");
         return nullptr;
@@ -579,8 +587,8 @@ static llvm::Value* emitContainerMethod(const MethodCallExpr& call, const TypeIn
 
     // 求值元素并取得其所有权，交给容器
     auto ownedElement = [&](size_t i) -> llvm::Value* {
-        llvm::Value* val = arg(i)->codeGen(ctx);
-        return takeOwned(convertValue(call, arg(i), val, elem, ctx), elem, ctx);
+        llvm::Value* val = emitConvertedValue(call, arg(i), elem, ctx);
+        return val ? takeOwned(val, elem, ctx) : nullptr;
     };
     auto spill = [&](llvm::Value* val) {
         llvm::AllocaInst* tmp = createEntryAlloca(ctx, val->getType(), "arg.tmp");
@@ -610,7 +618,7 @@ static llvm::Value* emitContainerMethod(const MethodCallExpr& call, const TypeIn
         llvm::Value* count = castValueToType(arg(0)->codeGen(ctx), b.getInt64Ty(), ctx);
         llvm::Value* fillPtr = llvm::ConstantPointerNull::get(b.getPtrTy());
         if (argCount == 2) {
-            llvm::Value* val = convertValue(call, arg(1), arg(1)->codeGen(ctx), elem, ctx);
+            llvm::Value* val = emitConvertedValue(call, arg(1), elem, ctx);
             if (!val) return nullptr;
             fillPtr = spill(val);
         }
@@ -777,8 +785,9 @@ static llvm::Value* emitSyncMethod(const MethodCallExpr& call, const TypeInfo& t
             llvm::Value* slot = kind == "mutex" ? rt("vlang_mutex_value", { obj })
                                                 : rt("vlang_rwlock_value", { obj, b.getInt32(name == "set") });
             if (name == "get") return loadValue(slot, valueType, ctx);
-            llvm::Value* v = arg(0)->codeGen(ctx);
-            v = takeOwned(convertValue(call, arg(0), v, valueType, ctx), valueType, ctx);
+            llvm::Value* v = emitConvertedValue(call, arg(0), valueType, ctx);
+            if (!v) return nullptr;
+            v = takeOwned(v, valueType, ctx);
             if (!v) return nullptr;
             emitReplace(slot, v, valueType, nullptr, ctx);
             return b.getInt32(0);
@@ -994,7 +1003,7 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
             return ld;
         }
         if (m == "write" || m == "volatile_write") {
-            llvm::Value* v = convertValue(*this, args->args[0].get(), args->args[0]->codeGen(ctx), elem, ctx);
+            llvm::Value* v = emitConvertedValue(*this, args->args[0].get(), elem, ctx);
             if (!v) return nullptr;
             auto* st = b.CreateStore(v, p);
             if (m == "volatile_write") st->setVolatile(true);
@@ -1115,7 +1124,7 @@ llvm::Value* emitSpanBulk(const MethodCallExpr& call, const TypeInfo& type, llvm
     if (m == "fill") {
         TypeInfo target = elem;
         target.isReadonly = false;
-        llvm::Value* v = convertValue(call, call.args->args[0].get(), call.args->args[0]->codeGen(ctx), target, ctx);
+        llvm::Value* v = emitConvertedValue(call, call.args->args[0].get(), target, ctx);
         if (!v) return nullptr;
         if (dl.getTypeAllocSize(elemTy) == 1) {
             b.CreateMemSet(ptr, b.CreateBitCast(v, b.getInt8Ty()), len, llvm::MaybeAlign(1));
@@ -1224,9 +1233,9 @@ llvm::Value* StructInitExpr::codeGen(CodeGenContext& ctx) const
         for (const auto& [fn, fexpr] : fields) {
             auto fit = std::find_if(variant.fields.begin(), variant.fields.end(), [&](const auto& f) { return f.first == fn; });
             if (fit == variant.fields.end()) { reportError("枚举变体不存在字段：" + fn); return nullptr; }
-            llvm::Value* raw = fexpr->codeGen(ctx);
+            llvm::Value* raw = emitConvertedValue(*fexpr, fexpr.get(), fit->second, ctx);
             if (!raw) return nullptr;
-            llvm::Value* val = takeOwned(convertValue(*fexpr, fexpr.get(), raw, fit->second, ctx), fit->second, ctx);
+            llvm::Value* val = takeOwned(raw, fit->second, ctx);
             if (!val) return nullptr;
             llvm::Value* fptr = ctx.builder.CreateStructGEP(variant.payloadStructTy, payloadPtr,
                                                             static_cast<unsigned>(fit - variant.fields.begin()), fn + ".ptr");
@@ -1254,9 +1263,9 @@ llvm::Value* StructInitExpr::codeGen(CodeGenContext& ctx) const
             reportError("结构体 " + sname + " 中不存在字段：" + fn);
             return nullptr;
         }
-        llvm::Value* raw = fexpr->codeGen(ctx);
+        llvm::Value* raw = emitConvertedValue(*fexpr, fexpr.get(), fit->second, ctx);
         if (!raw) return nullptr;
-        llvm::Value* val = takeOwned(convertValue(*fexpr, fexpr.get(), raw, fit->second, ctx), fit->second, ctx);
+        llvm::Value* val = takeOwned(raw, fit->second, ctx);
         if (!val) return nullptr;
         llvm::Value* fptr = isUnion
             ? static_cast<llvm::Value*>(slot)
@@ -1300,11 +1309,9 @@ void CastExpr::print(int indent) const
 llvm::Value* CastExpr::codeGen(CodeGenContext& ctx) const
 {
     if (!value) return nullptr;
-    // f64(3.141592653589793) 直接以完整 double 精度生成
-    if (auto* fnum = dynamic_cast<const FloatNumberExpr*>(value.get())) {
-        if ((targetType.kind == SymbolKind::Float || targetType.isFloat) && targetType.pointerLevel == 0 && targetType.floatBits == 64) {
-            return llvm::ConstantFP::get(llvm::Type::getDoubleTy(ctx.context), fnum->value);
-        }
+    // f64(3.141592653589793) / f64(0.1 + 0.2) 直接以完整 double 精度生成
+    if (isDoubleType(targetType) && isPromotableToDouble(value.get())) {
+        return emitExprAsDouble(value.get(), ctx);
     }
     llvm::Value* src = value->codeGen(ctx);
     if (!src) return nullptr;
@@ -1469,7 +1476,7 @@ llvm::Value* ContainerInitExpr::codeGen(CodeGenContext& ctx) const
         if (argCount == 1) {
             container = b.CreateCall(ctx.module.getFunction(prefix + "create_n"), { elemType, count }, "container.new");
         } else {
-            llvm::Value* fillVal = convertValue(*this, args->args[1].get(), args->args[1]->codeGen(ctx), elem, ctx);
+            llvm::Value* fillVal = emitConvertedValue(*this, args->args[1].get(), elem, ctx);
             if (!fillVal) return nullptr;
             llvm::AllocaInst* tmp = createEntryAlloca(ctx, fillVal->getType(), "fill.tmp");
             b.CreateStore(fillVal, tmp);

@@ -191,6 +191,8 @@ int runTests(const std::string& vlangc, const std::vector<std::string>& args)
         const fs::path binary = tmpDir / (file.stem().string() + "_" + std::to_string(passed + failed));
         std::vector<std::string> build{ vlangc, "--test-harness", file.string(), "-o", binary.string() };
         build.insert(build.end(), passthrough.begin(), passthrough.end());
+        build.push_back("-I");
+        build.push_back(".");
         Outcome compiled = capture(build, 600);
         if (compiled.status != 0) {
             std::cout << "FAIL " << shown << "（编译失败）\n" << indent(compiled.output);

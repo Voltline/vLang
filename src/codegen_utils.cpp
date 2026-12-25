@@ -2030,6 +2030,86 @@ llvm::Value* convertValue(const ASTNode& node, const Expr* expr, llvm::Value* va
                           expr != nullptr, val, type, ctx);
 }
 
+bool isDoubleType(const TypeInfo& type)
+{
+    return isFloatType(type) && type.pointerLevel == 0 && type.floatBits == 64;
+}
+
+bool isPromotableToDouble(const Expr* expr)
+{
+    if (!expr) return false;
+    if (auto* ref = dynamic_cast<const ExprRef*>(expr)) return isPromotableToDouble(ref->target);
+    if (dynamic_cast<const FloatNumberExpr*>(expr)) return true;
+    if (auto* u = dynamic_cast<const UnaryExpr*>(expr)) {
+        if (u->overload || (u->op != '+' && u->op != '-')) return false;
+        return isPromotableToDouble(u->rhs.get());
+    }
+    if (auto* b = dynamic_cast<const BinaryExpr*>(expr)) {
+        if (b->overload) return false;
+        if (b->op != '+' && b->op != '-' && b->op != '*' && b->op != '/') return false;
+        const TypeInfo lt = evaluateExprType(b->lhs.get());
+        const TypeInfo rt = evaluateExprType(b->rhs.get());
+        const bool lFloat = isFloatType(lt) && lt.pointerLevel == 0;
+        const bool rFloat = isFloatType(rt) && rt.pointerLevel == 0;
+        if (!lFloat && !rFloat) return false;
+        auto okSide = [](const Expr* side, const TypeInfo& t) {
+            if (t.pointerLevel != 0) return false;
+            if (isFloatType(t)) return t.floatBits == 64 || isPromotableToDouble(side);
+            return t.kind == SymbolKind::Int || t.kind == SymbolKind::Enum;
+        };
+        if (!okSide(b->lhs.get(), lt) || !okSide(b->rhs.get(), rt)) return false;
+        return isPromotableToDouble(b->lhs.get()) || isPromotableToDouble(b->rhs.get());
+    }
+    return false;
+}
+
+llvm::Value* emitExprAsDouble(const Expr* expr, CodeGenContext& ctx)
+{
+    if (!expr) return nullptr;
+    if (auto* ref = dynamic_cast<const ExprRef*>(expr)) return emitExprAsDouble(ref->target, ctx);
+    if (auto* fnum = dynamic_cast<const FloatNumberExpr*>(expr)) {
+        return llvm::ConstantFP::get(llvm::Type::getDoubleTy(ctx.context), fnum->value);
+    }
+    if (auto* u = dynamic_cast<const UnaryExpr*>(expr)) {
+        llvm::Value* v = emitExprAsDouble(u->rhs.get(), ctx);
+        if (!v) return nullptr;
+        return u->op == '+' ? v : ctx.builder.CreateFNeg(v);
+    }
+    if (auto* b = dynamic_cast<const BinaryExpr*>(expr)) {
+        TypeInfo doubleType{ SymbolKind::Float, {}, 0, true };
+        doubleType.floatBits = 64;
+        auto emitSide = [&](const Expr* side, const TypeInfo& sideType) -> llvm::Value* {
+            llvm::Value* v = isPromotableToDouble(side) ? emitExprAsDouble(side, ctx) : side->codeGen(ctx);
+            if (!v) return nullptr;
+            return castTypedValue(v, sideType, doubleType, ctx);
+        };
+        const TypeInfo lt = evaluateExprType(b->lhs.get());
+        const TypeInfo rt = evaluateExprType(b->rhs.get());
+        llvm::Value* lv = emitSide(b->lhs.get(), lt);
+        lv = stabilize(lv, b->lhs.get(), mayRunCode(b->rhs.get()), ctx);
+        llvm::Value* rv = emitSide(b->rhs.get(), rt);
+        if (!lv || !rv) return nullptr;
+        switch (b->op) {
+        case '+': return ctx.builder.CreateFAdd(lv, rv, "fadd");
+        case '-': return ctx.builder.CreateFSub(lv, rv, "fsub");
+        case '*': return ctx.builder.CreateFMul(lv, rv, "fmul");
+        case '/': return ctx.builder.CreateFDiv(lv, rv, "fdiv");
+        }
+    }
+    llvm::Value* v = expr->codeGen(ctx);
+    if (!v) return nullptr;
+    TypeInfo doubleType{ SymbolKind::Float, {}, 0, true };
+    doubleType.floatBits = 64;
+    return castTypedValue(v, evaluateExprType(expr), doubleType, ctx);
+}
+
+llvm::Value* emitConvertedValue(const ASTNode& node, const Expr* expr, const TypeInfo& type, CodeGenContext& ctx)
+{
+    if (isDoubleType(type) && isPromotableToDouble(expr)) return emitExprAsDouble(expr, ctx);
+    llvm::Value* val = expr->codeGen(ctx);
+    return val ? convertValue(node, expr, val, type, ctx) : nullptr;
+}
+
 llvm::Value* convertValue(const ASTNode& node, const TypeInfo& source, llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx)
 {
     return convertChecked(node, source, val && llvm::isa<llvm::ConstantPointerNull>(val), true, val, type, ctx);
@@ -2325,10 +2405,8 @@ bool emitArguments(const ASTNode& node, const ArgList* args, const std::vector<T
     }
     for (size_t i = 0; i < count; ++i) {
         const Expr* expr = args->args[i].get();
-        llvm::Value* val = expr->codeGen(ctx);
-        if (!val) return false;
         const TypeInfo& type = paramTypes[i];
-        val = convertValue(node, expr, val, type, ctx);
+        llvm::Value* val = emitConvertedValue(node, expr, type, ctx);
         if (!val) return false;
         // 形参是借用的：被调函数执行用户代码时可能释放实参的持有者，因此不稳定的引用要先持有一份
         bool laterMayRun = runsUserCode && ownsResource(type);
@@ -2366,12 +2444,13 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
                     }
                 }
             }
-            llvm::Value* val = expr->codeGen(ctx);
-            if (!val) return nullptr;
+            llvm::Value* val = nullptr;
             if (i < function->paramTypes.size()) {
-                val = convertValue(node, expr, val, function->paramTypes[i], ctx);
+                val = emitConvertedValue(node, expr, function->paramTypes[i], ctx);
                 if (!val) return nullptr;
             } else {
+                val = expr->codeGen(ctx);
+                if (!val) return nullptr;
                 // C 可变参数默认提升：float -> double，窄整数 -> i32，string -> char*
                 TypeInfo argTy = evaluateExprType(expr);
                 if (isStringType(argTy)) val = stringData(val, ctx);
@@ -2485,15 +2564,15 @@ void emitReturn(const ASTNode& node, const Expr* value, CodeGenContext& ctx)
         return;
     }
     if (value) {
-        llvm::Value* val = value->codeGen(ctx);
-        if (!val) return;
         if (ctx.retAlloca) {
             const TypeInfo& type = ctx.returnType;
-            val = convertValue(node, value, val, type, ctx);
+            llvm::Value* val = emitConvertedValue(node, value, type, ctx);
             if (!val) return;
             // 返回本函数拥有的变量：直接移出，避免复制
             if (!moveLocal(value, val, type, ctx)) val = takeOwned(val, type, ctx);
             ctx.builder.CreateStore(val, ctx.retAlloca);
+        } else {
+            if (!value->codeGen(ctx)) return;
         }
     } else if (ctx.retAlloca && ownsResource(ctx.returnType)) {
         emitDefaultInit(ctx.retAlloca, ctx.returnType, ctx); // 未写 return：容器也要是可用的空容器

@@ -1,0 +1,47 @@
+// New-1: const first element in list literal + New-4: for-in over list literal avoids heap vector
+
+const A = 5;
+
+func main() {
+    for t in [A, 7] { println(t); }
+    let v = [A, 7];
+    for t in v { println(t); }
+    let w: vector<int> = [A, 7];
+    for t in w { println(t); }
+
+    // Multi-declare with const element
+    let mx, my = A, 7;
+    println(mx, my);
+
+    // New-4: zero heap allocations when iterating over a constant list literal
+    let before = total_allocs();
+    let sum = 0;
+    for (let i = 0; i < 100; i += 1) {
+        for d in [1, -1, 16, -16] {
+            sum += d + i;
+        }
+    }
+    let after = total_allocs();
+    println(sum, after - before);
+
+    // Runtime-valued list literal in for-in also avoids heap vector allocation
+    let r1 = 10;
+    let r2 = 20;
+    let r3 = 30;
+    let before2 = total_allocs();
+    let rsum = 0;
+    for (let i = 0; i < 50; i += 1) {
+        for x in [r1, r2, r3] {
+            rsum += x;
+        }
+    }
+    let after2 = total_allocs();
+    println(rsum, after2 - before2);
+
+    // Managed (ref-counted) elements in for-in list literal work cleanly
+    let joined = "";
+    for s in ["hi", "ok"] {
+        joined += s;
+    }
+    println(joined);
+}

@@ -1,0 +1,4 @@
+func main() {
+    let ch = channel<map<string, int>>(2);
+    println(ch.len());
+}

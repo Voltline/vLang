@@ -95,6 +95,7 @@ private:
     void analyzeSyncMethod(MethodCallExpr& call, const TypeInfo& type);
     bool isShareable(const TypeInfo& type, std::string& why);
     bool isShareableClass(const std::string& className, std::string& why);
+    bool containsMutableContainer(const TypeInfo& type, std::string& found);
     std::unordered_map<std::string, std::pair<bool, std::string>> shareableClasses; // 类名 → (可共享, 原因)
     // ===== 泛型 =====
     // 一个泛型函数的实例：重新解析模板的源码得到，在带类型别名的作用域中分析

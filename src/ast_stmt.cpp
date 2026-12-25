@@ -38,8 +38,9 @@ llvm::Value* DeclareStmt::codeGen(CodeGenContext& ctx) const
 
     llvm::Value* init = nullptr;
     if (expr) {
-        init = takeOwned(convertValue(*this, expr.get(), expr->codeGen(ctx), type, ctx), type, ctx);
+        init = emitConvertedValue(*this, expr.get(), type, ctx);
         if (!init) return nullptr;
+        init = takeOwned(init, type, ctx);
     }
     llvm::AllocaInst* alloca = createEntryAlloca(ctx, valueType, name->ident);
     if (init) ctx.builder.CreateStore(init, alloca);
@@ -63,6 +64,9 @@ void AssignStmt::print(int indent) const
 
 llvm::Value* AssignStmt::codeGen(CodeGenContext& ctx) const
 {
+    if (auto* id = dynamic_cast<const IdentExpr*>(name.get()); id && id->ident == "_") {
+        return expr->codeGen(ctx);
+    }
     if (overload && dynamic_cast<const ArraySubscriptExpr*>(name.get())) {
         return overload->codeGen(ctx); // x[i] = v → x.operator[]=(i, v)；复合赋值的值是 compoundValue
     }
@@ -79,7 +83,8 @@ llvm::Value* AssignStmt::codeGen(CodeGenContext& ctx) const
         return val;
     }
     const TypeInfo type = evaluateExprType(name.get());
-    llvm::Value* rhs = expr->codeGen(ctx);
+    llvm::Value* rhs = (isDoubleType(type) && isPromotableToDouble(expr.get()))
+        ? emitExprAsDouble(expr.get(), ctx) : expr->codeGen(ctx);
     if (!rhs) {
         reportError("赋值右侧表达式生成失败");
         return nullptr;
@@ -489,6 +494,25 @@ static llvm::AllocaInst* holdValue(const Expr* expr, const TypeInfo& type, CodeG
     return slot;
 }
 
+// 纯编译期标量常量表达式（不含控制流与副作用），用于 for-in 字面量放入常量全局数组
+static bool isPureScalarConstExpr(const Expr* expr)
+{
+    if (!expr) return false;
+    if (auto* ref = dynamic_cast<const ExprRef*>(expr)) return isPureScalarConstExpr(ref->target);
+    if (dynamic_cast<const NumberExpr*>(expr) || dynamic_cast<const FloatNumberExpr*>(expr)) return true;
+    if (auto* id = dynamic_cast<const IdentExpr*>(expr)) {
+        const SymbolInfo* sym = identSymbol(id);
+        return sym && sym->isConst && sym->hasConstValue && sym->kind != SymbolKind::String;
+    }
+    if (auto* mem = dynamic_cast<const MemberAccessExpr*>(expr)) {
+        return mem->symbol && mem->symbol->isConst && mem->symbol->hasConstValue && mem->symbol->kind != SymbolKind::String;
+    }
+    if (auto* u = dynamic_cast<const UnaryExpr*>(expr)) {
+        return !u->overload && (u->op == '+' || u->op == '-' || u->op == '~') && isPureScalarConstExpr(u->rhs.get());
+    }
+    return false;
+}
+
 llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
 {
     ensureContainerRuntimeDeclared(ctx);
@@ -499,8 +523,44 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
     auto* afterBlock = llvm::BasicBlock::Create(ctx.context, "forin.after", function);
 
     ctx.pushCleanupScope();
-    llvm::AllocaInst* source = holdValue(iterable.get(), iterableType, ctx);
-    if (!source) return nullptr;
+    llvm::AllocaInst* source = nullptr;
+    llvm::Value* arrayPtr = nullptr;
+    llvm::Type* arrayTy = nullptr;
+    if (iterableType.kind == SymbolKind::Array && !ownsResource(elemType)) {
+        if (auto* list = dynamic_cast<const ListExpr*>(iterable.get()); list && !list->elements.empty()) {
+            bool allConst = true;
+            for (const auto& e : list->elements) {
+                if (!isPureScalarConstExpr(e.get())) { allConst = false; break; }
+            }
+            if (allConst) {
+                std::vector<llvm::Constant*> consts;
+                consts.reserve(list->elements.size());
+                for (const auto& e : list->elements) {
+                    llvm::Value* v = emitConvertedValue(*e, e.get(), elemType, ctx);
+                    auto* c = llvm::dyn_cast_or_null<llvm::Constant>(v);
+                    if (!c) { allConst = false; break; }
+                    consts.push_back(c);
+                }
+                if (allConst) {
+                    auto* llvmArrTy = llvm::cast<llvm::ArrayType>(typeInfoToLLVMValueType(iterableType, ctx.context));
+                    auto* init = llvm::ConstantArray::get(llvmArrTy, consts);
+                    auto* gv = new llvm::GlobalVariable(ctx.module, llvmArrTy, true,
+                                                        llvm::GlobalValue::PrivateLinkage, init, ".forin.lit");
+                    gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+                    arrayPtr = gv;
+                    arrayTy = llvmArrTy;
+                }
+            }
+        }
+    }
+    if (!arrayPtr) {
+        source = holdValue(iterable.get(), iterableType, ctx);
+        if (!source) return nullptr;
+        if (iterableType.kind == SymbolKind::Array) {
+            arrayPtr = source;
+            arrayTy = source->getAllocatedType();
+        }
+    }
     flushTemps(ctx);
     llvm::AllocaInst* val = createEntryAlloca(ctx, typeInfoToLLVMValueType(elemType, ctx.context), valName);
     loopBodyScope->lookupLocal(valName)->addr = val;
@@ -510,7 +570,7 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
     b.CreateBr(condBlock);
 
     b.SetInsertPoint(condBlock);
-    llvm::Value* held = b.CreateLoad(source->getAllocatedType(), source);
+    llvm::Value* held = arrayPtr ? nullptr : b.CreateLoad(source->getAllocatedType(), source);
     llvm::Value* index = b.CreateLoad(b.getInt64Ty(), position);
     const bool isChannel = iterableType.kind == SymbolKind::Channel;
     llvm::Value* more = nullptr;
@@ -521,7 +581,7 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
     } else if (iterableType.kind == SymbolKind::Map) {
         key = b.CreateCall(runtimeFn(ctx, "vlang_map_next", b.getPtrTy(), { b.getPtrTy(), b.getPtrTy() }), { held, position }, "map.key");
         more = b.CreateIsNotNull(key);
-    } else if (iterableType.kind == SymbolKind::Array) {
+    } else if (arrayPtr) {
         llvm::Value* length = b.getInt64(iterableType.dims.empty() ? 0 : static_cast<uint64_t>(iterableType.dims[0]));
         more = b.CreateICmpSLT(index, length);
     } else if (isSpanType(iterableType)) {
@@ -544,8 +604,8 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
                 elem = loadValue(key, elemType, ctx);
             } else {
                 b.CreateStore(b.CreateAdd(index, b.getInt64(1)), position);
-                if (iterableType.kind == SymbolKind::Array) {
-                    llvm::Value* elemPtr = b.CreateGEP(source->getAllocatedType(), source, { b.getInt64(0), index }, "arr.for.elem");
+                if (arrayPtr) {
+                    llvm::Value* elemPtr = b.CreateGEP(arrayTy, arrayPtr, { b.getInt64(0), index }, "arr.for.elem");
                     elem = loadValue(elemPtr, elemType, ctx);
                 } else if (isSpanType(iterableType)) {
                     llvm::Value* spPtr = b.CreateExtractValue(held, 0, "span.ptr");
@@ -790,9 +850,9 @@ llvm::Value* SelectStmt::codeGen(CodeGenContext& ctx) const
         TypeInfo elem = containerElemType(c.channelTypeInfo);
         buffers[i] = createEntryAlloca(ctx, typeInfoToLLVMValueType(elem, ctx.context), "select.elem");
         if (c.kind == SelectCaseKind::Send) {
-            llvm::Value* val = c.sendValue->codeGen(ctx);
-            val = takeOwned(convertValue(*this, c.sendValue.get(), val, elem, ctx), elem, ctx);
+            llvm::Value* val = emitConvertedValue(*this, c.sendValue.get(), elem, ctx);
             if (!val) return nullptr;
+            val = takeOwned(val, elem, ctx);
             b.CreateStore(val, buffers[i]);
             bindVariable(buffers[i], elem, ctx); // 未发送的值随作用域释放
         }

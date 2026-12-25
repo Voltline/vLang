@@ -1,0 +1,7 @@
+pair:single
+err:one
+pair:multi
+pair:assign
+pair:let_one
+ch_empty: true
+leaked: 0

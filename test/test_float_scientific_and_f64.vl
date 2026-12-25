@@ -1,0 +1,49 @@
+// Scientific notation float literals & L5 untyped float constant / f64 expression precision
+
+const PI = 3.141592653589793;
+const TAU = PI * 2.0;
+const CONST_SUM = 0.1 + 0.2;
+const EXPLICIT_F32: f32 = 3.141592653589793;
+
+func take_f64(x: f64) -> f64 {
+    return x;
+}
+
+func make_sum() -> f64 {
+    return 0.1 + 0.2;
+}
+
+func main() {
+    // Scientific notation literals & hex disambiguation
+    let s1: f64 = 1e5;
+    let s2: f64 = 1.5e-3;
+    let s3: f64 = 2E+10;
+    let s4: f64 = .5e2;
+    let s5: f64 = 1.e-2;
+    let s6: f64 = 1E2;
+    let hex = 0x1e;
+    let hex_add = 0x1e + 2;
+    println(f"{s1:.1f} {s2:.4f} {s3:.0f} {s4:.1f} {s5:.2f} {s6:.1f} {hex} {hex_add}");
+
+    // Untyped float constants preserve f64 precision
+    const LOCAL_PI = 3.141592653589793;
+    let p1: f64 = PI;
+    let p2: f64 = LOCAL_PI;
+    let f32_as_f64: f64 = EXPLICIT_F32;
+    println(f"{p1:.15f} {TAU:.15f} {p2:.15f}");
+    println(f"{CONST_SUM:.17f} {f32_as_f64 != PI}");
+
+    // Untyped float literal expressions preserve f64 precision
+    let b: f64 = 0.1 + 0.2;
+    let neg: f64 = -0.1;
+    let two: f64 = 2.0;
+    let prod = two * 0.1;
+    let prod2 = (0.1 + 0.2) * two;
+    let acc: f64 = 0.2;
+    acc += 0.1;
+    let eq_ok = (neg == -0.1) && (b == 0.1 + 0.2) && (prod == 0.2);
+    let arr: [2]f64 = [0.1 + 0.2, -0.1];
+    println(f"{b:.17f} {neg:.17f} {prod:.17f} {prod2:.17f}");
+    println(f"{acc:.17f} {take_f64(0.1 + 0.2):.17f} {make_sum():.17f} {f64(0.1 + 0.2):.17f}");
+    println(f"{arr[0]:.17f} {arr[1]:.17f} {eq_ok}");
+}

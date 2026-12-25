@@ -173,6 +173,11 @@ void emitReplace(llvm::Value* addr, llvm::Value* ownedVal, const TypeInfo& type,
 // 把 val 转换为目标类型；不兼容时报告错误并返回 nullptr。expr 为 val 的来源，可为 nullptr
 llvm::Value* convertValue(const ASTNode& node, const Expr* expr, llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx);
 llvm::Value* convertValue(const ASTNode& node, const TypeInfo& source, llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx);
+// 未定型浮点字面量/表达式在 f64 目标或 f64 运算中保持双精度
+bool isDoubleType(const TypeInfo& type);
+bool isPromotableToDouble(const Expr* expr);
+llvm::Value* emitExprAsDouble(const Expr* expr, CodeGenContext& ctx);
+llvm::Value* emitConvertedValue(const ASTNode& node, const Expr* expr, const TypeInfo& type, CodeGenContext& ctx);
 
 // ===== 左值 =====
 SymbolInfo* identSymbol(const IdentExpr* ident);

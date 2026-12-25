@@ -202,9 +202,9 @@ llvm::Value* ListExpr::codeGen(CodeGenContext& ctx) const
         llvm::AllocaInst* arrSlot = createEntryAlloca(ctx, arrTy, "arr.lit");
         emitDefaultInit(arrSlot, type, ctx, false);
         for (size_t i = 0; i < elements.size(); ++i) {
-            llvm::Value* val = elements[i]->codeGen(ctx);
-            val = takeOwned(convertValue(*elements[i], elements[i].get(), val, elem, ctx), elem, ctx);
+            llvm::Value* val = emitConvertedValue(*elements[i], elements[i].get(), elem, ctx);
             if (!val) return nullptr;
+            val = takeOwned(val, elem, ctx);
             llvm::Value* elemPtr = ctx.builder.CreateGEP(arrTy, arrSlot,
                 { ctx.builder.getInt64(0), ctx.builder.getInt64(static_cast<uint64_t>(i)) }, "arr.lit.elem");
             ctx.builder.CreateStore(val, elemPtr);
@@ -218,9 +218,9 @@ llvm::Value* ListExpr::codeGen(CodeGenContext& ctx) const
     }
     llvm::Value* list = trackOwned(createContainer(type, ctx), type, ctx);
     for (const auto& element : elements) {
-        llvm::Value* val = element->codeGen(ctx);
-        val = takeOwned(convertValue(*element, element.get(), val, elem, ctx), elem, ctx);
+        llvm::Value* val = emitConvertedValue(*element, element.get(), elem, ctx);
         if (!val) return nullptr;
+        val = takeOwned(val, elem, ctx);
         llvm::AllocaInst* slot = createEntryAlloca(ctx, val->getType(), "list.elem");
         ctx.builder.CreateStore(val, slot);
         ctx.builder.CreateCall(ctx.module.getFunction("vlang_vector_push"), { list, slot });

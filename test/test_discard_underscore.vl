@@ -1,0 +1,36 @@
+// New-2: standalone `_ = expr;` and all-discard `let _, _ = f();`
+
+func pair(tag: string) -> (int, string) {
+    println("pair:" + tag);
+    return 1, tag;
+}
+
+func may_fail(tag: string) -> error {
+    println("err:" + tag);
+    return error("ignored");
+}
+
+func make_str(s: string) -> string {
+    return s + "!";
+}
+
+func main() {
+    let x = 42;
+    _ = x;
+    _ = pair("single");
+    _ = may_fail("one");
+    let _, _ = pair("multi");
+    _, _ = pair("assign");
+    let _ = pair("let_one");
+
+    let ch = channel<int>(1);
+    ch.send(99);
+    let _, _ = ch.recv();
+    println("ch_empty:", ch.empty());
+
+    let before = live_objects();
+    for (let i = 0; i < 10; i += 1) {
+        _ = make_str("temp");
+    }
+    println("leaked:", live_objects() - before);
+}

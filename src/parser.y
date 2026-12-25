@@ -681,6 +681,12 @@ interface_body:
         $$ = $1;
         $$->methods.push_back(std::unique_ptr<InterfaceMethod>($2));
     }
+    | interface_body PUB interface_method
+    {
+        reportErrorAt("语法分析", @2.first_line, @2.first_column, "接口方法不需要 pub；接口对外可见时，其方法自动可见");
+        $$ = $1;
+        $$->methods.push_back(std::unique_ptr<InterfaceMethod>($3));
+    }
     ;
 
 interface_method:
@@ -775,6 +781,31 @@ class_member
         $$ = new ClassMemberAggregate();
         $2->isOverride = true;
         $$->methods.push_back(std::unique_ptr<MethodDecl>($2));
+    }
+    | PUB method_decl
+    {
+        reportErrorAt("语法分析", @1.first_line, @1.first_column, "类方法不需要 pub；类或 struct 对外可见时，其成员自动可见");
+        $$ = new ClassMemberAggregate();
+        $$->methods.push_back(std::unique_ptr<MethodDecl>($2));
+    }
+    | PUB OVERRIDE method_decl
+    {
+        reportErrorAt("语法分析", @1.first_line, @1.first_column, "类方法不需要 pub；类或 struct 对外可见时，其成员自动可见");
+        $$ = new ClassMemberAggregate();
+        $3->isOverride = true;
+        $$->methods.push_back(std::unique_ptr<MethodDecl>($3));
+    }
+    | PUB field_decl SEMICOLON
+    {
+        reportErrorAt("语法分析", @1.first_line, @1.first_column, "类字段不需要 pub；类或 struct 对外可见时，其成员自动可见");
+        $$ = new ClassMemberAggregate();
+        $$->fields.push_back(std::unique_ptr<FieldDecl>($2));
+    }
+    | PUB ctor_decl
+    {
+        reportErrorAt("语法分析", @1.first_line, @1.first_column, "构造函数不需要 pub；类对外可见时，其成员自动可见");
+        $$ = new ClassMemberAggregate();
+        $$->ctors.push_back(std::unique_ptr<CtorDecl>($2));
     }
     | ctor_decl
     {
