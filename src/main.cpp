@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -31,6 +32,7 @@
 #include "debuginfo.h"
 #include "testrunner.h"
 #include "incremental.h"
+#include "lsp.h"
 #include <llvm/IR/Verifier.h>
 #include "errorReporter.h"
 #include "os_module.h"
@@ -175,9 +177,24 @@ void printVersion()
               << "Target: " << llvm::sys::getDefaultTargetTriple() << "\n";
 }
 
+} // namespace
+std::map<std::string, std::string> gSourceOverlay;
+namespace {
+
 // 解析一个源文件，失败时返回空指针（错误已报告）
 std::unique_ptr<Program> parseFile(const std::string& path)
 {
+    // 编辑器里尚未保存的内容优先
+    if (auto it = gSourceOverlay.find(std::filesystem::weakly_canonical(path).string()); it != gSourceOverlay.end()) {
+        rootProgram = nullptr;
+        addBuiltinSource(path, it->second.c_str());
+        scanText(it->second.c_str());
+        yyparse();
+        std::unique_ptr<Program> program(rootProgram);
+        rootProgram = nullptr;
+        if (!program) hasError = true;
+        return program;
+    }
     FILE* input = fopen(path.c_str(), "r");
     if (!input) {
         std::cerr << "无法打开输入文件: " << path << "\n";
@@ -327,6 +344,44 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
 
 } // namespace
 
+// 工具（LSP）用：按命令行编译时的步骤解析并分析 path（可以来自 gSourceOverlay），不生成代码
+std::unique_ptr<Program> analyzeForTools(const std::string& path, SemanticAnalyzer& analyzer,
+                                         const std::vector<std::filesystem::path>& extraIncludeDirs)
+{
+    resetComptimeEnv();
+    setComptimeTargetTriple(llvm::sys::getDefaultTargetTriple());
+    setComptimeFlag("debug", false);
+    setComptimeFlag("freestanding", false);
+    setComptimeFlag("no_alloc", false);
+    std::unique_ptr<Program> program = parseFile(path);
+    std::vector<std::filesystem::path> includeDirs = extraIncludeDirs;
+    if (const char* vlangPath = std::getenv("VLANG_PATH")) {
+        std::stringstream paths(vlangPath);
+        std::string dir;
+        while (std::getline(paths, dir, ':')) if (!dir.empty()) includeDirs.push_back(dir);
+    }
+    if (program) loadModules(*program, path, includeDirs);
+    if (program && usesPrelude) {
+        if (auto prelude = parsePrelude()) program->modules.insert(program->modules.begin(), std::move(prelude));
+    }
+    if (program) analyzer.analyze(*program);
+    // 有些类型错误要到代码生成时才报告：语义分析没有错误时也生成一遍 IR（不调用后端），诊断与编译时一致
+    if (program && !hasError) {
+        static llvm::LLVMContext context; // 子进程用完即退出，不必回收
+        static llvm::IRBuilder<> builder(context);
+        static llvm::Module module("lsp", context);
+#if LLVM_VERSION_MAJOR >= 21
+        module.setTargetTriple(llvm::Triple(llvm::sys::getDefaultTargetTriple()));
+#else
+        module.setTargetTriple(llvm::sys::getDefaultTargetTriple());
+#endif
+        module.setDataLayout("e-i64:64-i128:128-n32:64-S128");
+        static CodeGenContext ctx{ context, module, builder };
+        program->codeGen(ctx);
+    }
+    return program;
+}
+
 // 重新解析某个文件中的一段源码（泛型实例化）；节点的行列号和文件与原文一致
 std::unique_ptr<Program> parseSnippet(int fileId, const std::string& text)
 {
@@ -418,6 +473,9 @@ int main(int argc, const char* argv[])
         std::vector<std::string> bgArgs{ pyBin, scriptPath };
         for (int j = i + 1; j < argc; ++j) bgArgs.push_back(argv[j]);
         return runProcess(bgArgs, false);
+    }
+    if (i < argc && std::string(argv[i]) == "lsp") {
+        return runLanguageServer(std::vector<std::string>(argv + i + 1, argv + argc), VLANGC_VERSION);
     }
     if (i < argc && std::string(argv[i]) == "test") {
         std::vector<std::string> testArgs(argv + i + 1, argv + argc);

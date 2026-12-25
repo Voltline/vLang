@@ -1,0 +1,18 @@
+// LSP 测试样例：test/lsp/client.py 按行列号查询这里的名字
+import modules.vis.a.shapes;
+
+class Counter {
+    let count: int;
+    Counter() { this.count = 0; }
+    func bump(by: int) -> int { this.count = this.count + by; return this.count; }
+}
+
+func twice(x: int) -> int { return x * 2; }
+
+func main() {
+    let c = new Counter();
+    let n = twice(c.bump(3));
+    let p = shapes.make(n);
+    let wrong: int = "text";
+    println(p.x, "é", n);
+}

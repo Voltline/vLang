@@ -1710,6 +1710,13 @@ expr:
         std::unique_ptr<ArgList> args($3);
         if (auto* ident = dynamic_cast<IdentExpr*>($1); ident && ident->ident != "this") {
             $$ = makeCall(@2, new std::string(ident->ident), args.release());
+            if (auto* call = dynamic_cast<FuncCallExpr*>($$)) {
+                /* 名字本身的位置（工具按它查找名字） */
+                call->name->lineno = ident->lineno;
+                call->name->column = ident->column;
+                call->name->endLine = ident->endLine;
+                call->name->endColumn = ident->endColumn;
+            }
             delete $1;
         } else if (auto* member = dynamic_cast<MemberAccessExpr*>($1)) {
             $$ = new MethodCallExpr(std::move(member->target), std::move(member->member), std::move(args));

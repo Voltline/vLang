@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <string>
 
 struct ASTNode;
@@ -50,3 +51,14 @@ std::string sourceFileName(int fileId);
 
 // Levenshtein 编辑距离（供语义分析拼写纠错使用）
 int editDistance(const std::string& a, const std::string& b);
+
+// 工具（LSP）用：设置后诊断不再打印，改为交给 sink
+struct Diagnostic {
+    std::string file;
+    std::string severity; // error / warning / note
+    std::string category;
+    int line = 0, column = 0, endLine = 0, endColumn = 0; // 从 1 开始，按字节；endColumn 含该列
+    std::string message;
+    std::string fixit;
+};
+void setDiagnosticSink(std::function<void(const Diagnostic&)> sink);

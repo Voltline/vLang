@@ -4,6 +4,13 @@
 #include <set>
 #include <string>
 #include <vector>
+struct ASTNode;
+struct TypeInfo;
+// 工具（LSP）用：非空时语义分析把解析过的名字（IdentExpr、MemberAccessExpr、MethodCallExpr）依次记在这里
+extern std::vector<const ASTNode*>* gToolRefs;
+// 内置类型（vector、map、string……）的方法名
+std::vector<std::string> builtinMethodNames(const TypeInfo& type);
+#include <vector>
 #include <unordered_map>
 #include "symbol.h"
 #include "ast.h"

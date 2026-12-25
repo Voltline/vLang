@@ -101,10 +101,16 @@ void printContexts()
     }
 }
 
+std::function<void(const Diagnostic&)> gSink;
+
 void printMessage(int fileId, const char* severityText, const char* severityColor,
                   const std::string& category, int lineno, int column, int endLine, int endCol,
                   const std::string& msg, const std::string& fixit)
 {
+    if (gSink) {
+        gSink(Diagnostic{ sourceFile(fileId).name, severityText, category, lineno, column, endLine, endCol, msg, fixit });
+        return;
+    }
     const SourceFile& file = sourceFile(fileId);
     const int safeLine = std::max(lineno, 1);
     const int safeCol = std::max(column, 1);
@@ -144,6 +150,7 @@ int errorCount = 0;
 int warningCount = 0;
 
 void setColorMode(ColorMode mode) { gColorMode = mode; }
+void setDiagnosticSink(std::function<void(const Diagnostic&)> sink) { gSink = std::move(sink); }
 void setErrorLimit(int limit) { gErrorLimit = limit; gLimitNotified = false; }
 void setWarningsAsErrors(bool enable) { gWarningsAsErrors = enable; }
 void setSuppressWarnings(bool enable) { gSuppressWarnings = enable; }

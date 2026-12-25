@@ -564,6 +564,23 @@ syntax on
 
 vOS ships it with its built-in Vim.
 
+### Language server
+
+`vlangc lsp [-I dir...]` is a language server (LSP over stdio). It reports the same diagnostics as the compiler while you type. It also gives hover (types of variables, signatures of functions and methods), go to definition (also into imported modules), document symbols, and completion after `module.` and `value.` (fields, methods and the built-in container methods), plus keywords and top-level names. Each analysis runs the compiler's front end in a child process, on the unsaved text of every open file, so a crash in the front end never takes the server down. Extra module directories can also come from `initializationOptions.includeDirs`.
+
+Neovim (0.11+):
+
+```lua
+vim.lsp.config('vlang', { cmd = { 'vlangc', 'lsp' }, filetypes = { 'vlang' }, root_markers = { '.git' } })
+vim.lsp.enable('vlang')
+```
+
+Vim with [vim-lsp](https://github.com/prabirshrestha/vim-lsp):
+
+```vim
+au User lsp_setup call lsp#register_server({'name': 'vlang', 'cmd': {_ -> ['vlangc', 'lsp']}, 'allowlist': ['vlang']})
+```
+
 ## License
 
 MIT License.

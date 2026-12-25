@@ -135,5 +135,14 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# 语言服务器：诊断、悬停、跳转到定义、文档符号、补全，以及语法错误时不退出
+if python3 test/lsp/client.py ./vlangc test/lsp/sample.vl > "$OUT_DIR/lsp.out" 2>&1; then
+    echo "[PASS] vlangc lsp"
+    PASS=$((PASS + 1))
+else
+    echo "[FAIL] vlangc lsp"; cat "$OUT_DIR/lsp.out"
+    FAIL=$((FAIL + 1))
+fi
+
 echo "结果: $PASS 通过, $FAIL 失败 (共 $((PASS + FAIL)) 个)"
 [ "$FAIL" -eq 0 ]

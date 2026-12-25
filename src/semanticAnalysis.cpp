@@ -2308,8 +2308,11 @@ static std::string bestSuggestion(const std::string& target, const std::vector<s
     return best;
 }
 
+std::vector<const ASTNode*>* gToolRefs = nullptr;
+
 void SemanticAnalyzer::analyzeIdent(IdentExpr& ident)
 {
+    if (gToolRefs) gToolRefs->push_back(&ident);
     ident.symbol = currentScope->lookup(ident.ident);
     if (!ident.symbol) {
         if (ident.ident.empty()) {
@@ -2687,6 +2690,7 @@ void SemanticAnalyzer::analyzeAddrOf(FuncCallExpr& call)
 
 void SemanticAnalyzer::analyzeCall(FuncCallExpr& call)
 {
+    if (gToolRefs) gToolRefs->push_back(call.name.get());
     const std::string& name = call.name->ident;
     call.name->scope = currentScope;
     SymbolInfo* function = currentScope->lookup(name);
@@ -3159,6 +3163,16 @@ static const std::map<std::string, std::pair<size_t, size_t>>* builtinMethods(Sy
     }
 }
 
+std::vector<std::string> builtinMethodNames(const TypeInfo& type)
+{
+    std::vector<std::string> names;
+    std::string typeName;
+    if (const auto* methods = type.pointerLevel == 0 ? builtinMethods(type.kind, typeName) : nullptr) {
+        for (const auto& [name, arity] : *methods) names.push_back(name);
+    }
+    return names;
+}
+
 // 同步类型的方法：参数个数、参数类型，以及 atomic 的内存序
 void SemanticAnalyzer::analyzeSyncMethod(MethodCallExpr& call, const TypeInfo& type)
 {
@@ -3259,6 +3273,7 @@ void SemanticAnalyzer::analyzeSyncMethod(MethodCallExpr& call, const TypeInfo& t
 
 void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
 {
+    if (gToolRefs) gToolRefs->push_back(&call);
     const std::string name = call.method->ident;
     // 模块中的函数或枚举转换（如 std.rand()、utils.trim(s)、os.Kind(2)）
     if (SymbolInfo* function = moduleMember(call.target.get(), name); function && isGenericFunc(function)) {
@@ -3840,6 +3855,7 @@ void SemanticAnalyzer::analyzeList(ListExpr& list)
 
 void SemanticAnalyzer::analyzeMemberAccess(MemberAccessExpr& member)
 {
+    if (gToolRefs) gToolRefs->push_back(&member);
     const std::string& name = member.member->ident;
     auto resolveEnumVariant = [&](const SymbolInfo* enumSym) -> bool {
         auto eit = enumVariantSymbols.find(enumSym->className);
