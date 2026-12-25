@@ -98,5 +98,23 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# vlangfmt：样例的格式化结果固定；所有测试源码格式化两次结果相同（幂等），且格式化不改变词法单元（vlangfmt 自检）
+fmt_ok=1
+[ -x ./vlangfmt ] || make vlangfmt >/dev/null 2>&1
+./vlangfmt test/fmt/messy.vl | cmp -s - test/fmt/messy.formatted || fmt_ok=0
+./vlangfmt test/fmt/messy.formatted | cmp -s - test/fmt/messy.formatted || fmt_ok=0
+for f in test/*.vl test/*/*.vl; do
+    case "$f" in test/error_format_unclosed.vl|test/fmt/*) continue ;; esac
+    ./vlangfmt "$f" > "$OUT_DIR/fmt1.vl" 2>/dev/null || { fmt_ok=0; echo "  vlangfmt 失败: $f"; continue; }
+    ./vlangfmt "$OUT_DIR/fmt1.vl" | cmp -s - "$OUT_DIR/fmt1.vl" || { fmt_ok=0; echo "  vlangfmt 不幂等: $f"; }
+done
+if [ $fmt_ok -eq 1 ]; then
+    echo "[PASS] vlangfmt"
+    PASS=$((PASS + 1))
+else
+    echo "[FAIL] vlangfmt"
+    FAIL=$((FAIL + 1))
+fi
+
 echo "结果: $PASS 通过, $FAIL 失败 (共 $((PASS + FAIL)) 个)"
 [ "$FAIL" -eq 0 ]

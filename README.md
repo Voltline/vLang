@@ -521,6 +521,16 @@ func test_shout() -> error {
 
 The built-in `testing` module has `expect(ok, what)`, `equal(got, want, what)`, `ok(err, what)` and `fail(what)`; each returns an `error` (or `nil`), so they compose with `try`. Options: `-run TEXT` runs only tests whose name contains TEXT, `-v` also shows the output of passing tests, `-timeout SECONDS` (default 60) limits each test, and `-I`, `-D`, `-g`, `-O` are passed to the compiler. The output lists `ok` or `FAIL` per test with the failing test's output and error, and the exit status is 1 when any test fails.
 
+### Formatting
+
+`vlangfmt` formats vLang source: 4-space indentation by brackets, one space around binary operators and after commas, `f(x)` / `if (x)` / `x[i]` / `vector<int>` spacing, at most one blank line, no trailing whitespace. It keeps your line breaks and comments, keeps continuation lines aligned inside parentheses, and never wraps lines. After formatting it re-reads the result and refuses to write it unless the tokens are exactly the same as before, so formatting cannot change a program.
+
+```sh
+vlangfmt file.vl            # print the formatted file
+vlangfmt -w src/            # rewrite every .vl under src/ in place
+vlangfmt --check .          # list unformatted files, exit 1 if any (for CI)
+```
+
 ### Debugging
 
 `vlangc -g app.vl -o app` adds DWARF debug information, so gdb (also on vOS) and lldb can set breakpoints on vLang functions and lines, step, and print parameters and local variables:

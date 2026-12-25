@@ -45,6 +45,7 @@ lexer.cpp
 output
 .DS_Store
 vlangc
+vlangfmt
 test_vector_class
 test_pointer
 test_spawn_bin

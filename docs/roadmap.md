@@ -185,7 +185,7 @@ Vitra 和系统组件需要的能力分散在各个阶段里，第六节专门�
 - DWARF 调试信息（`-g`），可以在 vOS 上用 gdb 调试 vLang 程序。（已完成，2026-12-25：函数、行号、参数与局部变量，类型按 ABI 描述；在 vOS riscv64 上用 gdb 验证过断点、回溯、`finish`、`info locals`。）
 - `pub` 可见性，`import` 采用包路径。（已完成，2026-12-25：顶层声明默认只在本模块可见，写 `pub` 才能被导入方使用，类成员不受影响；过渡期内违反是警告，下一轮改为错误。模块按完整路径区分，`import a.b as c;` 解决末段同名，搜索路径加上 `VLANG_PATH` 与 `<prefix>/lib/vlang`。没有引入包清单。）
 - 模块接口元数据和增量编译。
-- `vlangc test`、`vlangfmt`、LSP，后者复用现有的诊断引擎。（`vlangc test` 已完成，2026-12-25：测试是 `*_test.vl` 中的 `func test_名字() -> error`，每个测试单独一个进程，支持 `-run`、`-v`、`-timeout`；内置 `testing` 模块提供检查函数。）
+- `vlangc test`、`vlangfmt`、LSP，后者复用现有的诊断引擎。（`vlangc test` 已完成，2026-12-25：测试是 `*_test.vl` 中的 `func test_名字() -> error`，每个测试单独一个进程，支持 `-run`、`-v`、`-timeout`；内置 `testing` 模块提供检查函数。`vlangfmt` 已完成，2026-12-25：基于词法单元，保留换行与注释，只统一缩进、空格与空行，不折行；输出重新分词后必须与输入一致。）
 
 ### Phase 8：在 vOS 上推广
 - 用 vLang 重写和新增 vOS 用户态工具，替换一部分 BusyBox 工具。

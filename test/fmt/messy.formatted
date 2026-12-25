@@ -1,0 +1,20 @@
+// vlangfmt 样例：格式化后应与 messy.formatted 相同
+import testing;
+pub struct Grid<T> { let cells: vector<T>; let w: int;
+    operator [](i: int) -> T { return this.cells[i]; }
+}
+
+func area(w: int, h: int) -> int {
+    let table: [2]int = [w, h];
+    let fs: vector<func(int) -> int> = [func(x: int) -> int { return -x * 2; }];
+    if (w > 0 && h > 0) { return table[0] * table[1]; }   // trailing comment
+    let total = w +
+        h;
+    println(f"{w:5} x {h}", total, fs[0](3));
+    return 0;
+}
+func call(a: int,
+          b: int) -> int { return a + b; }
+@if (os == "vos") {
+    func onlyVos() {}
+}

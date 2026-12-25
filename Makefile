@@ -41,7 +41,7 @@ BASE_CXXFLAGS = -std=c++20 -Wall $(LLVM_CXXFLAGS) -I$(FLEX_INCLUDE) -I$(INCDIR) 
 CXXFLAGS ?= $(BASE_CXXFLAGS)
 
 # 默认目标
-all: vlangc libvlangrt.a libvlangrt-core.a
+all: vlangc vlangfmt libvlangrt.a libvlangrt-core.a
 
 # debug 目标，附加调试和地址消毒器选项
 debug: CXXFLAGS += -g -fsanitize=address -fno-omit-frame-pointer
@@ -57,6 +57,9 @@ AST_OBJS = codegen_utils.o debuginfo.o testrunner.o ast_node.o ast_class.o ast_f
 AST_HEADERS = $(wildcard $(INCDIR)/*.h)
 
 # 链接
+vlangfmt: $(SRCDIR)/vlangfmt.cpp
+	$(CXX) -std=c++20 -O2 -Wall -o vlangfmt $(SRCDIR)/vlangfmt.cpp
+
 vlangc: lexer.o parser.o $(AST_OBJS) symbol.o semanticAnalysis.o errorReporter.o main.o
 	$(CXX) $(CXXFLAGS) $(LLVM_LDFLAGS) $(LLVM_LIBS) -o vlangc lexer.o parser.o $(AST_OBJS) symbol.o semanticAnalysis.o errorReporter.o main.o
 
@@ -161,7 +164,7 @@ runtime-test: rc_test abi_layout_test
 	./abi_layout_test
 
 clean:
-	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc vlangc parser.output libvlangrt.a libvlangrt-core.a rc_test abi_layout_test
+	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc vlangc vlangfmt parser.output libvlangrt.a libvlangrt-core.a rc_test abi_layout_test
 
 # ===== 内存模型基准（bench/*.vl） =====
 bench: vlangc libvlangrt.a
