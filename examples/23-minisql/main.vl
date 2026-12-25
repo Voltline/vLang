@@ -1,0 +1,568 @@
+// minisql: an in-memory SQL subset.
+//   CREATE TABLE t (col INT, col TEXT, ...)
+//   INSERT INTO t VALUES (1, 'x'), (2, 'y')
+//   SELECT cols | * | COUNT(*) | SUM(c) | AVG(c) | MIN(c) | MAX(c)
+//     FROM t [WHERE cond] [GROUP BY col] [ORDER BY col [DESC]] [LIMIT n]
+//   UPDATE t SET col = value [WHERE cond]
+//   DELETE FROM t [WHERE cond]
+// cond: comparisons (= != < <= > >=) joined by AND / OR, with parentheses.
+//   vlangc run main.vl < demo.sql
+
+import os;
+
+enum Cell {
+    Null,
+    Int(v: i64),
+    Text(s: string)
+}
+
+func cell_text(c: Cell) -> string {
+    match c {
+        case Null { return "NULL"; }
+        case Int(v) { return f"{v}"; }
+        case Text(s) { return s; }
+    }
+}
+
+// -1, 0, 1; NULL sorts first; numbers before text
+func cell_cmp(a: Cell, b: Cell) -> int {
+    let ra = rank(a);
+    let rb = rank(b);
+    if (ra != rb) { if (ra < rb) { return -1; } return 1; }
+    match a {
+        case Int(x) {
+            match b {
+                case Int(y) { if (x < y) { return -1; } if (x > y) { return 1; } return 0; }
+                default { return 0; }
+            }
+        }
+        case Text(s) {
+            match b {
+                case Text(t) { if (s < t) { return -1; } if (s > t) { return 1; } return 0; }
+                default { return 0; }
+            }
+        }
+        case Null { return 0; }
+    }
+}
+
+func rank(c: Cell) -> int {
+    match c {
+        case Null { return 0; }
+        case Int(_) { return 1; }
+        case Text(_) { return 2; }
+    }
+}
+
+class Table {
+    let name: string;
+    let cols: vector<string>;
+    let types: vector<string>;
+    let rows: vector<vector<Cell>>;
+    func col(name: string) -> int {
+        for (let i = 0; i < this.cols.len(); i += 1) { if (this.cols[i] == name) { return i; } }
+        return -1;
+    }
+}
+
+// ---------- lexer ----------
+
+enum TokKind { Word, Num, Str, Sym, End }
+
+struct Tok {
+    let kind: TokKind;
+    let text: string;     // words are upper-cased for keywords; `raw` keeps the original
+    let raw: string;
+    let num: i64;
+}
+
+func lex(sql: string) -> (vector<Tok>, error) {
+    let out: vector<Tok>;
+    let i = 0;
+    while (i < sql.len()) {
+        let c = sql[i];
+        if (c == ' ' || c == '\n' || c == '\t' || c == '\r') { i += 1; continue; }
+        let start = i;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+            while (i < sql.len() && (is_alnum(sql[i]) || sql[i] == '_')) { i += 1; }
+            let w = sql.substr(start, i - start);
+            out.push(Tok(kind: TokKind.Word, text: w.to_upper(), raw: w));
+        } else if ((c >= '0' && c <= '9') || (c == '-' && i + 1 < sql.len() && sql[i + 1] >= '0' && sql[i + 1] <= '9')) {
+            i += 1;
+            while (i < sql.len() && sql[i] >= '0' && sql[i] <= '9') { i += 1; }
+            let n = try parse_int(sql.substr(start, i - start));
+            out.push(Tok(kind: TokKind.Num, num: n, text: sql.substr(start, i - start)));
+        } else if (c == '\'') {
+            i += 1;
+            let s = "";
+            while (true) {
+                if (i >= sql.len()) { return out, error("unterminated string literal"); }
+                if (sql[i] == '\'') {
+                    if (i + 1 < sql.len() && sql[i + 1] == '\'') { s = s + "'"; i += 2; continue; }   // '' escapes a quote
+                    break;
+                }
+                s = s + sql.substr(i, 1);
+                i += 1;
+            }
+            i += 1;
+            out.push(Tok(kind: TokKind.Str, text: s));
+        } else {
+            let two = sql.substr(i, 2);
+            if (two == "<=" || two == ">=" || two == "!=" || two == "<>") {
+                if (two == "<>") { two = "!="; }
+                out.push(Tok(kind: TokKind.Sym, text: two));
+                i += 2;
+            } else if ("(),*=<>;".contains(sql.substr(i, 1))) {
+                out.push(Tok(kind: TokKind.Sym, text: sql.substr(i, 1)));
+                i += 1;
+            } else {
+                return out, error(f"unexpected character '{c:c}'");
+            }
+        }
+    }
+    out.push(Tok(kind: TokKind.End));
+    return out, nil;
+}
+
+func is_alnum(c: byte) -> bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
+
+// ---------- WHERE expressions ----------
+
+interface Cond {
+    func test(t: Table, row: vector<Cell>) -> bool;
+}
+
+class Compare implements Cond {
+    let col: int;
+    let op: string;
+    let value: Cell;
+    Compare(col: int, op: string, value: Cell) { this.col = col; this.op = op; this.value = value; }
+    func test(t: Table, row: vector<Cell>) -> bool {
+        let c = cell_cmp(row[this.col], this.value);
+        match this.op {
+            case "=" { return c == 0; }
+            case "!=" { return c != 0; }
+            case "<" { return c < 0; }
+            case "<=" { return c <= 0; }
+            case ">" { return c > 0; }
+            default { return c >= 0; }
+        }
+    }
+}
+
+class Logic implements Cond {
+    let and: bool;
+    let l: Cond;
+    let r: Cond;
+    Logic(and: bool, l: Cond, r: Cond) { this.and = and; this.l = l; this.r = r; }
+    func test(t: Table, row: vector<Cell>) -> bool {
+        if (this.and) { return this.l.test(t, row) && this.r.test(t, row); }
+        return this.l.test(t, row) || this.r.test(t, row);
+    }
+}
+
+class Always implements Cond {
+    func test(t: Table, row: vector<Cell>) -> bool { return true; }
+}
+
+// ---------- parser + executor ----------
+
+class Db {
+    let tables: map<string, Table>;
+}
+
+class Stmt {
+    let toks: vector<Tok>;
+    let pos: int;
+    let db: Db;
+    Stmt(toks: vector<Tok>, db: Db) { this.toks = toks; this.db = db; }
+
+    func peek() -> Tok { return this.toks[this.pos]; }
+    func next() -> Tok { let t = this.toks[this.pos]; this.pos += 1; return t; }
+    func is_kw(w: string) -> bool { let t = this.peek(); return t.kind == TokKind.Word && t.text == w; }
+    func is_sym(s: string) -> bool { let t = this.peek(); return t.kind == TokKind.Sym && t.text == s; }
+    func expect_kw(w: string) -> error {
+        if (!this.is_kw(w)) { return error(f"expected {w} near '{this.peek().text}'"); }
+        this.pos += 1;
+        return nil;
+    }
+    func expect_sym(s: string) -> error {
+        if (!this.is_sym(s)) { return error(f"expected '{s}' near '{this.peek().text}'"); }
+        this.pos += 1;
+        return nil;
+    }
+    func ident() -> (string, error) {
+        let t = this.next();
+        if (t.kind != TokKind.Word) { return "", error(f"expected a name near '{t.text}'"); }
+        return t.raw.to_lower(), nil;
+    }
+    func literal() -> (Cell, error) {
+        let t = this.next();
+        if (t.kind == TokKind.Num) { return Cell.Int(v: t.num), nil; }
+        if (t.kind == TokKind.Str) { return Cell.Text(s: t.text), nil; }
+        if (t.kind == TokKind.Word && t.text == "NULL") { return Cell.Null, nil; }
+        return Cell.Null, error(f"expected a value near '{t.text}'");
+    }
+    func table() -> (Table, error) {
+        let name = try this.ident();
+        if (!this.db.tables.contains(name)) { return nil, error(f"no such table: {name}"); }
+        return this.db.tables[name], nil;
+    }
+
+    func cond(t: Table) -> (Cond, error) {
+        let left = try this.cond_and(t);
+        while (this.is_kw("OR")) {
+            this.pos += 1;
+            left = new Logic(false, left, try this.cond_and(t));
+        }
+        return left, nil;
+    }
+    func cond_and(t: Table) -> (Cond, error) {
+        let left = try this.cond_atom(t);
+        while (this.is_kw("AND")) {
+            this.pos += 1;
+            left = new Logic(true, left, try this.cond_atom(t));
+        }
+        return left, nil;
+    }
+    func cond_atom(t: Table) -> (Cond, error) {
+        if (this.is_sym("(")) {
+            this.pos += 1;
+            let c = try this.cond(t);
+            try this.expect_sym(")");
+            return c, nil;
+        }
+        let name = try this.ident();
+        let col = t.col(name);
+        if (col < 0) { return nil, error(f"no such column: {name}"); }
+        let op = this.next();
+        if (op.kind != TokKind.Sym || !"= != < <= > >=".contains(op.text)) {
+            return nil, error(f"expected a comparison near '{op.text}'");
+        }
+        let v = try this.literal();
+        return new Compare(col, op.text, v), nil;
+    }
+    func where_clause(t: Table) -> (Cond, error) {
+        if (!this.is_kw("WHERE")) { return new Always(), nil; }
+        this.pos += 1;
+        return this.cond(t);
+    }
+
+    func run() -> (string, error) {
+        let t = this.next();
+        if (t.kind != TokKind.Word) { return "", error(f"unexpected '{t.text}'"); }
+        match t.text {
+            case "CREATE" { return this.create(); }
+            case "INSERT" { return this.insert(); }
+            case "SELECT" { return this.select(); }
+            case "UPDATE" { return this.update(); }
+            case "DELETE" { return this.delete_rows(); }
+            default { return "", error(f"unknown statement {t.text}"); }
+        }
+    }
+
+    func create() -> (string, error) {
+        try this.expect_kw("TABLE");
+        let name = try this.ident();
+        if (this.db.tables.contains(name)) { return "", error(f"table {name} already exists"); }
+        let tab = new Table();
+        tab.name = name;
+        try this.expect_sym("(");
+        while (true) {
+            tab.cols.push(try this.ident());
+            let ty = this.next();
+            if (ty.kind != TokKind.Word || (ty.text != "INT" && ty.text != "TEXT")) { return "", error("column type must be INT or TEXT"); }
+            tab.types.push(ty.text);
+            if (this.is_sym(",")) { this.pos += 1; continue; }
+            try this.expect_sym(")");
+            break;
+        }
+        this.db.tables[name] = tab;
+        return f"created {name}", nil;
+    }
+
+    func insert() -> (string, error) {
+        try this.expect_kw("INTO");
+        let tab = try this.table();
+        try this.expect_kw("VALUES");
+        let n = 0;
+        while (true) {
+            try this.expect_sym("(");
+            let row: vector<Cell>;
+            while (true) {
+                let v = try this.literal();
+                let i = row.len();
+                if (i < tab.types.len()) {
+                    let want_int = tab.types[i] == "INT";
+                    if (rank(v) != 0 && (rank(v) == 1) != want_int) {
+                        return "", error(f"column {tab.cols[i]} is {tab.types[i]}, got '{cell_text(v)}'");
+                    }
+                }
+                row.push(v);
+                if (this.is_sym(",")) { this.pos += 1; continue; }
+                break;
+            }
+            try this.expect_sym(")");
+            if (row.len() != tab.cols.len()) { return "", error(f"{tab.name} has {tab.cols.len()} columns, got {row.len()} values"); }
+            tab.rows.push(row);
+            n += 1;
+            if (this.is_sym(",")) { this.pos += 1; continue; }
+            break;
+        }
+        return f"inserted {n}", nil;
+    }
+
+    func update() -> (string, error) {
+        let tab = try this.table();
+        try this.expect_kw("SET");
+        let name = try this.ident();
+        let col = tab.col(name);
+        if (col < 0) { return "", error(f"no such column: {name}"); }
+        try this.expect_sym("=");
+        let v = try this.literal();
+        let c = try this.where_clause(tab);
+        let n = 0;
+        for row in tab.rows {
+            // rows are vectors (references), so changing the copy changes the table
+            if (c.test(tab, row)) { row[col] = v; n += 1; }
+        }
+        return f"updated {n}", nil;
+    }
+
+    func delete_rows() -> (string, error) {
+        try this.expect_kw("FROM");
+        let tab = try this.table();
+        let c = try this.where_clause(tab);
+        let kept: vector<vector<Cell>>;
+        for row in tab.rows { if (!c.test(tab, row)) { kept.push(row); } }
+        let n = tab.rows.len() - kept.len();
+        tab.rows = kept;
+        return f"deleted {n}", nil;
+    }
+
+    func select() -> (string, error) {
+        // select list: remember the raw items, resolve after FROM
+        let items: vector<string>;     // column name, "*", or "FN:col"
+        while (true) {
+            if (this.is_sym("*")) { this.pos += 1; items.push("*"); }
+            else {
+                let w = this.next();
+                if (w.kind != TokKind.Word) { return "", error(f"unexpected '{w.text}' in select list"); }
+                if (this.is_sym("(") && "COUNT SUM AVG MIN MAX".contains(w.text)) {
+                    this.pos += 1;
+                    let arg = "*";
+                    if (this.is_sym("*")) { this.pos += 1; } else { arg = try this.ident(); }
+                    try this.expect_sym(")");
+                    items.push(w.text + ":" + arg);
+                } else {
+                    items.push(w.raw.to_lower());
+                }
+            }
+            if (this.is_sym(",")) { this.pos += 1; continue; }
+            break;
+        }
+        try this.expect_kw("FROM");
+        let tab = try this.table();
+        let c = try this.where_clause(tab);
+        let group = -1;
+        if (this.is_kw("GROUP")) {
+            this.pos += 1;
+            try this.expect_kw("BY");
+            let g = try this.ident();
+            group = tab.col(g);
+            if (group < 0) { return "", error(f"no such column: {g}"); }
+        }
+        let order = "";
+        let desc = false;
+        if (this.is_kw("ORDER")) {
+            this.pos += 1;
+            try this.expect_kw("BY");
+            order = try this.ident();
+            if (this.is_kw("DESC")) { desc = true; this.pos += 1; } else if (this.is_kw("ASC")) { this.pos += 1; }
+        }
+        let limit: i64 = -1;
+        if (this.is_kw("LIMIT")) {
+            this.pos += 1;
+            let n = this.next();
+            if (n.kind != TokKind.Num) { return "", error("LIMIT needs a number"); }
+            limit = n.num;
+        }
+
+        let rows: vector<vector<Cell>>;
+        for r in tab.rows { if (c.test(tab, r)) { rows.push(r); } }
+
+        // expand items into output columns
+        let headers: vector<string>;
+        let has_agg = false;
+        for it in items {
+            if (it == "*") { for cn in tab.cols { headers.push(cn); } }
+            else {
+                if (it.contains(":")) { has_agg = true; }
+                else if (tab.col(it) < 0) { return "", error(f"no such column: {it}"); }
+                headers.push(it);
+            }
+        }
+        for h in headers {
+            if (h.contains(":")) {
+                let arg = h.split(":")[1];
+                if (arg != "*" && tab.col(arg) < 0) { return "", error(f"no such column: {arg}"); }
+            }
+        }
+
+        let out: vector<vector<Cell>>;
+        if (has_agg || group >= 0) {
+            // bucket rows by the group column (one bucket when there is no GROUP BY)
+            let keys: vector<Cell>;
+            let buckets: vector<vector<vector<Cell>>>;
+            for r in rows {
+                let k = Cell.Null;
+                if (group >= 0) { k = r[group]; }
+                let found = -1;
+                for (let i = 0; i < keys.len(); i += 1) { if (cell_cmp(keys[i], k) == 0) { found = i; } }
+                if (found < 0) {
+                    keys.push(k);
+                    let b: vector<vector<Cell>>;
+                    buckets.push(b);
+                    found = keys.len() - 1;
+                }
+                buckets[found].push(r);
+            }
+            if (group < 0 && buckets.empty()) { let b: vector<vector<Cell>>; buckets.push(b); }
+            for b in buckets {
+                let line: vector<Cell>;
+                for h in headers { line.push(try aggregate(tab, b, h)); }
+                out.push(line);
+            }
+        } else {
+            for r in rows {
+                let line: vector<Cell>;
+                for h in headers { line.push(r[tab.col(h)]); }
+                out.push(line);
+            }
+        }
+
+        if (order != "") {
+            let oc = -1;
+            for (let i = 0; i < headers.len(); i += 1) { if (headers[i] == order) { oc = i; } }
+            if (oc < 0) { return "", error(f"ORDER BY {order}: column is not in the result"); }
+            // insertion sort keeps equal rows in their original order
+            for (let i = 1; i < out.len(); i += 1) {
+                let x = out[i];
+                let j = i - 1;
+                while (j >= 0) {
+                    let cmpv = cell_cmp(out[j][oc], x[oc]);
+                    if (desc) { cmpv = -cmpv; }
+                    if (cmpv <= 0) { break; }
+                    out[j + 1] = out[j];
+                    j -= 1;
+                }
+                out[j + 1] = x;
+            }
+        }
+        if (limit >= 0 && i64(out.len()) > limit) { out.resize(int(limit)); }
+        return render(headers, out), nil;
+    }
+}
+
+func aggregate(tab: Table, rows: vector<vector<Cell>>, h: string) -> (Cell, error) {
+    if (!h.contains(":")) {
+        if (rows.empty()) { return Cell.Null, nil; }
+        return rows[0][tab.col(h)], nil;      // the group key (or any row's value)
+    }
+    let parts = h.split(":");
+    let fname = parts[0];
+    if (fname == "COUNT") { return Cell.Int(v: i64(rows.len())), nil; }
+    let col = tab.col(parts[1]);
+    if (tab.types[col] != "INT" && (fname == "SUM" || fname == "AVG")) { return Cell.Null, error(f"{fname} needs an INT column"); }
+    let best = Cell.Null;
+    let sum: i64 = 0;
+    let n = 0;
+    for r in rows {
+        let v = r[col];
+        if (rank(v) == 0) { continue; }
+        match v {
+            case Int(x) { sum += x; }
+            default {}
+        }
+        n += 1;
+        if (rank(best) == 0 || (fname == "MIN" && cell_cmp(v, best) < 0) || (fname == "MAX" && cell_cmp(v, best) > 0)) { best = v; }
+    }
+    if (fname == "SUM") { return Cell.Int(v: sum), nil; }
+    if (fname == "AVG") { if (n == 0) { return Cell.Null, nil; } return Cell.Int(v: sum / i64(n)), nil; }
+    return best, nil;
+}
+
+func render(headers: vector<string>, rows: vector<vector<Cell>>) -> string {
+    let widths = vector<int>(headers.len());
+    let names: vector<string>;
+    for (let i = 0; i < headers.len(); i += 1) {
+        let h = headers[i];
+        if (h.contains(":")) {
+            let p = h.split(":");
+            h = p[0].to_lower() + "(" + p[1] + ")";
+        }
+        names.push(h);
+        widths[i] = h.len();
+    }
+    for r in rows { for (let i = 0; i < r.len(); i += 1) { let n = cell_text(r[i]).len(); if (n > widths[i]) { widths[i] = n; } } }
+    let s = "";
+    let sep = "+";
+    for w in widths { sep = sep + dashes(w + 2) + "+"; }
+    s = s + sep + "\n|";
+    for (let i = 0; i < names.len(); i += 1) { s = s + " " + pad(names[i], widths[i]) + " |"; }
+    s = s + "\n" + sep + "\n";
+    for r in rows {
+        s = s + "|";
+        for (let i = 0; i < r.len(); i += 1) { s = s + " " + pad(cell_text(r[i]), widths[i]) + " |"; }
+        s = s + "\n";
+    }
+    let noun = "rows";
+    if (rows.len() == 1) { noun = "row"; }
+    return s + sep + f"\n({rows.len()} {noun})";
+}
+
+func pad(s: string, w: int) -> string { let r = s; while (r.len() < w) { r = r + " "; } return r; }
+func dashes(n: int) -> string { let r = ""; for (let i = 0; i < n; i += 1) { r = r + "-"; } return r; }
+
+// split a script on ';' outside string literals
+func statements(text: string) -> vector<string> {
+    let out: vector<string>;
+    let cur = "";
+    let quoted = false;
+    for b in text {
+        if (b == '\'') { quoted = !quoted; }
+        if (b == ';' && !quoted) { out.push(cur); cur = ""; continue; }
+        cur = cur + f"{b:c}";
+    }
+    if (cur.trim() != "") { out.push(cur); }
+    return out;
+}
+
+func strip_comments(text: string) -> string {
+    let out = "";
+    for line in text.split("\n") {
+        let t = line.trim();
+        if (t.len() >= 2 && t.substr(0, 2) == "--") { continue; }
+        out = out + line + "\n";
+    }
+    return out;
+}
+
+func main() -> int {
+    let db = new Db();
+    let text, err = os.stdin().read_all();
+    if (err != nil) { eprintln(err); return 1; }
+    for sql in statements(strip_comments(text)) {
+        let q = sql.trim();
+        if (q == "") { continue; }
+        println(f"sql> {q}");
+        let toks, lerr = lex(q);
+        if (lerr != nil) { println("error:", lerr); continue; }
+        let st = new Stmt(toks, db);
+        let out, rerr = st.run();
+        if (rerr == nil && st.peek().kind != TokKind.End) { rerr = error(f"unexpected '{st.peek().raw}' after the statement"); }
+        if (rerr != nil) { println("error:", rerr); continue; }
+        println(out);
+    }
+    return 0;
+}

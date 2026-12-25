@@ -1,0 +1,207 @@
+// Connect Four with bitboards and negamax search (alpha-beta pruning, a
+// transposition table in a map, centre-first move ordering). Two engines of
+// different depth play each other, or you play the engine.
+//   vlangc -O2 main.vl -o c4 && ./c4            engine vs engine
+//   ./c4 play                                    you are X, enter a column 1-7
+
+import os;
+
+const COLS = 7;
+const ROWS = 6;
+const WIN = 1000;
+const H1 = 7;
+
+// Each column uses 7 bits (6 cells + 1 sentinel), so a 7x7 = 49-bit board.
+struct Board {
+    let mine: u64;      // stones of the side to move
+    let all: u64;       // all stones
+    let moves: int;
+
+    func can_play(col: int) -> bool { return this.all & top_mask(col) == 0; }
+    func play(col: int) {
+        this.mine ^= this.all;                                 // switch sides
+        this.all |= this.all + bottom_mask(col);               // drop a stone
+        this.moves += 1;
+    }
+    // would playing `col` win for the side to move?
+    func wins_with(col: int) -> bool {
+        let b = this;
+        let me = b.mine;
+        b.all |= b.all + bottom_mask(col);
+        let placed = me | (b.all ^ this.all);
+        return aligned(placed);
+    }
+    func cell(col: int, row: int) -> int {
+        let bit = u64(1) << u64(col * 7 + row);
+        if (this.all & bit == 0) { return 0; }
+        // the player to move owns `mine`; the first player owns it when an even number of moves was made
+        let first_owns_mine = this.moves % 2 == 0;
+        let is_mine = this.mine & bit != 0;
+        if (is_mine == first_owns_mine) { return 1; }
+        return 2;
+    }
+    func key() -> u64 { return this.mine + this.all; }       // unique per position
+}
+
+func bottom_mask(col: int) -> u64 { return u64(1) << u64(col * 7); }
+func top_mask(col: int) -> u64 { return u64(1) << u64(col * 7 + ROWS - 1); }
+
+func aligned(p: u64) -> bool {
+    // horizontal, vertical and both diagonals: shifts of 7, 1, 6 and 8
+    let shifts: [4]u64 = [7, 1, 6, 8];
+    for s in shifts {
+        let m = p & (p >> s);
+        if (m & (m >> (2 * s)) != 0) { return true; }
+    }
+    return false;
+}
+
+class Engine {
+    let depth: int;
+    let nodes: i64;
+    let table: map<u64, int>;
+    let order: [7]int;
+    Engine(depth: int) {
+        this.depth = depth;
+        this.order = [3, 2, 4, 1, 5, 0, 6];       // centre columns first prune best
+    }
+
+    // score from the point of view of the side to move: above WIN = a forced
+    // win (sooner is bigger), below -WIN = a forced loss, otherwise a heuristic
+    func negamax(b: Board, depth: int, alpha: int, beta: int) -> int {
+        this.nodes += 1;
+        if (b.moves == COLS * ROWS) { return 0; }
+        for c in this.order {
+            if (b.can_play(c) && b.wins_with(c)) { return WIN + COLS * ROWS + 1 - b.moves; }
+        }
+        if (depth == 0) { return heuristic(b); }
+        let k = b.key() * 64 + u64(depth);
+        if (this.table.contains(k)) { return this.table[k]; }
+        let best = -10000;
+        let a = alpha;
+        for c in this.order {
+            if (!b.can_play(c)) { continue; }
+            let next = b;
+            next.play(c);
+            let score = -this.negamax(next, depth - 1, -beta, -a);
+            if (score > best) { best = score; }
+            if (score > a) { a = score; }
+            if (a >= beta) { break; }
+        }
+        if (best > alpha && best < beta) { this.table[k] = best; }   // store exact scores only
+        return best;
+    }
+
+    func choose(b: Board) -> (int, int) {
+        this.table.clear();
+        let best_col = -1;
+        let best = -10000;
+        for c in this.order {
+            if (!b.can_play(c)) { continue; }
+            if (b.wins_with(c)) { return c, WIN + 100; }
+            let next = b;
+            next.play(c);
+            let score = -this.negamax(next, this.depth - 1, -10000, 10000);
+            if (score > best) { best = score; best_col = c; }
+        }
+        return best_col, best;
+    }
+}
+
+// all 42 playable cells
+func board_mask() -> u64 {
+    let m: u64 = 0;
+    for (let c = 0; c < COLS; c += 1) { m |= u64(0x3F) << u64(c * 7); }
+    return m;
+}
+
+// empty cells that would complete four for the owner of `p` (Pascal Pons' trick)
+func winning_cells(p: u64, all: u64) -> u64 {
+    let r = (p << 1) & (p << 2) & (p << 3);                 // vertical
+    let diagonals: [3]u64 = [H1, H1 - 1, H1 + 1];           // horizontal and both diagonals
+    for d in diagonals {
+        let a = (p << d) & (p << (2 * d));
+        r |= a & (p << (3 * d));
+        r |= a & (p >> d);
+        let b = (p >> d) & (p >> (2 * d));
+        r |= b & (p << d);
+        r |= b & (p >> (3 * d));
+    }
+    return r & (board_mask() ^ all);
+}
+
+// at the search horizon: open threats count, the side to move's own count more
+func heuristic(b: Board) -> int {
+    let theirs = b.all ^ b.mine;
+    return 3 * popcount(winning_cells(b.mine, b.all)) - 2 * popcount(winning_cells(theirs, b.all));
+}
+
+func popcount(x: u64) -> int {
+    let n = 0;
+    let v = x;
+    while (v != 0) { v &= v - 1; n += 1; }
+    return n;
+}
+
+func render(b: Board) -> string {
+    let s = "";
+    for (let row = ROWS - 1; row >= 0; row -= 1) {
+        s = s + "|";
+        for (let col = 0; col < COLS; col += 1) {
+            match b.cell(col, row) {
+                case 1 { s = s + "X|"; }
+                case 2 { s = s + "O|"; }
+                default { s = s + " |"; }
+            }
+        }
+        s = s + "\n";
+    }
+    return s + "+-+-+-+-+-+-+-+\n 1 2 3 4 5 6 7\n";
+}
+
+func main() -> int {
+    let args = os.args();
+    let human = args.len() > 1 && args[1] == "play";
+    let x = new Engine(10);
+    let o = new Engine(6);
+    let b = Board();
+    while (true) {
+        let first_to_move = b.moves % 2 == 0;
+        let col = -1;
+        if (human && first_to_move) {
+            print(render(b));
+            print("your move (1-7): ");
+            let line, ok = readln();
+            if (!ok) { return 0; }
+            let n, err = parse_int(line);
+            if (err != nil || n < 1 || n > 7 || !b.can_play(int(n) - 1)) { println("not a playable column"); continue; }
+            col = int(n) - 1;
+        } else {
+            let e = o;
+            if (first_to_move) { e = x; }
+            let c, _ = e.choose(b);
+            col = c;
+            if (!human) {
+                let who = "O";
+                if (first_to_move) { who = "X"; }
+                println(f"{who} (depth {e.depth}) plays {col + 1}");
+            }
+        }
+        let won = b.wins_with(col);
+        b.play(col);
+        if (won) {
+            print(render(b));
+            let who = "O";
+            if (first_to_move) { who = "X"; }
+            println(f"{who} wins after {b.moves} moves");
+            break;
+        }
+        if (b.moves == COLS * ROWS) {
+            print(render(b));
+            println("draw");
+            break;
+        }
+    }
+    eprintln(f"searched {x.nodes} + {o.nodes} positions");
+    return 0;
+}

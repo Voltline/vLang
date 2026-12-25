@@ -1,0 +1,116 @@
+// Complex numbers with operator overloading, a naive O(n^2) DFT and a
+// radix-2 FFT, checked against each other, then used to find the
+// frequencies hidden in a noisy signal.
+// vLang has no math module yet, so sin/cos/sqrt come from libm via extern "C".
+
+extern "C" func sin(x: f64) -> f64;
+extern "C" func cos(x: f64) -> f64;
+extern "C" func sqrt(x: f64) -> f64;
+
+// Note the explicit f64: an untyped float constant is f32.
+const PI: f64 = 3.141592653589793;
+
+struct Complex {
+    let re: f64;
+    let im: f64;
+
+    operator +(o: Complex) -> Complex { return Complex(re: this.re + o.re, im: this.im + o.im); }
+    operator -(o: Complex) -> Complex { return Complex(re: this.re - o.re, im: this.im - o.im); }
+    operator *(o: Complex) -> Complex {
+        return Complex(re: this.re * o.re - this.im * o.im, im: this.re * o.im + this.im * o.re);
+    }
+    operator *(k: f64) -> Complex { return Complex(re: this.re * k, im: this.im * k); }
+    operator -() -> Complex { return Complex(re: -this.re, im: -this.im); }
+
+    func abs() -> f64 { return sqrt(this.re * this.re + this.im * this.im); }
+    func show() -> string {
+        if (this.im < 0.0) { return f"{this.re:.3f}-{-this.im:.3f}i"; }
+        return f"{this.re:.3f}+{this.im:.3f}i";
+    }
+}
+
+func polar(r: f64, theta: f64) -> Complex { return Complex(re: r * cos(theta), im: r * sin(theta)); }
+
+func dft(x: vector<Complex>) -> vector<Complex> {
+    let n = x.len();
+    let out = vector<Complex>(n);
+    for (let k = 0; k < n; k += 1) {
+        let sum = Complex();
+        for (let t = 0; t < n; t += 1) {
+            sum += x[t] * polar(1.0, -2.0 * PI * f64(k * t) / f64(n));
+        }
+        out[k] = sum;
+    }
+    return out;
+}
+
+// recursive Cooley-Tukey; n must be a power of two
+func fft(x: vector<Complex>) -> vector<Complex> {
+    let n = x.len();
+    if (n == 1) { return [x[0]]; }
+    let even: vector<Complex>;
+    let odd: vector<Complex>;
+    for (let i = 0; i < n; i += 2) {
+        even.push(x[i]);
+        odd.push(x[i + 1]);
+    }
+    let e = fft(even);
+    let o = fft(odd);
+    let out = vector<Complex>(n);
+    for (let k = 0; k < n / 2; k += 1) {
+        let t = polar(1.0, -2.0 * PI * f64(k) / f64(n)) * o[k];
+        out[k] = e[k] + t;
+        out[k + n / 2] = e[k] - t;
+    }
+    return out;
+}
+
+struct Lcg {
+    let s: u64;
+    func unit() -> f64 {     // uniform in [-1, 1)
+        this.s = this.s * 6364136223846793005 + 1;
+        return f64(this.s >> 11) / 4503599627370496.0 - 1.0;
+    }
+}
+
+func main() {
+    // 1. operator overloading in action
+    let a = Complex(re: 1.0, im: 2.0);
+    let b = Complex(re: 3.0, im: -1.0);
+    let c = a * b + -a * 0.5;
+    c -= Complex(re: 1.0);
+    println("a*b - a/2 - 1 =", c.show(), "| |a| =", f"{a.abs():.4f}");
+
+    // 2. a signal with 50 Hz and 120 Hz components plus noise, sampled at 512 Hz
+    let n = 512;
+    let rate = 512.0;
+    let rng = Lcg(s: 42);
+    let signal: vector<Complex>;
+    for (let i = 0; i < n; i += 1) {
+        let t = f64(i) / rate;
+        let v = 1.0 * sin(2.0 * PI * 50.0 * t) + 0.5 * sin(2.0 * PI * 120.0 * t) + 0.8 * rng.unit();
+        signal.push(Complex(re: v));
+    }
+
+    let fast = fft(signal);
+    let slow = dft(signal);
+    let worst = 0.0;
+    for (let k = 0; k < n; k += 1) {
+        let d = (fast[k] - slow[k]).abs();
+        if (d > worst) { worst = d; }
+    }
+    println(f"FFT vs DFT on {n} samples: largest difference {worst:.2e}");
+
+    // 3. the three strongest frequencies below Nyquist
+    let used = vector<bool>(n / 2);
+    println("strongest frequencies:");
+    for (let rank = 0; rank < 3; rank += 1) {
+        let best = 1;
+        for (let k = 1; k < n / 2; k += 1) {
+            if (!used[k] && fast[k].abs() > fast[best].abs()) { best = k; }
+        }
+        used[best] = true;
+        let amplitude = 2.0 * fast[best].abs() / f64(n);
+        println(f"  {f64(best) * rate / f64(n):6.1f} Hz  amplitude {amplitude:.2f}");
+    }
+}

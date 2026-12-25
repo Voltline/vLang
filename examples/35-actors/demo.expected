@@ -1,0 +1,18 @@
+in the room: alice, bob, carol
+in the room: alice, bob
+the room relayed 3 messages
+the moderator censored 2 words
+--- what alice saw (4 lines)
+  * bob joined
+  * carol joined
+  <bob> buy cheap ***, no ***, honest
+  * carol left
+--- what bob saw (4 lines)
+  * carol joined
+  <alice> hi all
+  * carol left
+  <alice> bye carol
+--- what carol saw (3 lines)
+  <alice> hi all
+  <bob> buy cheap ***, no ***, honest
+  * you left

@@ -1,0 +1,13 @@
+# target method [argument]
+tv status
+tv set_volume 55
+tv louder 60
+tv mute
+tv status
+tv tune 7
+tv tune 120
+deck record
+deck status
+tv record
+radio status
+tv set_volume loud

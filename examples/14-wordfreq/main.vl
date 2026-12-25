@@ -1,0 +1,144 @@
+// wordfreq: count words in files, directories (recursively) or stdin.
+//   vlangc run main.vl -- [-n 10] [-min 3] [-ext .vl] <paths...>
+//   cat book.txt | vlangc run main.vl -- -n 5
+
+import os;
+
+struct Options {
+    let top: int;
+    let min_len: int;
+    let ext: string;
+    let paths: vector<string>;
+}
+
+struct Count {
+    let word: string;
+    let n: int;
+}
+
+func usage() -> error {
+    return error("usage: wordfreq [-n top] [-min length] [-ext .suffix] [paths...]");
+}
+
+func parse_args(args: vector<string>) -> (Options, error) {
+    let o = Options(top: 10, min_len: 1);
+    let i = 1;
+    while (i < args.len()) {
+        let a = args[i];
+        if (a == "-n" || a == "-min" || a == "-ext") {
+            if (i + 1 >= args.len()) { return o, usage(); }
+            let v = args[i + 1];
+            if (a == "-ext") { o.ext = v; }
+            else {
+                let n = try parse_int(v);
+                if (a == "-n") { o.top = int(n); } else { o.min_len = int(n); }
+            }
+            i += 2;
+            continue;
+        }
+        if (a.len() > 1 && a[0] == '-') { return o, usage(); }
+        o.paths.push(a);
+        i += 1;
+    }
+    return o, nil;
+}
+
+func ends_with(s: string, suffix: string) -> bool {
+    return s.len() >= suffix.len() && s.substr(s.len() - suffix.len(), suffix.len()) == suffix;
+}
+
+// Walk a path; returns the list of regular files to read.
+func collect(path: string, ext: string, out: vector<string>) -> error {
+    let st = try os.stat(path);
+    if (st.is_dir()) {
+        let names = try os.list_dir(path);
+        for n in names {
+            if (n[0] == '.') { continue; }           // skip hidden files
+            try collect(path + "/" + n, ext, out);
+        }
+        return nil;
+    }
+    if (st.is_file() && (ext == "" || ends_with(path, ext))) { out.push(path); }
+    return nil;
+}
+
+func is_word_byte(b: byte) -> bool {
+    return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 128;
+}
+
+func count_words(text: string, min_len: int, counts: map<string, int>) -> int {
+    let total = 0;
+    let start = -1;
+    for (let i = 0; i <= text.len(); i += 1) {
+        let inside = i < text.len() && is_word_byte(text[i]);
+        if (inside && start < 0) { start = i; }
+        if (!inside && start >= 0) {
+            if (i - start >= min_len) {
+                counts[text.substr(start, i - start).to_lower()] += 1;
+                total += 1;
+            }
+            start = -1;
+        }
+    }
+    return total;
+}
+
+// Sort by count (descending), ties alphabetically: merge sort on a vector.
+func sort_counts(v: vector<Count>) -> vector<Count> {
+    if (v.len() <= 1) { return v; }
+    let mid = v.len() / 2;
+    let left: vector<Count>;
+    let right: vector<Count>;
+    for (let i = 0; i < v.len(); i += 1) { if (i < mid) { left.push(v[i]); } else { right.push(v[i]); } }
+    left = sort_counts(left);
+    right = sort_counts(right);
+    let out: vector<Count>;
+    let a = 0;
+    let b = 0;
+    while (a < left.len() || b < right.len()) {
+        let take_left = b >= right.len() ||
+            (a < left.len() && (left[a].n > right[b].n || (left[a].n == right[b].n && left[a].word <= right[b].word)));
+        if (take_left) { out.push(left[a]); a += 1; } else { out.push(right[b]); b += 1; }
+    }
+    return out;
+}
+
+func main() -> int {
+    let o, err = parse_args(os.args());
+    if (err != nil) { eprintln(err); return 2; }
+
+    let counts: map<string, int>;
+    let total = 0;
+    let files = 0;
+    if (o.paths.empty()) {
+        let text, rerr = os.stdin().read_all();
+        if (rerr != nil) { eprintln(rerr); return 1; }
+        total = count_words(text, o.min_len, counts);
+        files = 1;
+    } else {
+        let list: vector<string>;
+        for p in o.paths {
+            let cerr = collect(p, o.ext, list);
+            if (cerr != nil) { eprintln("wordfreq:", cerr); return 1; }
+        }
+        for f in list {
+            let text, rerr = os.read_file(f);
+            if (rerr != nil) { eprintln("wordfreq:", rerr); continue; }
+            total += count_words(text, o.min_len, counts);
+            files += 1;
+        }
+    }
+
+    let all: vector<Count>;
+    for w in counts { all.push(Count(word: w, n: counts[w])); }
+    let sorted = sort_counts(all);
+    println(f"{total} words, {counts.len()} distinct, {files} file(s)");
+    for (let i = 0; i < o.top && i < sorted.len(); i += 1) {
+        let c = sorted[i];
+        let bar = "";
+        let width = c.n * 30 / sorted[0].n;
+        for (let k = 0; k < width; k += 1) { bar = bar + "#"; }
+        println(f"{i + 1:>3}. {c.word:<14}{c.n:>6}  {bar}");
+    }
+    return 0;
+}

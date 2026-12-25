@@ -1,0 +1,9 @@
+min-heap order: 1 2 3 5 7 8 9
+  [5] deploy
+  [5] fix crash
+  [3] review PR
+  [1] write docs
+cache: d,a,c | a = 1 true | b hit: false | evicted: b
+objects freed with the cache: 7
+sorted: apple banana fig kiwi pear
+by length: fig kiwi pear apple banana -> 3 4 4 5 6

@@ -1,0 +1,104 @@
+// inv.store: an inventory with typed errors and CSV persistence.
+
+import os;
+
+pub enum Problem { OTHER, UNKNOWN_ITEM, NOT_ENOUGH, BAD_QUANTITY, BAD_FILE }
+
+pub class StoreError extends error {
+    let problem: readonly Problem;
+    StoreError(problem: Problem, text: string) {
+        super(text);
+        this.problem = problem;
+    }
+    override func kind() -> int { return int(this.problem); }
+}
+
+pub struct Item {
+    let name: string;
+    let qty: int;
+    let price_cents: i64;
+    func value() -> i64 { return i64(this.qty) * this.price_cents; }
+}
+
+pub class Store {
+    let items: map<string, Item>;
+
+    func names() -> vector<string> {
+        let v = this.items.keys();
+        sort_strings(v);
+        return v;
+    }
+
+    func add(name: string, qty: int, price_cents: i64) -> error {
+        if (qty <= 0) { return new StoreError(Problem.BAD_QUANTITY, f"quantity must be positive, got {qty}"); }
+        if (this.items.contains(name)) {
+            let it = this.items[name];
+            it.qty += qty;                // `it` is a copy of the struct ...
+            it.price_cents = price_cents;
+            this.items[name] = it;        // ... so write it back
+            return nil;
+        }
+        this.items[name] = Item(name: name, qty: qty, price_cents: price_cents);
+        return nil;
+    }
+
+    func take(name: string, qty: int) -> error {
+        if (!this.items.contains(name)) { return new StoreError(Problem.UNKNOWN_ITEM, f"no item named '{name}'"); }
+        if (qty <= 0) { return new StoreError(Problem.BAD_QUANTITY, f"quantity must be positive, got {qty}"); }
+        let it = this.items[name];
+        if (it.qty < qty) {
+            return new StoreError(Problem.NOT_ENOUGH, f"only {it.qty} {name} left, asked for {qty}");
+        }
+        it.qty -= qty;
+        if (it.qty == 0) { this.items.erase(name); } else { this.items[name] = it; }
+        return nil;
+    }
+
+    func total_value() -> i64 {
+        let sum: i64 = 0;
+        for k in this.items { sum += this.items[k].value(); }
+        return sum;
+    }
+
+    func save(path: string) -> error {
+        let text = "name,qty,price_cents\n";
+        for n in this.names() {
+            let it = this.items[n];
+            text = text + f"{it.name},{it.qty},{it.price_cents}\n";
+        }
+        return os.write_file(path, text);
+    }
+}
+
+pub func load(path: string) -> (Store, error) {
+    let text = try os.read_file(path);
+    let s = new Store();
+    let lines = text.split("\n");
+    for (let i = 1; i < lines.len(); i += 1) {
+        if (lines[i] == "") { continue; }
+        let f = lines[i].split(",");
+        if (f.len() != 3) {
+            return nil, new StoreError(Problem.BAD_FILE, f"{path}:{i + 1}: expected 3 fields");
+        }
+        let q, qerr = parse_int(f[1]);
+        let p, perr = parse_int(f[2]);
+        if (qerr != nil || perr != nil) {
+            return nil, new StoreError(Problem.BAD_FILE, f"{path}:{i + 1}: bad number");
+        }
+        try s.add(f[0], int(q), p);
+    }
+    return s, nil;
+}
+
+pub func money(cents: i64) -> string {
+    return f"${cents / 100}.{cents % 100:02}";
+}
+
+func sort_strings(v: vector<string>) {
+    for (let i = 1; i < v.len(); i += 1) {
+        let x = v[i];
+        let j = i - 1;
+        while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j -= 1; }
+        v[j + 1] = x;
+    }
+}

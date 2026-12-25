@@ -1,0 +1,30 @@
+X (depth 10) plays 4
+O (depth 6) plays 4
+X (depth 10) plays 4
+O (depth 6) plays 3
+X (depth 10) plays 4
+O (depth 6) plays 5
+X (depth 10) plays 3
+O (depth 6) plays 3
+X (depth 10) plays 3
+O (depth 6) plays 3
+X (depth 10) plays 5
+O (depth 6) plays 6
+X (depth 10) plays 5
+O (depth 6) plays 5
+X (depth 10) plays 6
+O (depth 6) plays 7
+X (depth 10) plays 6
+O (depth 6) plays 4
+X (depth 10) plays 7
+O (depth 6) plays 4
+X (depth 10) plays 7
+| | | |O| | | |
+| | |O|O| | | |
+| | |X|X|O| | |
+| | |O|X|X|X|X|
+| | |X|O|X|X|X|
+| | |O|X|O|O|O|
++-+-+-+-+-+-+-+
+ 1 2 3 4 5 6 7
+X wins after 21 moves

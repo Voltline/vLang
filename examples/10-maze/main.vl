@@ -1,0 +1,150 @@
+// Generate a random maze (iterative depth-first search with an explicit
+// stack), then find the shortest path through it with breadth-first search
+// over a deque, and draw the result.
+//   vlangc run main.vl -- [seed] [width] [height]
+
+import os;
+
+const MAX_W = 40;
+const MAX_H = 20;
+
+struct Rng {
+    let state: u64;
+    func next(n: int) -> int {
+        // xorshift64*
+        this.state ^= this.state >> 12;
+        this.state ^= this.state << 25;
+        this.state ^= this.state >> 27;
+        return int((this.state * 2685821657736338717) >> 33) % n;
+    }
+}
+
+struct Cell {
+    let x: int;
+    let y: int;
+}
+
+// Walls are stored per cell: bit 0 = wall to the east, bit 1 = wall to the south.
+class Maze {
+    let w: int;
+    let h: int;
+    let walls: vector<u8>;
+    Maze(w: int, h: int) {
+        this.w = w;
+        this.h = h;
+        this.walls = vector<u8>(w * h, 3);
+    }
+    func idx(c: Cell) -> int { return c.y * this.w + c.x; }
+    func inside(c: Cell) -> bool { return c.x >= 0 && c.y >= 0 && c.x < this.w && c.y < this.h; }
+
+    func open(a: Cell, b: Cell) {
+        if (b.x == a.x + 1) { this.walls[this.idx(a)] &= ~u8(1); }
+        else if (b.x == a.x - 1) { this.walls[this.idx(b)] &= ~u8(1); }
+        else if (b.y == a.y + 1) { this.walls[this.idx(a)] &= ~u8(2); }
+        else { this.walls[this.idx(b)] &= ~u8(2); }
+    }
+
+    func passable(a: Cell, b: Cell) -> bool {
+        if (!this.inside(b)) { return false; }
+        if (b.x == a.x + 1) { return this.walls[this.idx(a)] & 1 == 0; }
+        if (b.x == a.x - 1) { return this.walls[this.idx(b)] & 1 == 0; }
+        if (b.y == a.y + 1) { return this.walls[this.idx(a)] & 2 == 0; }
+        return this.walls[this.idx(b)] & 2 == 0;
+    }
+}
+
+func neighbours(c: Cell) -> [4]Cell {
+    return [Cell(x: c.x + 1, y: c.y), Cell(x: c.x - 1, y: c.y),
+            Cell(x: c.x, y: c.y + 1), Cell(x: c.x, y: c.y - 1)];
+}
+
+func generate(m: Maze, rng: Rng) {
+    let seen = vector<bool>(m.w * m.h);
+    let stack: vector<Cell>;
+    let start = Cell(x: 0, y: 0);
+    stack.push(start);
+    seen[0] = true;
+    while (!stack.empty()) {
+        let cur = stack.back();
+        let options: vector<Cell>;
+        for n in neighbours(cur) {
+            if (m.inside(n) && !seen[m.idx(n)]) { options.push(n); }
+        }
+        if (options.empty()) {
+            stack.pop();
+            continue;
+        }
+        let next = options[rng.next(options.len())];
+        m.open(cur, next);
+        seen[m.idx(next)] = true;
+        stack.push(next);
+    }
+}
+
+// BFS; returns the path from start to goal (inclusive), or empty
+func solve(m: Maze, start: Cell, goal: Cell) -> vector<Cell> {
+    let from = vector<int>(m.w * m.h, -1);
+    let q: deque<Cell>;
+    q.push_back(start);
+    from[m.idx(start)] = m.idx(start);
+    while (!q.empty()) {
+        let cur = q.pop_front();
+        if (cur.x == goal.x && cur.y == goal.y) { break; }
+        for n in neighbours(cur) {
+            if (m.passable(cur, n) && from[m.idx(n)] < 0) {
+                from[m.idx(n)] = m.idx(cur);
+                q.push_back(n);
+            }
+        }
+    }
+    let path: vector<Cell>;
+    if (from[m.idx(goal)] < 0) { return path; }
+    let i = m.idx(goal);
+    while (true) {
+        path.insert(0, Cell(x: i % m.w, y: i / m.w));
+        if (i == m.idx(start)) { break; }
+        i = from[i];
+    }
+    return path;
+}
+
+func draw(m: Maze, path: vector<Cell>) -> string {
+    let on_path = vector<bool>(m.w * m.h);
+    for c in path { on_path[m.idx(c)] = true; }
+    let out = "+";
+    for (let x = 0; x < m.w; x += 1) { out = out + "---+"; }
+    out = out + "\n";
+    for (let y = 0; y < m.h; y += 1) {
+        let row = "|";
+        let below = "+";
+        for (let x = 0; x < m.w; x += 1) {
+            let c = Cell(x: x, y: y);
+            let w = m.walls[m.idx(c)];
+            if (on_path[m.idx(c)]) { row = row + " o "; } else { row = row + "   "; }
+            if (w & 1 != 0 || x == m.w - 1) { row = row + "|"; } else { row = row + " "; }
+            if (w & 2 != 0) { below = below + "---+"; } else { below = below + "   +"; }
+        }
+        out = out + row + "\n" + below + "\n";
+    }
+    return out;
+}
+
+func arg_int(args: vector<string>, i: int, fallback: int, limit: int) -> int {
+    if (args.len() <= i) { return fallback; }
+    let v, err = parse_int(args[i]);
+    if (err != nil || v < 2 || v > limit) { return fallback; }
+    return int(v);
+}
+
+func main() {
+    let args = os.args();
+    let seed = arg_int(args, 1, 7, 1000000000);
+    let w = arg_int(args, 2, 16, MAX_W);
+    let h = arg_int(args, 3, 8, MAX_H);
+    let m = new Maze(w, h);
+    let rng = Rng(state: u64(seed) * 2654435761 + 1);
+    generate(m, rng);
+    let path = solve(m, Cell(x: 0, y: 0), Cell(x: w - 1, y: h - 1));
+    print(draw(m, path));
+    println(f"{w}x{h} maze, seed {seed}: shortest path visits {path.len()} of {w * h} cells");
+}

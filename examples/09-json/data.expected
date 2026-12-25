@@ -1,0 +1,32 @@
+{
+  "name": "vOS cluster",
+  "version": 1.25,
+  "healthy": true,
+  "servers": [
+    {
+      "name": "alpha",
+      "cores": 8,
+      "tags": [
+        "riscv",
+        "build"
+      ],
+      "load": 0.73
+    },
+    {
+      "name": "beta",
+      "cores": 16,
+      "tags": [],
+      "load": 0.15
+    },
+    {
+      "name": "gamma",
+      "cores": 4,
+      "tags": [
+        "edge"
+      ],
+      "owner": null
+    }
+  ],
+  "motd": "line one\nline \"two\"",
+  "empty": {}
+}

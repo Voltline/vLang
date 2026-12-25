@@ -1,0 +1,15 @@
+# a scripted session
+echo hello from vsh
+printf "c\nb\na\nb\n" | sort | uniq -c
+echo written to a file > /tmp/vsh_demo.txt
+cat /tmp/vsh_demo.txt
+cd /tmp
+pwd
+ls vsh_demo.txt
+false
+status
+no-such-command --flag
+status
+echo | | x
+exit
+echo never printed

@@ -1,0 +1,6 @@
+a*b - a/2 - 1 = 3.500+4.000i | |a| = 2.2361
+FFT vs DFT on 512 samples: largest difference 1.45e-11
+strongest frequencies:
+    50.0 Hz  amplitude 1.03
+   120.0 Hz  amplitude 0.53
+   185.0 Hz  amplitude 0.10

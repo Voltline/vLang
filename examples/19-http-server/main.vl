@@ -1,0 +1,151 @@
+// A tiny HTTP/1.0 server on the `net` module: one task per connection,
+// a shared request counter, and routes for /, /hello/<name> and /stats.
+//   vlangc run main.vl -- serve 8080      then: curl localhost:8080/hello/vlang
+//   vlangc run main.vl                    self-test: starts the server and queries it
+
+import os;
+import net;
+import std;
+
+class Server {
+    let port: readonly int;
+    let requests: readonly atomic<i64>;
+    let bytes_out: readonly atomic<i64>;
+    Server(port: int) { this.port = port; }
+}
+
+struct Response {
+    let status: int;
+    let body: string;
+}
+
+func route(srv: Server, method: string, path: string) -> Response {
+    if (method != "GET") { return Response(status: 405, body: "only GET is supported\n"); }
+    if (path == "/") { return Response(status: 200, body: "vLang says hi. Try /hello/<name> or /stats\n"); }
+    if (path.find("/hello/") == 0) {
+        let name = path.substr(7, -1);
+        if (name == "") { name = "stranger"; }
+        return Response(status: 200, body: f"Hello, {name}!\n");
+    }
+    if (path == "/stats") {
+        return Response(status: 200, body: f"requests: {srv.requests.load()}, bytes sent: {srv.bytes_out.load()}\n");
+    }
+    return Response(status: 404, body: f"no route for {path}\n");
+}
+
+func reason(status: int) -> string {
+    match status {
+        case 200 { return "OK"; }
+        case 404 { return "Not Found"; }
+        case 405 { return "Method Not Allowed"; }
+        default { return "Bad Request"; }
+    }
+}
+
+func handle(srv: Server, fd: int) {
+    defer net.close(fd);
+    // read until the end of the request headers
+    let req = "";
+    while (req.find("\r\n\r\n") < 0 && req.len() < 8192) {
+        let chunk = net.tcp_recv(fd, 1024);
+        if (chunk == "") { break; }
+        req = req + chunk;
+    }
+    let first = req.split("\r\n")[0];
+    let parts = first.split(" ");
+    let resp = Response(status: 400, body: "bad request\n");
+    if (parts.len() == 3) {
+        srv.requests.fetch_add(1);
+        resp = route(srv, parts[0], parts[1]);
+    }
+    let out = f"HTTP/1.0 {resp.status} {reason(resp.status)}\r\nContent-Type: text/plain\r\nContent-Length: {resp.body.len()}\r\nConnection: close\r\n\r\n{resp.body}";
+    let sent = 0;
+    while (sent < out.len()) {
+        let n = net.tcp_send(fd, out.substr(sent, -1));
+        if (n <= 0) { return; }
+        sent += n;
+    }
+    srv.bytes_out.fetch_add(i64(sent));
+}
+
+func serve(srv: Server, ready: channel<bool>) -> error {
+    let lfd = net.tcp_listen(srv.port);
+    if (lfd < 0) {
+        ready.send(false);
+        return error(f"cannot listen on port {srv.port}");
+    }
+    ready.send(true);
+    while (true) {
+        let fd = net.tcp_accept(lfd);
+        if (fd < 0) { continue; }
+        spawn { handle(srv, fd); }
+    }
+}
+
+// a minimal client for the self-test
+func get(port: int, path: string) -> (string, error) {
+    let fd = net.tcp_connect("127.0.0.1", port);
+    if (fd < 0) { return "", error("connect failed"); }
+    defer net.close(fd);
+    net.tcp_send(fd, f"GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n");
+    let resp = "";
+    while (true) {
+        let chunk = net.tcp_recv(fd, 4096);
+        if (chunk == "") { break; }
+        resp = resp + chunk;
+    }
+    let status_line = resp.split("\r\n")[0];
+    let body_at = resp.find("\r\n\r\n");
+    if (body_at < 0) { return "", error("no header end in response"); }
+    return status_line + " | " + resp.substr(body_at + 4, -1).trim(), nil;
+}
+
+func main() -> int {
+    let args = os.args();
+    if (args.len() >= 2 && args[1] == "serve") {
+        let port = 8080;
+        if (args.len() > 2) {
+            let p, err = parse_int(args[2]);
+            if (err == nil) { port = int(p); }
+        }
+        let srv = new Server(port);
+        let ready = channel<bool>(1);
+        spawn {
+            let err = serve(srv, ready);
+            if (err != nil) { eprintln(err); }
+        }
+        if (!ready.recv()) { return 1; }
+        println(f"listening on http://localhost:{port}/ (Ctrl-C to stop)");
+        let sigs = os.signals([int(os.Signal.SIGINT)]);
+        sigs.recv();
+        println(f"\nserved {srv.requests.load()} requests");
+        os.exit(0);
+    }
+
+    // self-test on a port derived from the pid, so parallel runs don't clash
+    let port = 20000 + os.pid() % 20000;
+    let srv = new Server(port);
+    let ready = channel<bool>(1);
+    spawn { let _ = serve(srv, ready); }
+    if (!ready.recv()) { eprintln("server failed to start"); return 1; }
+
+    for path in ["/", "/hello/vLang", "/hello/", "/nope"] {
+        let line, err = get(port, path);
+        if (err != nil) { eprintln(path, err); return 1; }
+        println(f"GET {path:<14} -> {line}");
+    }
+    // ten clients at once
+    let done = channel<bool>(10);
+    for (let i = 0; i < 10; i += 1) {
+        spawn {
+            let _, err = get(port, f"/hello/client{i}");
+            done.send(err == nil);
+        }
+    }
+    let ok = 0;
+    for (let i = 0; i < 10; i += 1) { if (done.recv()) { ok += 1; } }
+    println(f"concurrent clients answered: {ok}/10");
+    let stats, _ = get(port, "/stats");
+    println(f"GET {"/stats":<14} -> {stats}");
+    os.exit(0);     // the accept loop never returns; exit without waiting for it
+}

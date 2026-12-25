@@ -1,0 +1,88 @@
+// ASCII Mandelbrot set, rendered serially and then in parallel.
+// Each worker task renders a band of rows and sends them back over a channel.
+
+import os;
+import std;
+
+const COLS = 78;
+const ROWS = 32;
+const MAX_ITER = 20000;
+
+struct Row {
+    let index: int;
+    let text: string;
+}
+
+func escape_time(cr: f64, ci: f64) -> int {
+    let zr: f64 = 0.0;
+    let zi: f64 = 0.0;
+    for (let i = 0; i < MAX_ITER; i += 1) {
+        let zr2 = zr * zr;
+        let zi2 = zi * zi;
+        if (zr2 + zi2 > 4.0) { return i; }
+        zi = 2.0 * zr * zi + ci;
+        zr = zr2 - zi2 + cr;
+    }
+    return MAX_ITER;
+}
+
+func render_row(y: int) -> Row {
+    let palette = " .:-=+*#%@";
+    let line = "";
+    let ci = -1.2 + 2.4 * f64(y) / f64(ROWS - 1);
+    for (let x = 0; x < COLS; x += 1) {
+        let cr = -2.1 + 2.7 * f64(x) / f64(COLS - 1);
+        let n = escape_time(cr, ci);
+        // log2 of the escape time picks the character; points inside the set get '@'
+        let shade = palette.len() - 1;
+        if (n < MAX_ITER) {
+            shade = 0;
+            let t = n;
+            while (t > 1 && shade < palette.len() - 2) { t /= 2; shade += 1; }
+        }
+        line = line + palette.substr(shade, 1);
+    }
+    return Row(index: y, text: line);
+}
+
+func render_serial() -> vector<string> {
+    let rows = vector<string>(ROWS);
+    for (let y = 0; y < ROWS; y += 1) { rows[y] = render_row(y).text; }
+    return rows;
+}
+
+func render_parallel(workers: int) -> vector<string> {
+    let results = channel<Row>(ROWS);
+    for (let w = 0; w < workers; w += 1) {
+        spawn {
+            // worker w takes rows w, w+workers, w+2*workers, ...
+            for (let y = w; y < ROWS; y += workers) { results.send(render_row(y)); }
+        }
+    }
+    let rows = vector<string>(ROWS);
+    for (let k = 0; k < ROWS; k += 1) {
+        let r = results.recv();
+        rows[r.index] = r.text;
+    }
+    return rows;
+}
+
+func main() {
+    let workers = 4;
+    let args = os.args();
+    if (args.len() > 1) {
+        let n, err = parse_int(args[1]);
+        if (err == nil && n > 0) { workers = int(n); }
+    }
+
+    let t0 = std.clock_ms();
+    let a = render_serial();
+    let t1 = std.clock_ms();
+    let b = render_parallel(workers);
+    let t2 = std.clock_ms();
+
+    for line in b { println(line); }
+    let same = true;
+    for (let i = 0; i < ROWS; i += 1) { if (a[i] != b[i]) { same = false; } }
+    eprintln(f"serial {t1 - t0:.1f} ms, {workers} tasks {t2 - t1:.1f} ms, identical: {same}");
+}

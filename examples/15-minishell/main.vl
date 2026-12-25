@@ -1,0 +1,131 @@
+// vsh: a minimal shell. Runs programs, connects pipelines with os.pipe,
+// supports `cd`, `exit`, `> file` redirection and Ctrl-C (SIGINT goes to a
+// channel instead of killing the shell).
+//   vlangc run main.vl              interactive
+//   vlangc run main.vl < script.input
+
+import os;
+
+struct Stage {
+    let argv: vector<string>;
+}
+
+func split_words(s: string) -> vector<string> {
+    let out: vector<string>;
+    let cur = "";
+    let quoted = false;
+    for b in s {
+        if (b == '"') { quoted = !quoted; continue; }
+        if (b == ' ' && !quoted) {
+            if (cur != "") { out.push(cur); cur = ""; }
+            continue;
+        }
+        cur = cur + f"{b:c}";
+    }
+    if (cur != "") { out.push(cur); }
+    return out;
+}
+
+// "ls -l | grep x > out.txt" -> stages + redirect target
+func parse(line: string) -> (vector<Stage>, string, error) {
+    let stages: vector<Stage>;
+    let redirect = "";
+    let body = line;
+    let gt = line.find(">");
+    if (gt >= 0) {
+        redirect = line.substr(gt + 1, -1).trim();
+        body = line.substr(0, gt);
+        if (redirect == "") { return stages, "", error("missing file name after '>'"); }
+    }
+    for part in body.split("|") {
+        let argv = split_words(part.trim());
+        if (argv.empty()) { return stages, "", error("empty command in pipeline"); }
+        stages.push(Stage(argv: argv));
+    }
+    return stages, redirect, nil;
+}
+
+func run_pipeline(stages: vector<Stage>, redirect: string) -> (int, error) {
+    let procs: vector<os.Process>;
+    let input: os.File = nil;           // nil = inherit the shell's stdin
+    let final_out: os.File = nil;
+    if (redirect != "") { final_out = try os.open(redirect, "w"); }
+    for (let i = 0; i < stages.len(); i += 1) {
+        let out = final_out;
+        let next_in: os.File = nil;
+        if (i + 1 < stages.len()) {
+            let r, w = try os.pipe();
+            out = w;
+            next_in = r;
+        }
+        let p, err = os.start(stages[i].argv, input, out);
+        // the shell's copies of the pipe ends must be closed, or readers never see EOF
+        if (out != nil && out != final_out) { out.close(); }
+        if (input != nil) { input.close(); }
+        if (err != nil) {
+            if (next_in != nil) { next_in.close(); }
+            return 127, err;
+        }
+        procs.push(p);
+        input = next_in;
+    }
+    let status = 0;
+    for p in procs { status, _ = p.wait(); }
+    if (final_out != nil) { final_out.close(); }
+    return status, nil;
+}
+
+func builtin(argv: vector<string>, last: int) -> (bool, bool) {
+    // returns (handled, should_exit)
+    match argv[0] {
+        case "exit" { return true, true; }
+        case "cd" {
+            let dir = os.env("HOME");
+            if (argv.len() > 1) { dir = argv[1]; }
+            let err = os.chdir(dir);
+            if (err != nil) { eprintln("cd:", err); }
+            return true, false;
+        }
+        case "pwd" {
+            let dir, _ = os.cwd();
+            println(dir);
+            return true, false;
+        }
+        case "status" {
+            println(f"last exit status: {last}");
+            return true, false;
+        }
+        default { return false, false; }
+    }
+}
+
+func main() -> int {
+    let sigs = os.signals([int(os.Signal.SIGINT)]);
+    let interactive = os.stdin().is_terminal();
+    let last = 0;
+    while (true) {
+        if (interactive) {
+            let dir, _ = os.cwd();
+            print(f"vsh {dir}$ ");
+        }
+        let line, ok = readln();
+        if (!ok) { break; }
+        // drain Ctrl-C presses that arrived while a command was running
+        while (!sigs.empty()) { sigs.recv(); println(); }
+        line = line.trim();
+        if (line == "" || line[0] == '#') { continue; }
+        if (!interactive) { println(f"$ {line}"); }
+
+        let stages, target, perr = parse(line);
+        if (perr != nil) { eprintln("vsh:", perr); last = 2; continue; }
+        if (stages.len() == 1 && target == "") {
+            let handled, quit = builtin(stages[0].argv, last);
+            if (quit) { break; }
+            if (handled) { continue; }
+        }
+        let status, err = run_pipeline(stages, target);
+        if (err != nil) { eprintln("vsh:", err); }
+        last = status;
+    }
+    return last;
+}

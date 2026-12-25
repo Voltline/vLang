@@ -1,0 +1,232 @@
+// A durable key-value store: every change is appended to a log file as a
+// checksummed record, the in-memory map is rebuilt by replaying the log at
+// startup, a torn last record (from a crash) is detected and dropped, and
+// compaction rewrites the log through a temporary file and an atomic rename.
+//   vlangc run main.vl -- demo           scripted demo in a temp directory
+//   vlangc run main.vl -- DB set k v | get k | del k | list | compact
+
+import os;
+
+// CRC-32 (IEEE), table driven
+struct Crc {
+    let table: [256]u32;
+}
+
+func crc_table() -> Crc {
+    let c = Crc();
+    for (let n = 0; n < 256; n += 1) {
+        let v = u32(n);
+        for (let k = 0; k < 8; k += 1) {
+            if (v & 1 != 0) { v = 0xEDB88320 ^ (v >> 1); } else { v >>= 1; }
+        }
+        c.table[n] = v;
+    }
+    return c;
+}
+
+func crc32(t: Crc, data: span<readonly byte>) -> u32 {
+    let c: u32 = 0xFFFFFFFF;
+    for b in data { c = t.table[(c ^ u32(b)) & 0xFF] ^ (c >> 8); }
+    return c ^ 0xFFFFFFFF;
+}
+
+// Record layout (little-endian):
+//   u32 crc of the rest | u8 op (1 = set, 2 = delete) | u32 key length | u32 value length | key | value
+const HEADER = 13;
+
+class Store {
+    let path: string;
+    let data: map<string, string>;
+    let log: os.File;
+    let crc: Crc;
+    let records: int;         // records in the log, live or not
+    let recovered_bytes: int; // bytes of a torn tail dropped at open
+
+    func encode(op: u8, key: string, value: string) -> vector<byte> {
+        let rec = vector<byte>(HEADER + key.len() + value.len());
+        let s = rec.span();
+        s.span(4, 1)[0] = op;
+        s.write_u32(5, u32(key.len()));
+        s.write_u32(9, u32(value.len()));
+        s.span(HEADER, key.len()).copy_from(key.bytes());
+        s.span(HEADER + key.len(), value.len()).copy_from(value.bytes());
+        s.write_u32(0, crc32(this.crc, s.span(4, rec.len() - 4)));
+        return rec;
+    }
+
+    func append(op: u8, key: string, value: string) -> error {
+        let rec = this.encode(op, key, value);
+        try this.log.write_bytes(rec.span());
+        try this.log.flush();
+        this.records += 1;
+        return nil;
+    }
+
+    func set(key: string, value: string) -> error {
+        try this.append(1, key, value);
+        this.data[key] = value;
+        return nil;
+    }
+
+    func del(key: string) -> (bool, error) {
+        if (!this.data.contains(key)) { return false, nil; }
+        try this.append(2, key, "");
+        this.data.erase(key);
+        return true, nil;
+    }
+
+    // rewrite the log with one record per live key
+    func compact() -> error {
+        let tmp = this.path + ".tmp";
+        let out = try os.open(tmp, "w");
+        let keys = this.data.keys();
+        sort(keys);
+        for k in keys { try out.write_bytes(this.encode(1, k, this.data[k]).span()); }
+        try out.flush();
+        out.close();
+        this.log.close();
+        try os.rename(tmp, this.path);       // atomic: readers see the old or the new file
+        this.log = try os.open(this.path, "a");
+        this.records = keys.len();
+        return nil;
+    }
+}
+
+func open_store(path: string) -> (Store, error) {
+    let s = new Store();
+    s.path = path;
+    s.crc = crc_table();
+    if (os.exists(path)) {
+        let text = try os.read_file(path);
+        let bytes = text.bytes();
+        let pos = 0;
+        while (pos < bytes.len()) {
+            if (bytes.len() - pos < HEADER) { break; }
+            let rest = bytes.span(pos, bytes.len() - pos);
+            let klen = int(rest.read_u32(5));
+            let vlen = int(rest.read_u32(9));
+            let size = HEADER + klen + vlen;
+            if (klen < 0 || vlen < 0 || size > rest.len()) { break; }
+            if (crc32(s.crc, rest.span(4, size - 4)) != rest.read_u32(0)) { break; }
+            let key = string(rest.span(HEADER, klen));
+            let op = rest[4];
+            if (op == 1) { s.data[key] = string(rest.span(HEADER + klen, vlen)); }
+            else if (op == 2) { s.data.erase(key); }
+            else { break; }
+            s.records += 1;
+            pos += size;
+        }
+        if (pos < bytes.len()) {
+            // a crash in the middle of an append leaves a partial record: cut it off
+            s.recovered_bytes = bytes.len() - pos;
+            try os.write_file(path + ".tmp", text.substr(0, pos));
+            try os.rename(path + ".tmp", path);
+        }
+    }
+    s.log = try os.open(path, "a");
+    return s, nil;
+}
+
+func sort(v: vector<string>) {
+    for (let i = 1; i < v.len(); i += 1) {
+        let x = v[i];
+        let j = i - 1;
+        while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j -= 1; }
+        v[j + 1] = x;
+    }
+}
+
+func file_size(path: string) -> i64 {
+    let st, err = os.stat(path);
+    if (err != nil) { return -1; }
+    return st.size;
+}
+
+func show(s: Store) -> string {
+    let keys = s.data.keys();
+    sort(keys);
+    let out = "{";
+    for (let i = 0; i < keys.len(); i += 1) {
+        if (i > 0) { out = out + ", "; }
+        out = out + keys[i] + "=" + s.data[keys[i]];
+    }
+    return out + "}";
+}
+
+func demo() -> error {
+    let dir = f"/tmp/vlang-kv-{os.pid()}";
+    try os.mkdir(dir);
+    let path = dir + "/data.log";
+
+    let s = try open_store(path);
+    try s.set("lang", "vLang");
+    try s.set("os", "vOS");
+    try s.set("counter", "1");
+    for (let i = 2; i <= 50; i += 1) { try s.set("counter", f"{i}"); }
+    let _ = try s.del("os");
+    println(f"after 53 writes: {show(s)}, {s.records} records, {file_size(path)} bytes");
+    s.log.close();
+
+    // simulate a crash in the middle of an append: write half a record
+    let half = s.encode(1, "half-written", "this record is torn");
+    let f = try os.open(path, "a");
+    try f.write_bytes(half.span(0, 20));
+    f.close();
+
+    let r = try open_store(path);
+    println(f"reopened: {show(r)}, dropped a torn tail of {r.recovered_bytes} bytes");
+
+    try r.compact();
+    println(f"compacted: {r.records} records, {file_size(path)} bytes");
+    try r.set("note", "written after compaction");
+    r.log.close();
+
+    let again = try open_store(path);
+    println(f"reopened again: {show(again)}");
+    again.log.close();
+
+    // flip one byte inside the second record: its checksum no longer matches,
+    // so replay stops there and keeps only what came before it
+    let text = try os.read_file(path);
+    let bytes = vector<byte>(text.bytes());
+    bytes[30] ^= 0x01;
+    try os.write_file(path, string(bytes.span()));
+    let damaged = try open_store(path);
+    println(f"after a flipped bit: {show(damaged)}, dropped {damaged.recovered_bytes} bytes");
+    damaged.log.close();
+
+    let _ = os.remove(path);
+    let _ = os.remove(dir);
+    return nil;
+}
+
+func main() -> int {
+    let args = os.args();
+    if (args.len() == 2 && args[1] == "demo") {
+        let err = demo();
+        if (err != nil) { eprintln(err); return 1; }
+        return 0;
+    }
+    if (args.len() < 3) {
+        eprintln("usage: kv demo | kv DB (set K V | get K | del K | list | compact)");
+        return 2;
+    }
+    let s, err = open_store(args[1]);
+    if (err != nil) { eprintln(err); return 1; }
+    if (s.recovered_bytes > 0) { eprintln(f"kv: dropped {s.recovered_bytes} bytes of a torn record"); }
+    let cmd = args[2];
+    let cerr: error = nil;
+    if (cmd == "set" && args.len() == 5) { cerr = s.set(args[3], args[4]); }
+    else if (cmd == "get" && args.len() == 4) {
+        if (!s.data.contains(args[3])) { eprintln("not found"); return 1; }
+        println(s.data[args[3]]);
+    } else if (cmd == "del" && args.len() == 4) {
+        let found, derr = s.del(args[3]);
+        cerr = derr;
+        if (cerr == nil && !found) { eprintln("not found"); return 1; }
+    } else if (cmd == "list") { println(show(s)); }
+    else if (cmd == "compact") { cerr = s.compact(); }
+    else { eprintln("unknown command"); return 2; }
+    if (cerr != nil) { eprintln(cerr); return 1; }
+    return 0;
+}

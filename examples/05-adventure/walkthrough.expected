@@ -1,0 +1,62 @@
+Welcome to the Keep. Type 'help' for commands.
+== Great Hall ==
+Dusty banners hang from a vaulted ceiling.
+Exits: east, west
+> help
+Commands: go <dir> (or n/s/e/w), take <x>, drop <x>, use <x>, look, inv, quit
+> look
+== Great Hall ==
+Dusty banners hang from a vaulted ceiling.
+Exits: east, west
+> dance
+I don't understand "dance". Try 'help'.
+> e
+== Kitchen ==
+Cold ovens and a smell of old bread.
+You see: lamp
+Exits: down, west
+> take lamp
+Taken: lamp.
+> down
+== Cellar ==
+It is damp and very dark. A heavy iron door leads north.
+Exits: north, up
+> n
+The way north is locked. Maybe something here could open it.
+> use lamp
+Nothing happens when you use the lamp.
+> up
+== Kitchen ==
+Cold ovens and a smell of old bread.
+Exits: down, west
+> w
+== Great Hall ==
+Dusty banners hang from a vaulted ceiling.
+Exits: east, west
+> w
+== Library ==
+Shelves of mouldering books. Something glints under a desk.
+You see: key
+Exits: east
+> take key
+Taken: key.
+> e
+== Great Hall ==
+Dusty banners hang from a vaulted ceiling.
+Exits: east, west
+> e
+== Kitchen ==
+Cold ovens and a smell of old bread.
+Exits: down, west
+> down
+== Cellar ==
+It is damp and very dark. A heavy iron door leads north.
+Exits: north, up
+> use key
+You use the key. The way north swings open.
+> north
+== Treasury ==
+Gold! Heaps of it. You have won.
+Exits: south
+*** You found the treasure in 17 moves. ***
+cycle collector reclaimed 22 objects

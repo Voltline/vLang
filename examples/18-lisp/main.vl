@@ -1,0 +1,352 @@
+// A small Lisp (Scheme-flavoured): integers, symbols, lists, lambdas with
+// closures, define/set!/if/cond/let/begin/quote, and tail calls that do not
+// grow the native stack. Environments point at their parents and lambdas at
+// their environments, so recursive definitions form reference cycles; the
+// cycle collector cleans them up at the end.
+//   vlangc run main.vl -- program.lisp
+//   vlangc run main.vl                    (REPL on stdin)
+
+import os;
+
+enum Kind { Nil, Num, Sym, Str, List, Lambda, Builtin, Bool }
+
+class Value {
+    let kind: Kind;
+    let num: i64;
+    let text: string;                  // Sym, Str
+    let items: vector<Value>;          // List
+    let params: vector<string>;        // Lambda
+    let body: vector<Value>;           // Lambda
+    let env: Env;                      // Lambda
+    let fn: func(vector<Value>) -> (Value, error);   // Builtin
+    Value(kind: Kind) { this.kind = kind; }
+}
+
+class Env {
+    let vars: map<string, Value>;
+    let parent: Env;
+    Env(parent: Env) { this.parent = parent; }
+    func find(name: string) -> Env {
+        let e = this;
+        while (e != nil) {
+            if (e.vars.contains(name)) { return e; }
+            e = e.parent;
+        }
+        return nil;
+    }
+}
+
+func num(n: i64) -> Value { let v = new Value(Kind.Num); v.num = n; return v; }
+func sym(s: string) -> Value { let v = new Value(Kind.Sym); v.text = s; return v; }
+func boolean(b: bool) -> Value { let v = new Value(Kind.Bool); if (b) { v.num = 1; } return v; }
+func list(items: vector<Value>) -> Value { let v = new Value(Kind.List); v.items = items; return v; }
+func nil_value() -> Value { return new Value(Kind.Nil); }
+
+func truthy(v: Value) -> bool {
+    if (v.kind == Kind.Bool) { return v.num != 0; }
+    if (v.kind == Kind.Nil) { return false; }
+    return true;
+}
+
+// ---------- reader ----------
+
+func tokenize(src: string) -> vector<string> {
+    let out: vector<string>;
+    let i = 0;
+    while (i < src.len()) {
+        let c = src[i];
+        if (c == ';') {
+            while (i < src.len() && src[i] != '\n') { i += 1; }
+        } else if (c == '(' || c == ')' || c == '\'') {
+            out.push(src.substr(i, 1));
+            i += 1;
+        } else if (c == '"') {
+            let j = i + 1;
+            while (j < src.len() && src[j] != '"') { j += 1; }
+            out.push(src.substr(i, j - i + 1));
+            i = j + 1;
+        } else if (c == ' ' || c == '\n' || c == '\t' || c == '\r') {
+            i += 1;
+        } else {
+            let j = i;
+            while (j < src.len() && !" \n\t\r()'".contains(src.substr(j, 1))) { j += 1; }
+            out.push(src.substr(i, j - i));
+            i = j;
+        }
+    }
+    return out;
+}
+
+class Reader {
+    let toks: vector<string>;
+    let pos: int;
+    Reader(toks: vector<string>) { this.toks = toks; }
+    func done() -> bool { return this.pos >= this.toks.len(); }
+
+    func read() -> (Value, error) {
+        if (this.done()) { return nil, error("unexpected end of input"); }
+        let t = this.toks[this.pos];
+        this.pos += 1;
+        if (t == "(") {
+            let items: vector<Value>;
+            while (true) {
+                if (this.done()) { return nil, error("missing ')'"); }
+                if (this.toks[this.pos] == ")") { this.pos += 1; break; }
+                items.push(try this.read());
+            }
+            return list(items), nil;
+        }
+        if (t == ")") { return nil, error("unexpected ')'"); }
+        if (t == "'") {
+            let quoted = try this.read();
+            return list([sym("quote"), quoted]), nil;
+        }
+        if (t[0] == '"') {
+            let s = new Value(Kind.Str);
+            s.text = t.substr(1, t.len() - 2);
+            return s, nil;
+        }
+        if (t == "#t") { return boolean(true), nil; }
+        if (t == "#f") { return boolean(false), nil; }
+        let n, err = parse_int(t);
+        if (err == nil) { return num(n), nil; }
+        return sym(t), nil;
+    }
+}
+
+// ---------- printer ----------
+
+func show(v: Value) -> string {
+    match v.kind {
+        case Nil { return "()"; }
+        case Num { return f"{v.num}"; }
+        case Sym { return v.text; }
+        case Str { return v.text; }
+        case Bool { if (v.num != 0) { return "#t"; } return "#f"; }
+        case Lambda { return "#<lambda>"; }
+        case Builtin { return "#<builtin>"; }
+        case List {
+            let s = "(";
+            for (let i = 0; i < v.items.len(); i += 1) {
+                if (i > 0) { s = s + " "; }
+                s = s + show(v.items[i]);
+            }
+            return s + ")";
+        }
+    }
+}
+
+// ---------- evaluator ----------
+
+func is_sym(v: Value, name: string) -> bool { return v.kind == Kind.Sym && v.text == name; }
+
+func eval(x: Value, env: Env) -> (Value, error) {
+    // The loop replaces tail calls (if/cond/begin/let bodies and lambda calls)
+    // with a jump, so deep recursion in Lisp does not overflow vLang's stack.
+    while (true) {
+        match x.kind {
+            case Sym {
+                let e = env.find(x.text);
+                if (e == nil) { return nil, error(f"unbound symbol: {x.text}"); }
+                return e.vars[x.text], nil;
+            }
+            case List {
+                if (x.items.empty()) { return nil_value(), nil; }
+                let head = x.items[0];
+                let args = x.items;
+                if (is_sym(head, "quote")) { return args[1], nil; }
+                if (is_sym(head, "if")) {
+                    let c = try eval(args[1], env);
+                    if (truthy(c)) { x = args[2]; } else if (args.len() > 3) { x = args[3]; } else { return nil_value(), nil; }
+                    continue;
+                }
+                if (is_sym(head, "cond")) {
+                    let picked: Value = nil;
+                    for (let i = 1; i < args.len() && picked == nil; i += 1) {
+                        let clause = args[i];
+                        if (is_sym(clause.items[0], "else")) { picked = clause.items[1]; }
+                        else if (truthy(try eval(clause.items[0], env))) { picked = clause.items[1]; }
+                    }
+                    if (picked == nil) { return nil_value(), nil; }
+                    x = picked;
+                    continue;
+                }
+                if (is_sym(head, "define")) {
+                    if (args[1].kind == Kind.List) {
+                        // (define (name params...) body...)
+                        let sig = args[1].items;
+                        let lam = make_lambda(sig, 1, args, 2, env);
+                        env.vars[sig[0].text] = lam;
+                        return sym(sig[0].text), nil;
+                    }
+                    env.vars[args[1].text] = try eval(args[2], env);
+                    return sym(args[1].text), nil;
+                }
+                if (is_sym(head, "set!")) {
+                    let e = env.find(args[1].text);
+                    if (e == nil) { return nil, error(f"set! of unbound symbol: {args[1].text}"); }
+                    e.vars[args[1].text] = try eval(args[2], env);
+                    return nil_value(), nil;
+                }
+                if (is_sym(head, "lambda")) { return make_lambda(args[1].items, 0, args, 2, env), nil; }
+                if (is_sym(head, "let")) {
+                    let inner = new Env(env);
+                    for b in args[1].items { inner.vars[b.items[0].text] = try eval(b.items[1], env); }
+                    for (let i = 2; i < args.len() - 1; i += 1) { try eval(args[i], inner); }
+                    x = args[args.len() - 1];
+                    env = inner;
+                    continue;
+                }
+                if (is_sym(head, "begin")) {
+                    for (let i = 1; i < args.len() - 1; i += 1) { try eval(args[i], env); }
+                    x = args[args.len() - 1];
+                    continue;
+                }
+                // application
+                let f = try eval(head, env);
+                let vals: vector<Value>;
+                for (let i = 1; i < args.len(); i += 1) { vals.push(try eval(args[i], env)); }
+                if (f.kind == Kind.Builtin) { return f.fn(vals); }
+                if (f.kind != Kind.Lambda) { return nil, error(f"not a function: {show(f)}"); }
+                if (vals.len() != f.params.len()) {
+                    return nil, error(f"expected {f.params.len()} arguments, got {vals.len()}");
+                }
+                let call_env = new Env(f.env);
+                for (let i = 0; i < vals.len(); i += 1) { call_env.vars[f.params[i]] = vals[i]; }
+                for (let i = 0; i < f.body.len() - 1; i += 1) { try eval(f.body[i], call_env); }
+                x = f.body[f.body.len() - 1];
+                env = call_env;
+                continue;
+            }
+            default { return x, nil; }
+        }
+    }
+}
+
+func make_lambda(params: vector<Value>, skip: int, form: vector<Value>, body_from: int, env: Env) -> Value {
+    let lam = new Value(Kind.Lambda);
+    for (let i = skip; i < params.len(); i += 1) { lam.params.push(params[i].text); }
+    for (let i = body_from; i < form.len(); i += 1) { lam.body.push(form[i]); }
+    lam.env = env;
+    return lam;
+}
+
+// ---------- builtins ----------
+
+func builtin(env: Env, name: string, f: func(vector<Value>) -> (Value, error)) {
+    let b = new Value(Kind.Builtin);
+    b.fn = f;
+    env.vars[name] = b;
+}
+
+func check_nums(a: vector<Value>, name: string) -> error {
+    for v in a { if (v.kind != Kind.Num) { return error(f"{name}: expected numbers, got {show(v)}"); } }
+    return nil;
+}
+
+func global_env() -> Env {
+    let g = new Env(nil);
+    builtin(g, "+", func(a: vector<Value>) -> (Value, error) {
+        try check_nums(a, "+");
+        let s: i64 = 0;
+        for v in a { s += v.num; }
+        return num(s), nil;
+    });
+    builtin(g, "*", func(a: vector<Value>) -> (Value, error) {
+        try check_nums(a, "*");
+        let s: i64 = 1;
+        for v in a { s *= v.num; }
+        return num(s), nil;
+    });
+    builtin(g, "-", func(a: vector<Value>) -> (Value, error) {
+        try check_nums(a, "-");
+        if (a.len() == 1) { return num(-a[0].num), nil; }
+        let s = a[0].num;
+        for (let i = 1; i < a.len(); i += 1) { s -= a[i].num; }
+        return num(s), nil;
+    });
+    builtin(g, "quotient", func(a: vector<Value>) -> (Value, error) {
+        try check_nums(a, "quotient");
+        if (a[1].num == 0) { return nil, error("quotient: division by zero"); }
+        return num(a[0].num / a[1].num), nil;
+    });
+    builtin(g, "remainder", func(a: vector<Value>) -> (Value, error) {
+        try check_nums(a, "remainder");
+        if (a[1].num == 0) { return nil, error("remainder: division by zero"); }
+        return num(a[0].num % a[1].num), nil;
+    });
+    builtin(g, "<", func(a: vector<Value>) -> (Value, error) { try check_nums(a, "<"); return boolean(a[0].num < a[1].num), nil; });
+    builtin(g, ">", func(a: vector<Value>) -> (Value, error) { try check_nums(a, ">"); return boolean(a[0].num > a[1].num), nil; });
+    builtin(g, "=", func(a: vector<Value>) -> (Value, error) { try check_nums(a, "="); return boolean(a[0].num == a[1].num), nil; });
+    builtin(g, "car", func(a: vector<Value>) -> (Value, error) {
+        if (a[0].kind != Kind.List || a[0].items.empty()) { return nil, error("car of an empty list"); }
+        return a[0].items[0], nil;
+    });
+    builtin(g, "cdr", func(a: vector<Value>) -> (Value, error) {
+        if (a[0].kind != Kind.List || a[0].items.empty()) { return nil, error("cdr of an empty list"); }
+        let rest: vector<Value>;
+        for (let i = 1; i < a[0].items.len(); i += 1) { rest.push(a[0].items[i]); }
+        if (rest.empty()) { return nil_value(), nil; }
+        return list(rest), nil;
+    });
+    builtin(g, "cons", func(a: vector<Value>) -> (Value, error) {
+        let items: vector<Value>;
+        items.push(a[0]);
+        if (a[1].kind == Kind.List) { for v in a[1].items { items.push(v); } }
+        else if (a[1].kind != Kind.Nil) { items.push(a[1]); }
+        return list(items), nil;
+    });
+    builtin(g, "list", func(a: vector<Value>) -> (Value, error) {
+        if (a.empty()) { return nil_value(), nil; }
+        return list(a), nil;
+    });
+    builtin(g, "null?", func(a: vector<Value>) -> (Value, error) {
+        return boolean(a[0].kind == Kind.Nil || (a[0].kind == Kind.List && a[0].items.empty())), nil;
+    });
+    builtin(g, "display", func(a: vector<Value>) -> (Value, error) {
+        let parts = "";
+        for (let i = 0; i < a.len(); i += 1) {
+            if (i > 0) { parts = parts + " "; }
+            parts = parts + show(a[i]);
+        }
+        println(parts);
+        return nil_value(), nil;
+    });
+    return g;
+}
+
+func run_source(src: string, env: Env, echo: bool) -> error {
+    let r = new Reader(tokenize(src));
+    while (!r.done()) {
+        let form = try r.read();
+        let v = try eval(form, env);
+        if (echo && v.kind != Kind.Nil) { println(show(v)); }
+    }
+    return nil;
+}
+
+func main() -> int {
+    let env = global_env();
+    let args = os.args();
+    let status = 0;
+    if (args.len() > 1) {
+        let src, err = os.read_file(args[1]);
+        if (err != nil) { eprintln(err); return 1; }
+        let rerr = run_source(src, env, false);
+        if (rerr != nil) { eprintln("error:", rerr); status = 1; }
+    } else {
+        while (true) {
+            if (os.stdin().is_terminal()) { print("lisp> "); }
+            let line, ok = readln();
+            if (!ok) { break; }
+            let rerr = run_source(line, env, true);
+            if (rerr != nil) { println("error:", rerr); }
+        }
+    }
+    // closures captured `env`, and `env` holds the closures: a cycle
+    env = nil;
+    let before = live_objects();
+    collect_cycles();
+    if (os.env("LISP_STATS") != "") { eprintln(f"cycle collector freed {before - live_objects()} objects"); }
+    return status;
+}

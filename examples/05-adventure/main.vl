@@ -1,0 +1,209 @@
+// A tiny text adventure. Rooms point at each other (a reference cycle on
+// purpose); the cycle collector reclaims the whole map when the game ends.
+//   vlangc run main.vl              play interactively
+//   vlangc run main.vl < walkthrough.input
+
+import os;
+
+enum Command {
+    Go(dir: string),
+    Take(item: string),
+    Drop(item: string),
+    Use(item: string),
+    Look,
+    Inventory,
+    Help,
+    Quit,
+    Unknown(text: string)
+}
+
+class Room {
+    let name: string;
+    let description: string;
+    let exits: map<string, Room>;     // strong links in both directions -> cycles
+    let items: vector<string>;
+    let locked: map<string, string>;  // direction -> item that unlocks it
+    Room(name: string, description: string) {
+        this.name = name;
+        this.description = description;
+    }
+    func connect(dir: string, other: Room, back: string) {
+        this.exits[dir] = other;
+        other.exits[back] = this;
+    }
+}
+
+class Game {
+    let here: Room;
+    let inventory: vector<string>;
+    let moves: int;
+    let won: bool;
+
+    func describe() {
+        println(f"== {this.here.name} ==");
+        println(this.here.description);
+        if (!this.here.items.empty()) { println("You see:", join(this.here.items)); }
+        let dirs = this.here.exits.keys();
+        sort_strings(dirs);
+        println("Exits:", join(dirs));
+    }
+
+    func step(cmd: Command) -> bool {
+        this.moves += 1;
+        match cmd {
+            case Go(dir) {
+                if (!this.here.exits.contains(dir)) {
+                    println("You can't go that way.");
+                } else if (this.here.locked.contains(dir)) {
+                    println(f"The way {dir} is locked. Maybe something here could open it.");
+                } else {
+                    this.here = this.here.exits[dir];
+                    this.describe();
+                    if (this.here.name == "Treasury") { this.won = true; return false; }
+                }
+            }
+            case Take(item) {
+                let i = index_of(this.here.items, item);
+                if (i < 0) { println(f"There is no {item} here."); }
+                else {
+                    this.here.items.erase(i);
+                    this.inventory.push(item);
+                    println(f"Taken: {item}.");
+                }
+            }
+            case Drop(item) {
+                let i = index_of(this.inventory, item);
+                if (i < 0) { println(f"You don't have a {item}."); }
+                else {
+                    this.inventory.erase(i);
+                    this.here.items.push(item);
+                    println(f"Dropped: {item}.");
+                }
+            }
+            case Use(item) {
+                if (index_of(this.inventory, item) < 0) {
+                    println(f"You don't have a {item}.");
+                    return true;
+                }
+                let opened = false;
+                for dir in this.here.locked.keys() {
+                    if (this.here.locked[dir] == item) {
+                        this.here.locked.erase(dir);
+                        println(f"You use the {item}. The way {dir} swings open.");
+                        opened = true;
+                    }
+                }
+                if (!opened) { println(f"Nothing happens when you use the {item}."); }
+            }
+            case Look { this.describe(); }
+            case Inventory {
+                if (this.inventory.empty()) { println("You carry nothing."); }
+                else { println("You carry:", join(this.inventory)); }
+            }
+            case Help { println("Commands: go <dir> (or n/s/e/w), take <x>, drop <x>, use <x>, look, inv, quit"); }
+            case Quit { return false; }
+            case Unknown(text) { println(f"I don't understand \"{text}\". Try 'help'."); }
+        }
+        return true;
+    }
+}
+
+func parse(line: string) -> Command {
+    let words: vector<string>;
+    for w in line.to_lower().split(" ") { if (w != "") { words.push(w); } }
+    if (words.empty()) { return Command.Unknown(text: line); }
+    let verb = words[0];
+    let rest = "";
+    if (words.len() > 1) { rest = words[1]; }
+    match verb {
+        case "n", "s", "e", "w", "north", "south", "east", "west", "up", "down" { return Command.Go(dir: expand(verb)); }
+        case "go", "walk" { return Command.Go(dir: expand(rest)); }
+        case "take", "get" { return Command.Take(item: rest); }
+        case "drop" { return Command.Drop(item: rest); }
+        case "use", "open" { return Command.Use(item: rest); }
+        case "look", "l" { return Command.Look; }
+        case "inv", "i", "inventory" { return Command.Inventory; }
+        case "help", "?" { return Command.Help; }
+        case "quit", "q" { return Command.Quit; }
+        default { return Command.Unknown(text: line); }
+    }
+}
+
+func expand(d: string) -> string {
+    match d {
+        case "n" { return "north"; }
+        case "s" { return "south"; }
+        case "e" { return "east"; }
+        case "w" { return "west"; }
+        default { return d; }
+    }
+}
+
+func index_of(v: vector<string>, x: string) -> int {
+    for (let i = 0; i < v.len(); i += 1) { if (v[i] == x) { return i; } }
+    return -1;
+}
+
+func join(v: vector<string>) -> string {
+    let s = "";
+    for (let i = 0; i < v.len(); i += 1) {
+        if (i > 0) { s = s + ", "; }
+        s = s + v[i];
+    }
+    return s;
+}
+
+func sort_strings(v: vector<string>) {
+    // insertion sort: map keys come back in no particular order
+    for (let i = 1; i < v.len(); i += 1) {
+        let x = v[i];
+        let j = i - 1;
+        while (j >= 0 && v[j] > x) {
+            v[j + 1] = v[j];
+            j -= 1;
+        }
+        v[j + 1] = x;
+    }
+}
+
+func build_world() -> Room {
+    let hall = new Room("Great Hall", "Dusty banners hang from a vaulted ceiling.");
+    let library = new Room("Library", "Shelves of mouldering books. Something glints under a desk.");
+    let kitchen = new Room("Kitchen", "Cold ovens and a smell of old bread.");
+    let cellar = new Room("Cellar", "It is damp and very dark. A heavy iron door leads north.");
+    let treasury = new Room("Treasury", "Gold! Heaps of it. You have won.");
+    hall.connect("west", library, "east");
+    hall.connect("east", kitchen, "west");
+    kitchen.connect("down", cellar, "up");
+    cellar.connect("north", treasury, "south");
+    library.items.push("key");
+    kitchen.items.push("lamp");
+    cellar.locked["north"] = "key";
+    return hall;
+}
+
+func main() -> int {
+    let g = new Game();
+    g.here = build_world();
+    println("Welcome to the Keep. Type 'help' for commands.");
+    g.describe();
+    let interactive = os.stdin().is_terminal();
+    while (true) {
+        if (interactive) { print("> "); }
+        let line, ok = readln();
+        if (!ok) { break; }
+        if (line.trim() == "") { continue; }
+        if (!interactive) { println(f"> {line}"); }
+        if (!g.step(parse(line.trim()))) { break; }
+    }
+    if (g.won) { println(f"*** You found the treasure in {g.moves} moves. ***"); }
+    else { println("Goodbye."); }
+
+    // The five rooms reference each other, so reference counting alone
+    // cannot free them. The cycle collector can.
+    g = nil;
+    let before = live_objects();
+    collect_cycles();
+    println(f"cycle collector reclaimed {before - live_objects()} objects");
+    return 0;
+}

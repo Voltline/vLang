@@ -1,0 +1,179 @@
+// Image processing on a grayscale image: draw a test picture, then
+// Gaussian blur (3x3 kernel in a [3, 3]int array), Sobel edge detection and
+// Floyd-Steinberg dithering. Results are written as PGM files and previewed
+// as ASCII art.
+//   vlangc -O2 main.vl -o filters && ./filters [output-dir]
+
+import os;
+
+extern "C" func sqrt(x: f64) -> f64;
+
+class Image {
+    let w: int;
+    let h: int;
+    let px: vector<u8>;
+    Image(w: int, h: int) {
+        this.w = w;
+        this.h = h;
+        this.px = vector<u8>(w * h);
+    }
+    // clamped reads make every filter handle the borders the same way
+    func get(x: int, y: int) -> int {
+        let cx = x;
+        let cy = y;
+        if (cx < 0) { cx = 0; }
+        if (cx >= this.w) { cx = this.w - 1; }
+        if (cy < 0) { cy = 0; }
+        if (cy >= this.h) { cy = this.h - 1; }
+        return int(this.px[cy * this.w + cx]);
+    }
+    func set(x: int, y: int, v: int) {
+        let c = v;
+        if (c < 0) { c = 0; }
+        if (c > 255) { c = 255; }
+        this.px[y * this.w + x] = u8(c);
+    }
+}
+
+func test_picture(w: int, h: int) -> Image {
+    let img = new Image(w, h);
+    for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+            let v = x * 200 / w + 30;                                  // horizontal gradient
+            let dx = x - w / 3;
+            let dy = y - h / 2;
+            if (dx * dx + dy * dy < (h / 3) * (h / 3)) { v = 235; }    // bright disc
+            if (x > w * 3 / 5 && x < w * 9 / 10 && y > h / 5 && y < h * 4 / 5) { v = 20; }   // dark square
+            img.set(x, y, v);
+        }
+    }
+    return img;
+}
+
+func convolve(src: Image, k: [3, 3]int, divisor: int) -> Image {
+    let out = new Image(src.w, src.h);
+    for (let y = 0; y < src.h; y += 1) {
+        for (let x = 0; x < src.w; x += 1) {
+            let sum = 0;
+            for (let j = 0; j < 3; j += 1) {
+                for (let i = 0; i < 3; i += 1) { sum += k[j, i] * src.get(x + i - 1, y + j - 1); }
+            }
+            out.set(x, y, sum / divisor);
+        }
+    }
+    return out;
+}
+
+func sobel(src: Image) -> Image {
+    let gx: [3, 3]int;
+    let gy: [3, 3]int;
+    // Sobel kernels, filled in place (2-D arrays have no literal form)
+    let rows: [3]int = [-1, 0, 1];
+    let weights: [3]int = [1, 2, 1];
+    for (let j = 0; j < 3; j += 1) {
+        for (let i = 0; i < 3; i += 1) {
+            gx[j, i] = rows[i] * weights[j];
+            gy[j, i] = rows[j] * weights[i];
+        }
+    }
+    let out = new Image(src.w, src.h);
+    for (let y = 0; y < src.h; y += 1) {
+        for (let x = 0; x < src.w; x += 1) {
+            let sx = 0;
+            let sy = 0;
+            for (let j = 0; j < 3; j += 1) {
+                for (let i = 0; i < 3; i += 1) {
+                    let v = src.get(x + i - 1, y + j - 1);
+                    sx += gx[j, i] * v;
+                    sy += gy[j, i] * v;
+                }
+            }
+            out.set(x, y, int(sqrt(f64(sx * sx + sy * sy))) / 4);
+        }
+    }
+    return out;
+}
+
+// error diffusion to pure black and white
+func dither(src: Image) -> Image {
+    let err = vector<int>(src.w * src.h);
+    for (let i = 0; i < err.len(); i += 1) { err[i] = int(src.px[i]); }
+    let out = new Image(src.w, src.h);
+    for (let y = 0; y < src.h; y += 1) {
+        for (let x = 0; x < src.w; x += 1) {
+            let old = err[y * src.w + x];
+            let v = 0;
+            if (old >= 128) { v = 255; }
+            out.set(x, y, v);
+            let e = old - v;
+            if (x + 1 < src.w) { err[y * src.w + x + 1] += e * 7 / 16; }
+            if (y + 1 < src.h) {
+                if (x > 0) { err[(y + 1) * src.w + x - 1] += e * 3 / 16; }
+                err[(y + 1) * src.w + x] += e * 5 / 16;
+                if (x + 1 < src.w) { err[(y + 1) * src.w + x + 1] += e / 16; }
+            }
+        }
+    }
+    return out;
+}
+
+func write_pgm(img: Image, path: string) -> error {
+    let f = try os.open(path, "w");
+    defer f.close();
+    try f.write(f"P5\n{img.w} {img.h}\n255\n");
+    return f.write_bytes(img.px.span());
+}
+
+// one character per 2x4 block of pixels (terminal cells are tall)
+func ascii(img: Image) -> string {
+    let ramp = " .:-=+*#%@";
+    let s = "";
+    for (let y = 0; y + 4 <= img.h; y += 4) {
+        for (let x = 0; x + 2 <= img.w; x += 2) {
+            let sum = 0;
+            for (let j = 0; j < 4; j += 1) { for (let i = 0; i < 2; i += 1) { sum += img.get(x + i, y + j); } }
+            let level = sum / 8 * (ramp.len() - 1) / 255;
+            s = s + ramp.substr(level, 1);
+        }
+        s = s + "\n";
+    }
+    return s;
+}
+
+func histogram_mean(img: Image) -> int {
+    let total: i64 = 0;
+    for p in img.px { total += i64(p); }
+    return int(total / i64(img.px.len()));
+}
+
+func main() -> int {
+    let dir = "";
+    let args = os.args();
+    if (args.len() > 1) { dir = args[1]; }
+
+    let img = test_picture(96, 64);
+    let gauss: [3, 3]int;
+    let g: [3]int = [1, 2, 1];
+    for (let j = 0; j < 3; j += 1) { for (let i = 0; i < 3; i += 1) { gauss[j, i] = g[i] * g[j]; } }
+    let blurred = convolve(img, gauss, 16);
+    let edges = sobel(blurred);
+    let dithered = dither(img);
+
+    println("original:");
+    print(ascii(img));
+    println("edges (Sobel after Gaussian blur):");
+    print(ascii(edges));
+    println(f"mean brightness: original {histogram_mean(img)}, blurred {histogram_mean(blurred)}, dithered {histogram_mean(dithered)}");
+
+    if (dir != "") {
+        let names = ["original", "blurred", "edges", "dithered"];
+        let images = [img, blurred, edges, dithered];
+        for (let i = 0; i < names.len(); i += 1) {
+            let path = dir + "/" + names[i] + ".pgm";
+            let err = write_pgm(images[i], path);
+            if (err != nil) { eprintln(err); return 1; }
+            println("wrote", path);
+        }
+    }
+    return 0;
+}

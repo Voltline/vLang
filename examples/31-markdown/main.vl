@@ -1,0 +1,197 @@
+// md2html: a Markdown subset to HTML converter.
+// Blocks: # headings, paragraphs, > quotes, - / * and 1. lists, ``` fenced
+// code, --- rules. Inline: **bold**, *italic*, `code`, [links](url).
+// HTML special characters are escaped everywhere.
+//   vlangc run main.vl -- README.md > out.html
+
+import os;
+
+func escape(s: string) -> string {
+    let out = "";
+    let start = 0;
+    for (let i = 0; i < s.len(); i += 1) {
+        let rep = "";
+        let c = s[i];
+        if (c == '&') { rep = "&amp;"; } else if (c == '<') { rep = "&lt;"; }
+        else if (c == '>') { rep = "&gt;"; } else if (c == '"') { rep = "&quot;"; }
+        if (rep != "") {
+            out = out + s.substr(start, i - start) + rep;
+            start = i + 1;
+        }
+    }
+    return out + s.substr(start, -1);
+}
+
+// find `marker` in s at or after `from`; -1 if absent
+func find_from(s: string, marker: string, from: int) -> int {
+    if (from >= s.len()) { return -1; }
+    let i = s.substr(from, -1).find(marker);
+    if (i < 0) { return -1; }
+    return from + i;
+}
+
+func inline(s: string) -> string {
+    let out = "";
+    let i = 0;
+    while (i < s.len()) {
+        let c = s[i];
+        if (c == '`') {
+            let end = find_from(s, "`", i + 1);
+            if (end > i) {
+                out = out + "<code>" + escape(s.substr(i + 1, end - i - 1)) + "</code>";
+                i = end + 1;
+                continue;
+            }
+        }
+        if (c == '*' && i + 1 < s.len() && s[i + 1] == '*') {
+            let end = find_from(s, "**", i + 2);
+            if (end > i) {
+                out = out + "<strong>" + inline(s.substr(i + 2, end - i - 2)) + "</strong>";
+                i = end + 2;
+                continue;
+            }
+        }
+        if (c == '*' || c == '_') {
+            let end = find_from(s, s.substr(i, 1), i + 1);
+            if (end > i + 1) {
+                out = out + "<em>" + inline(s.substr(i + 1, end - i - 1)) + "</em>";
+                i = end + 1;
+                continue;
+            }
+        }
+        if (c == '[') {
+            let close = find_from(s, "](", i + 1);
+            let paren = -1;
+            if (close > 0) { paren = find_from(s, ")", close + 2); }
+            if (close > 0 && paren > 0) {
+                let text = s.substr(i + 1, close - i - 1);
+                let url = s.substr(close + 2, paren - close - 2);
+                out = out + "<a href=\"" + escape(url) + "\">" + inline(text) + "</a>";
+                i = paren + 1;
+                continue;
+            }
+        }
+        out = out + escape(s.substr(i, 1));
+        i += 1;
+    }
+    return out;
+}
+
+func starts(s: string, p: string) -> bool { return s.len() >= p.len() && s.substr(0, p.len()) == p; }
+
+// "3. text" -> 3 characters to skip, or 0 when the line is not an ordered item
+func ordered_marker(s: string) -> int {
+    let i = 0;
+    while (i < s.len() && s[i] >= '0' && s[i] <= '9') { i += 1; }
+    if (i > 0 && i + 1 < s.len() && s[i] == '.' && s[i + 1] == ' ') { return i + 2; }
+    return 0;
+}
+
+class Writer {
+    let out: string;
+    let para: vector<string>;
+    let list: string;          // "", "ul" or "ol"
+    let quote: vector<string>;
+
+    func emit(s: string) { this.out = this.out + s + "\n"; }
+
+    func flush_para() {
+        if (this.para.empty()) { return; }
+        let text = "";
+        for (let i = 0; i < this.para.len(); i += 1) {
+            if (i > 0) { text = text + " "; }
+            text = text + this.para[i];
+        }
+        this.emit("<p>" + inline(text) + "</p>");
+        this.para.clear();
+    }
+    func close_list() {
+        if (this.list != "") { this.emit("</" + this.list + ">"); this.list = ""; }
+    }
+    func flush_quote() {
+        if (this.quote.empty()) { return; }
+        // a quote's contents are Markdown too: convert them recursively
+        let inner = "";
+        for q in this.quote { inner = inner + q + "\n"; }
+        this.emit("<blockquote>\n" + convert(inner) + "</blockquote>");
+        this.quote.clear();
+    }
+    func flush_all() {
+        this.flush_para();
+        this.close_list();
+        this.flush_quote();
+    }
+}
+
+func convert(md: string) -> string {
+    let w = new Writer();
+    let lines = md.split("\n");
+    let i = 0;
+    while (i < lines.len()) {
+        let raw = lines[i];
+        let line = raw.trim();
+        i += 1;
+        if (starts(line, "```")) {
+            w.flush_all();
+            let lang = line.substr(3, -1).trim();
+            let code = "";
+            while (i < lines.len() && !starts(lines[i].trim(), "```")) {
+                code = code + escape(lines[i]) + "\n";
+                i += 1;
+            }
+            i += 1;                         // the closing fence
+            let cls = "";
+            if (lang != "") { cls = " class=\"language-" + escape(lang) + "\""; }
+            w.emit("<pre><code" + cls + ">" + code + "</code></pre>");
+            continue;
+        }
+        if (starts(line, ">")) {
+            w.flush_para();
+            w.close_list();
+            w.quote.push(line.substr(1, -1).trim());
+            continue;
+        }
+        w.flush_quote();
+        if (line == "") { w.flush_para(); w.close_list(); continue; }
+        if (line == "---" || line == "***") { w.flush_all(); w.emit("<hr>"); continue; }
+        if (line[0] == '#') {
+            let level = 0;
+            while (level < line.len() && line[level] == '#') { level += 1; }
+            if (level <= 6 && level < line.len() && line[level] == ' ') {
+                w.flush_all();
+                w.emit(f"<h{level}>" + inline(line.substr(level + 1, -1).trim()) + f"</h{level}>");
+                continue;
+            }
+        }
+        let kind = "";
+        let skip = 0;
+        if (starts(line, "- ") || starts(line, "* ")) { kind = "ul"; skip = 2; }
+        else if (ordered_marker(line) > 0) { kind = "ol"; skip = ordered_marker(line); }
+        if (kind != "") {
+            w.flush_para();
+            if (w.list != kind) { w.close_list(); w.emit("<" + kind + ">"); w.list = kind; }
+            w.emit("  <li>" + inline(line.substr(skip, -1)) + "</li>");
+            continue;
+        }
+        w.close_list();
+        w.para.push(line);
+    }
+    w.flush_all();
+    return w.out;
+}
+
+func main() -> int {
+    let args = os.args();
+    let text = "";
+    if (args.len() > 1) {
+        let t, err = os.read_file(args[1]);
+        if (err != nil) { eprintln(err); return 1; }
+        text = t;
+    } else {
+        let t, err = os.stdin().read_all();
+        if (err != nil) { eprintln(err); return 1; }
+        text = t;
+    }
+    print(convert(text));
+    return 0;
+}

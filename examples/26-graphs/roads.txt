@@ -1,0 +1,35 @@
+# distances in km (rounded, roads not straight lines)
+[roads]
+Amsterdam Utrecht 45
+Amsterdam Haarlem 20
+Haarlem Leiden 32
+Leiden TheHague 18
+TheHague Rotterdam 25
+Utrecht Rotterdam 57
+Utrecht Arnhem 64
+Rotterdam Breda 50
+Breda Eindhoven 60
+Eindhoven Arnhem 85
+Utrecht Eindhoven 92
+Leiden Utrecht 55
+# an island with no road to the mainland
+Texel DenBurg 5
+
+[build]
+libc runtime
+runtime compiler
+lexer parser
+parser compiler
+compiler stdlib
+runtime stdlib
+stdlib tests
+compiler tests
+
+[links]
+a b
+b c
+c a
+c d
+d e
+e d
+f e

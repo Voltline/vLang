@@ -1,0 +1,147 @@
+// A three-stage concurrent pipeline over synthetic web-server logs:
+//
+//   generator --lines--> N parser workers --hits--> aggregator
+//                                 \--bad lines--> error counter (atomic)
+//
+// Shows spawn, bounded channels (backpressure), closing a channel once all
+// producers are done, select with a timeout, cancel_token, atomic and mutex.
+
+import os;
+import std;
+
+struct Hit {
+    let path: string;
+    let status: int;
+    let ms: int;
+}
+
+class Stats {
+    let parsed: readonly atomic<i64>;
+    let rejected: readonly atomic<i64>;
+    let slowest: readonly mutex<vector<string>>;   // shared, so behind a lock
+}
+
+// Deterministic pseudo-random numbers: a small LCG kept in a struct.
+struct Lcg {
+    let state: u64;
+    func next(n: int) -> int {
+        this.state = this.state * 6364136223846793005 + 1442695040888963407;
+        return int((this.state >> 33) % u64(n));
+    }
+}
+
+func generate(out: channel<string>, count: int) {
+    let paths = ["/", "/login", "/api/items", "/api/items/42", "/static/app.js", "/admin"];
+    let codes = [200, 200, 200, 200, 304, 404, 500];
+    let rng = Lcg(state: 2026);
+    for (let i = 0; i < count; i += 1) {
+        let p = paths[rng.next(paths.len())];
+        let c = codes[rng.next(codes.len())];
+        let ms = 1 + rng.next(400);
+        if (rng.next(50) == 0) {
+            out.send(f"garbage line {i}");            // malformed input on purpose
+        } else {
+            out.send(f"GET {p} {c} {ms}ms");
+        }
+    }
+    out.close();
+}
+
+func parse_line(line: string) -> (Hit, error) {
+    let f = line.split(" ");
+    if (f.len() != 4 || f[0] != "GET" || f[3].len() < 3) {
+        return Hit(), error(f"malformed: {line}");
+    }
+    let status = try parse_int(f[2]);
+    let ms = try parse_int(f[3].substr(0, f[3].len() - 2));
+    return Hit(path: f[1], status: int(status), ms: int(ms)), nil;
+}
+
+func worker(lines: channel<string>, hits: channel<Hit>, stats: Stats, done: channel<bool>) {
+    for line in lines {
+        let h, err = parse_line(line);
+        if (err != nil) {
+            stats.rejected.fetch_add(1);
+            continue;
+        }
+        stats.parsed.fetch_add(1);
+        if (h.ms >= 399) {
+            stats.slowest.lock();
+            stats.slowest.get().push(f"{h.path} {h.ms}ms");
+            stats.slowest.unlock();
+        }
+        hits.send(h);
+    }
+    done.send(true);
+}
+
+func main() -> int {
+    let total = 20000;
+    let workers = 4;
+    let lines = channel<string>(64);   // bounded: the generator waits when workers fall behind
+    let hits = channel<Hit>(64);
+    let done = channel<bool>(workers);
+    let stats = new Stats();
+    let stop: cancel_token;
+
+    spawn { generate(lines, total); }
+    for (let w = 0; w < workers; w += 1) {
+        spawn { worker(lines, hits, stats, done); }
+    }
+    // closer: when every worker has finished, no more hits can arrive
+    spawn {
+        for (let w = 0; w < workers; w += 1) { done.recv(); }
+        hits.close();
+    }
+    // progress monitor: wakes every 5 ms until cancelled
+    spawn {
+        let ticks = 0;
+        while (true) {
+            select {
+                case stop.done().recv() {
+                    eprintln(f"[monitor] stopped after {ticks} ticks");
+                    return;
+                }
+                case std.after(5).recv() {
+                    ticks += 1;
+                    eprintln(f"[monitor] parsed so far: {stats.parsed.load()}");
+                }
+            }
+        }
+    }
+
+    // aggregator runs on the main task
+    let by_path: map<string, int>;
+    let by_status: map<int, int>;
+    let total_ms: i64 = 0;
+    let n = 0;
+    for h in hits {
+        by_path[h.path] += 1;
+        by_status[h.status] += 1;
+        total_ms += h.ms;
+        n += 1;
+    }
+    stop.cancel();
+
+    println(f"lines: {total}, parsed: {stats.parsed.load()}, rejected: {stats.rejected.load()}");
+    println(f"mean latency: {f64(total_ms) / f64(n):.1f} ms");
+    println("requests by path:");
+    let paths = by_path.keys();
+    sort(paths);
+    for p in paths { println(f"  {p:<16}{by_path[p]:>6}"); }
+    println("requests by status:");
+    for code in [200, 304, 404, 500] { println(f"  {code}  {by_status[code]:>6}"); }
+    stats.slowest.lock();
+    println(f"requests at 399ms or more: {stats.slowest.get().len()}");
+    stats.slowest.unlock();
+    return 0;
+}
+
+func sort(v: vector<string>) {
+    for (let i = 1; i < v.len(); i += 1) {
+        let x = v[i];
+        let j = i - 1;
+        while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j -= 1; }
+        v[j + 1] = x;
+    }
+}

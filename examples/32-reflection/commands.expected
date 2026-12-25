@@ -1,0 +1,31 @@
+Device has 4 fields: name volume muted channel
+  and 6 methods: set_volume louder mute unmute tune status
+Recorder has 5 fields: name volume muted channel recording
+  and 8 methods: set_volume louder mute unmute tune status record stop
+> tv status
+  tv: volume 30, channel 0, playing
+  -> 30
+> tv set_volume 55
+  -> 55
+> tv louder 60
+  -> 100
+> tv mute
+  -> 0
+> tv status
+  tv: volume 100, channel 0, muted
+  -> 100
+> tv tune 7
+  -> 7
+> tv tune 120
+  -> -1
+> deck record
+  -> 1
+> deck status
+  deck: volume 30, channel 0, playing
+  -> 30
+> tv record
+  Device has no method record
+> radio status
+  no device radio
+> tv set_volume loud
+  bad argument: invalid integer: loud

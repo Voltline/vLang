@@ -1,0 +1,15 @@
++----------------------------------------+
+|vOS console (freestanding vLang)        |
+|yellow on blue                          |
+|line -1000      ok                      |
+|line -4000      ok                      |
+|line -9000      ok                      |
+|line -16000     ok                      |
+|line -25000     ok                      |
+|line -36000     ok                      |
+|line -49000     ok                      |
+|line -64000     ok                      |
+|this long line wraps at forty columns, t|
+|hen scrolls                             |
++----------------------------------------+
+cursor at row 11, column 11; 14 cells not in the default colour

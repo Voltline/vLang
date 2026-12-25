@@ -1,0 +1,320 @@
+// Chess move generation checked by perft: count every legal move sequence
+// to a given depth and compare with the published numbers. Covers castling,
+// en passant, promotion and pins. The board is a 0x88 array inside a value
+// struct, so "make move" is "copy the position and change the copy".
+//   vlangc -O2 main.vl -o perft && ./perft [max-depth]
+
+import os;
+import std;
+
+// pieces: 1 pawn 2 knight 3 bishop 4 rook 5 queen 6 king; negative = black
+const PAWN = 1;
+const KNIGHT = 2;
+const BISHOP = 3;
+const ROOK = 4;
+const QUEEN = 5;
+const KING = 6;
+
+struct Move {
+    let from: int;
+    let to: int;
+    let promo: int;     // piece type, 0 if none
+}
+
+struct Pos {
+    let board: [128]i8;
+    let white: bool;         // side to move
+    let castle: int;         // bits: 1 = K, 2 = Q, 4 = k, 8 = q
+    let ep: int;             // en-passant target square, or -1
+    let kings: [2]int;       // [white, black]
+
+    func at(sq: int) -> int { return int(this.board[sq]); }
+}
+
+func on_board(sq: int) -> bool { return sq & 0x88 == 0; }
+func sq_of(file: int, rank: int) -> int { return rank * 16 + file; }
+
+func parse_fen(fen: string) -> (Pos, error) {
+    let p = Pos(ep: -1);
+    let parts = fen.split(" ");
+    if (parts.len() < 4) { return p, error("FEN needs at least 4 fields"); }
+    let rank = 7;
+    let file = 0;
+    for c in parts[0] {
+        if (c == '/') { rank -= 1; file = 0; continue; }
+        if (c >= '1' && c <= '8') { file += int(c - '0'); continue; }
+        let lower = c | 0x20;
+        let t = 0;
+        match lower {
+            case 'p' { t = PAWN; }
+            case 'n' { t = KNIGHT; }
+            case 'b' { t = BISHOP; }
+            case 'r' { t = ROOK; }
+            case 'q' { t = QUEEN; }
+            case 'k' { t = KING; }
+            default { return p, error(f"bad piece '{c:c}' in FEN"); }
+        }
+        let white = c != lower;
+        let sq = sq_of(file, rank);
+        if (white) { p.board[sq] = i8(t); } else { p.board[sq] = i8(-t); }
+        if (t == KING) { if (white) { p.kings[0] = sq; } else { p.kings[1] = sq; } }
+        file += 1;
+    }
+    p.white = parts[1] == "w";
+    for c in parts[2] {
+        if (c == 'K') { p.castle |= 1; } else if (c == 'Q') { p.castle |= 2; }
+        else if (c == 'k') { p.castle |= 4; } else if (c == 'q') { p.castle |= 8; }
+    }
+    if (parts[3] != "-") { p.ep = sq_of(int(parts[3][0] - 'a'), int(parts[3][1] - '1')); }
+    return p, nil;
+}
+
+func abs(x: int) -> int { if (x < 0) { return -x; } return x; }
+
+// Direction tables. A list literal such as [1, -1, 16, -16] builds a new
+// vector on the heap every time it runs; fixed arrays live on the stack,
+// which made perft about 5x faster.
+struct Dirs {
+    let knight: [8]int;
+    let king: [8]int;
+    let rook: [4]int;
+    let bishop: [4]int;
+}
+
+func dirs() -> Dirs {
+    return Dirs(knight: [33, 31, 18, 14, -33, -31, -18, -14], king: [1, -1, 16, -16, 17, 15, -17, -15],
+                rook: [1, -1, 16, -16], bishop: [17, 15, -17, -15]);
+}
+
+// Is `sq` attacked by the side `by_white`?
+func attacked(p: Pos, sq: int, by_white: bool) -> bool {
+    let t = dirs();
+    let sign = -1;
+    if (by_white) { sign = 1; }
+    // pawns: a white pawn attacks up-left/up-right, so look down from sq
+    let pdir = -16;
+    if (!by_white) { pdir = 16; }
+    if (on_board(sq + pdir - 1) && p.at(sq + pdir - 1) == sign * PAWN) { return true; }
+    if (on_board(sq + pdir + 1) && p.at(sq + pdir + 1) == sign * PAWN) { return true; }
+    for d in t.knight {
+        let s = sq + d;
+        if (on_board(s) && p.at(s) == sign * KNIGHT) { return true; }
+    }
+    for d in t.king {
+        let s = sq + d;
+        if (on_board(s) && p.at(s) == sign * KING) { return true; }
+    }
+    for d in t.rook {
+        let s = sq + d;
+        while (on_board(s)) {
+            let v = p.at(s);
+            if (v != 0) {
+                if (v == sign * ROOK || v == sign * QUEEN) { return true; }
+                break;
+            }
+            s += d;
+        }
+    }
+    for d in t.bishop {
+        let s = sq + d;
+        while (on_board(s)) {
+            let v = p.at(s);
+            if (v != 0) {
+                if (v == sign * BISHOP || v == sign * QUEEN) { return true; }
+                break;
+            }
+            s += d;
+        }
+    }
+    return false;
+}
+
+// pseudo-legal moves; legality is checked after making them
+func generate(p: Pos, out: vector<Move>) {
+    let t = dirs();
+    let sign = -1;
+    if (p.white) { sign = 1; }
+    for (let sq = 0; sq < 128; sq += 1) {
+        if (!on_board(sq)) { sq += 7; continue; }
+        let v = p.at(sq) * sign;
+        if (v <= 0) { continue; }
+        if (v == PAWN) {
+            let fwd = 16 * sign;
+            let start_rank = 1;
+            let promo_rank = 7;
+            if (!p.white) { start_rank = 6; promo_rank = 0; }
+            let one = sq + fwd;
+            if (on_board(one) && p.at(one) == 0) {
+                add_pawn(out, sq, one, promo_rank);
+                let two = one + fwd;
+                if (sq / 16 == start_rank && p.at(two) == 0) { out.push(Move(from: sq, to: two)); }
+            }
+            let sides: [2]int = [fwd - 1, fwd + 1];
+            for k in sides {
+                let to = sq + k;
+                if (!on_board(to)) { continue; }
+                if (p.at(to) * sign < 0 || to == p.ep) { add_pawn(out, sq, to, promo_rank); }
+            }
+            continue;
+        }
+        if (v == KNIGHT || v == KING) {
+            let jumps = t.knight;
+            if (v == KING) { jumps = t.king; }
+            for d in jumps {
+                let to = sq + d;
+                if (on_board(to) && p.at(to) * sign <= 0) { out.push(Move(from: sq, to: to)); }
+            }
+            if (v == KING) { add_castles(p, out); }
+            continue;
+        }
+        if (v == BISHOP || v == QUEEN) { for d in t.bishop { slide(p, out, sq, d, sign); } }
+        if (v == ROOK || v == QUEEN) { for d in t.rook { slide(p, out, sq, d, sign); } }
+    }
+}
+
+func slide(p: Pos, out: vector<Move>, sq: int, d: int, sign: int) {
+    let to = sq + d;
+    while (on_board(to)) {
+        let w = p.at(to) * sign;
+        if (w > 0) { return; }
+        out.push(Move(from: sq, to: to));
+        if (w < 0) { return; }
+        to += d;
+    }
+}
+
+func add_pawn(out: vector<Move>, from: int, to: int, promo_rank: int) {
+    if (to / 16 == promo_rank) {
+        // the explicit element type works around a compiler bug: a list
+        // literal that starts with a const makes the loop variable read as 0
+        let pieces: [4]int = [QUEEN, ROOK, BISHOP, KNIGHT];
+        for t in pieces { out.push(Move(from: from, to: to, promo: t)); }
+    } else {
+        out.push(Move(from: from, to: to));
+    }
+}
+
+func add_castles(p: Pos, out: vector<Move>) {
+    let them = !p.white;
+    if (p.white) {
+        if (p.castle & 1 != 0 && p.at(5) == 0 && p.at(6) == 0 && !attacked(p, 4, them) && !attacked(p, 5, them) && !attacked(p, 6, them)) {
+            out.push(Move(from: 4, to: 6));
+        }
+        if (p.castle & 2 != 0 && p.at(3) == 0 && p.at(2) == 0 && p.at(1) == 0 && !attacked(p, 4, them) && !attacked(p, 3, them) && !attacked(p, 2, them)) {
+            out.push(Move(from: 4, to: 2));
+        }
+    } else {
+        if (p.castle & 4 != 0 && p.at(117) == 0 && p.at(118) == 0 && !attacked(p, 116, them) && !attacked(p, 117, them) && !attacked(p, 118, them)) {
+            out.push(Move(from: 116, to: 118));
+        }
+        if (p.castle & 8 != 0 && p.at(115) == 0 && p.at(114) == 0 && p.at(113) == 0 && !attacked(p, 116, them) && !attacked(p, 115, them) && !attacked(p, 114, them)) {
+            out.push(Move(from: 116, to: 114));
+        }
+    }
+}
+
+// returns the new position and whether the move was legal
+func make_move(p: Pos, m: Move) -> (Pos, bool) {
+    let n = p;                    // a full copy of the position
+    let piece = n.at(m.from);
+    let kind = abs(piece);
+    n.board[m.to] = i8(piece);
+    n.board[m.from] = 0;
+    if (kind == PAWN) {
+        if (m.to == p.ep) {
+            // en passant: the captured pawn sits behind the target square
+            if (p.white) { n.board[m.to - 16] = 0; } else { n.board[m.to + 16] = 0; }
+        }
+        if (m.promo != 0) {
+            if (p.white) { n.board[m.to] = i8(m.promo); } else { n.board[m.to] = i8(-m.promo); }
+        }
+    }
+    n.ep = -1;
+    if (kind == PAWN && abs(m.to - m.from) == 32) { n.ep = (m.to + m.from) / 2; }
+    if (kind == KING) {
+        if (p.white) { n.kings[0] = m.to; } else { n.kings[1] = m.to; }
+        if (abs(m.to - m.from) == 2) {
+            // move the rook too
+            if (m.to == 6) { n.board[5] = n.board[7]; n.board[7] = 0; }
+            if (m.to == 2) { n.board[3] = n.board[0]; n.board[0] = 0; }
+            if (m.to == 118) { n.board[117] = n.board[119]; n.board[119] = 0; }
+            if (m.to == 114) { n.board[115] = n.board[112]; n.board[112] = 0; }
+        }
+    }
+    // moving from or capturing on a corner/king square removes castling rights
+    let touched: [2]int = [m.from, m.to];
+    for sq in touched {
+        if (sq == 4) { n.castle &= ~3; }
+        if (sq == 116) { n.castle &= ~12; }
+        if (sq == 0) { n.castle &= ~2; }
+        if (sq == 7) { n.castle &= ~1; }
+        if (sq == 112) { n.castle &= ~8; }
+        if (sq == 119) { n.castle &= ~4; }
+    }
+    n.white = !p.white;
+    let my_king = n.kings[1];
+    if (p.white) { my_king = n.kings[0]; }
+    return n, !attacked(n, my_king, n.white);
+}
+
+func perft(p: Pos, depth: int) -> i64 {
+    if (depth == 0) { return 1; }
+    let moves: vector<Move>;
+    generate(p, moves);
+    let total: i64 = 0;
+    for m in moves {
+        let n, legal = make_move(p, m);
+        if (!legal) { continue; }
+        if (depth == 1) { total += 1; } else { total += perft(n, depth - 1); }
+    }
+    return total;
+}
+
+struct Case {
+    let name: string;
+    let fen: string;
+    let expected: vector<i64>;     // perft(1), perft(2), ...
+}
+
+func main() -> int {
+    let max_depth = 4;
+    let args = os.args();
+    if (args.len() > 1) {
+        let d, err = parse_int(args[1]);
+        if (err == nil) { max_depth = int(d); }
+    }
+    let cases = [
+        Case(name: "start", fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+             expected: [20, 400, 8902, 197281, 4865609]),
+        Case(name: "kiwipete", fen: "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+             expected: [48, 2039, 97862, 4085603]),
+        Case(name: "position 3", fen: "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+             expected: [14, 191, 2812, 43238, 674624]),
+        Case(name: "position 4", fen: "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+             expected: [6, 264, 9467, 422333]),
+        Case(name: "position 5", fen: "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+             expected: [44, 1486, 62379, 2103487])
+    ];
+    let failures = 0;
+    let nodes: i64 = 0;
+    let t0 = std.clock_ms();
+    for c in cases {
+        let p, err = parse_fen(c.fen);
+        if (err != nil) { eprintln(c.name, err); return 1; }
+        let line = f"{c.name:<11}";
+        for (let d = 1; d <= max_depth && d <= c.expected.len(); d += 1) {
+            let got = perft(p, d);
+            nodes += got;
+            let want = c.expected[d - 1];
+            let mark = "ok";
+            if (got != want) { mark = f"WRONG, expected {want}"; failures += 1; }
+            line = line + f"  d{d}={got} {mark}";
+        }
+        println(line);
+    }
+    let ms = std.clock_ms() - t0;
+    eprintln(f"{nodes} nodes in {ms:.0f} ms ({f64(nodes) / f64(ms) / 1000.0:.2f} M nodes/s)");
+    if (failures > 0) { println(f"{failures} mismatches"); return 1; }
+    println("all perft counts match");
+    return 0;
+}
