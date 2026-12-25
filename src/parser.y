@@ -2158,6 +2158,11 @@ void yyerror(const char* s)
                         "'" + token + "' 是关键字，不能用作变量、参数、函数或类型的名字（方法名和字段名可以用）");
         return;
     }
+    if (unexpected == "IF" && raw.find("expecting AT_IF") != std::string::npos) {
+        reportErrorSpan("语法分析", yylloc.first_line, yylloc.first_column, yylloc.last_line, yylloc.last_column,
+                        "条件编译的后续分支写作 else @if (...) { ... }", "@if");
+        return;
+    }
     std::string msg = formatBisonError(raw, fixit);
     if (!token.empty() && token != "\n") {
         msg += "（在 '" + token + "' 附近）";

@@ -32,6 +32,7 @@
 - Phase 2：统一的引用计数、`weak`、环回收器，ABI v1 冻结（见第四节）。
 - Phase 3、4：值类型（`struct`/`union`、带负载 `enum` 与 `match`、`span<T>`）、`unsafe`、FFI、freestanding。
 - Phase 5：`atomic<T>`、`mutex<T>`、`rwlock<T>`、`condvar`、`once`、`cancel_token`、`std.after`，`readonly` 字段，`spawn` 的可共享检查。
+- Phase 7：DWARF、`pub`、增量编译、`vlangc test`、`vlangfmt`、LSP。Phase 9：完整的语言参考文档（[docs/reference](reference/README.md)）。
 - Phase 6：泛型函数、泛型 `class`/`struct`、`interface` 与 `implements`、泛型约束、接口值的动态分发、运算符重载，容器名不再是关键字。顺带：省略返回类型现在表示不返回值（原先默认 `int`，旧代码用 `tools/migrate_return_types.py` 迁移）。下面"三套规则"一段描述的是 Phase 2 之前的状态，保留作为背景。
 
 **Phase 2 之前，内存模型有三套规则**
@@ -82,7 +83,7 @@ flowchart LR
 | Phase 6 | 用户泛型（单态化）、`interface`、运算符重载（已完成） | 增量：类型描述多了接口表 |
 | Phase 7 | DWARF、`pub`、增量编译、`vlangc test`、`vlangfmt`、LSP（已完成） | 模块元数据格式单独版本化（`vlm` 第 1 版） |
 | Phase 8 | 在 vOS 上推广：工具、系统服务、图形服务、Vitra | 只用不改 |
-| Phase 9 | 完整的语言参考文档 | — |
+| Phase 9 | 完整的语言参考文档（已完成） | — |
 
 Vitra 和系统组件需要的能力分散在各个阶段里，第六节专门列出。
 
@@ -194,8 +195,10 @@ Vitra 和系统组件需要的能力分散在各个阶段里，第六节专门�
 - Vitra 的上层 API 和示例用 vLang 写。
 - 视 freestanding 配置的成熟程度，评估用 vLang 写内核里不在关键路径上的模块（例如某个驱动或文件系统）。
 
-### Phase 9：完整的语言参考文档
-在以上阶段完成、语言稳定之后，写一份完整的 vLang 语言文档。内容包括：
+### Phase 9：完整的语言参考文档（已完成，2026-12-25）
+> 结果：[docs/reference](reference/README.md)，共 14 章；README 只保留概览。文档里的每个 `vlang` 代码块都由 `tools/doctest.py` 编译运行并核对输出，章节之间的链接也一并检查，作为 `test.sh` 的一项。写文档时对照编译器修正了三处与设计不符的行为：`readonly` 的值类型变量可以修改字段、`const` 字符串可以用数字初始化、`.span()` 只传一个参数能通过检查。Phase 8 等 vOS 稳定后再做，因此 Phase 9 提前完成。
+
+原计划在 Phase 8 之后、语言稳定时写一份完整的 vLang 语言文档。内容包括：
 - 词法、类型、表达式、语句、模块；
 - 内存模型和并发模型；
 - FFI 与 ABI（链接 `docs/abi.md`）；

@@ -144,5 +144,14 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# 文档：参考文档和 README 中的每个例子都要能编译运行、输出一致，链接都要有效
+if python3 tools/doctest.py --vlangc ./vlangc docs/reference/*.md README.md > "$OUT_DIR/doctest.out" 2>&1; then
+    echo "[PASS] 文档例子 ($(tail -1 "$OUT_DIR/doctest.out"))"
+    PASS=$((PASS + 1))
+else
+    echo "[FAIL] 文档例子"; cat "$OUT_DIR/doctest.out"
+    FAIL=$((FAIL + 1))
+fi
+
 echo "结果: $PASS 通过, $FAIL 失败 (共 $((PASS + FAIL)) 个)"
 [ "$FAIL" -eq 0 ]

@@ -132,10 +132,12 @@ std::filesystem::path makeTempPath(const std::string& tag, const std::string& ex
 
 void printHelp()
 {
-    std::cout << "用法: vlangc [run | bindgen] <source.vl | header.h> [options] [-- run-args...]\n"
+    std::cout << "用法: vlangc [run | test | lsp | bindgen] <source.vl | header.h> [options] [-- run-args...]\n"
               << "\n编译模式:\n"
-              << "  --check, -fsyntax-only  仅执行词法/语法/语义检查，不生成代码\n"
+              << "  --check, -fsyntax-only  检查程序（含类型检查），不调用后端、不生成文件\n"
               << "  --run, run              编译到临时文件并立即运行，结束后自动清理\n"
+              << "  test [目录或文件...]    运行 *_test.vl 中的测试（-run 名字片段、-v、-timeout 秒）\n"
+              << "  lsp [-I dir...]         以 stdio 运行语言服务器（LSP）\n"
               << "  bindgen <header.h>      从 C 头文件生成 vLang FFI 绑定（支持 -o <out.vl>）\n"
               << "  -c                      仅编译为目标文件 (.o)\n"
               << "  -S                      输出目标汇编 (.s)\n"
