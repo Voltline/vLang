@@ -1,5 +1,6 @@
 #include "ast.h"
 #include "codegen_utils.h"
+#include "debuginfo.h"
 #include <algorithm>
 #include <functional>
 #include <set>
@@ -994,11 +995,12 @@ llvm::Type* returnLLVMType(const TypeInfo& type, CodeGenContext& ctx)
 }
 
 void emitFunctionBody(CodeGenContext& ctx, llvm::Function* function, const TypeInfo& returnType,
-                      const std::function<void()>& body)
+                      const std::function<void()>& body, const ASTNode* origin, const std::string& name)
 {
     FunctionScope scope(ctx);
     ctx.currentFunction = function;
     ctx.builder.SetInsertPoint(llvm::BasicBlock::Create(ctx.context, "entry", function));
+    debugBeginFunction(ctx, function, origin, name);
     ctx.returnBlock = llvm::BasicBlock::Create(ctx.context, "return");
     ctx.returnType = returnType;
     llvm::Type* retTy = function->getReturnType();
@@ -1015,6 +1017,7 @@ void emitFunctionBody(CodeGenContext& ctx, llvm::Function* function, const TypeI
     ctx.builder.SetInsertPoint(ctx.returnBlock);
     if (ctx.retAlloca) ctx.builder.CreateRet(ctx.builder.CreateLoad(retTy, ctx.retAlloca, "retval.load"));
     else ctx.builder.CreateRetVoid();
+    debugEndFunction(ctx);
 }
 
 // ===== 类型分类 =====
@@ -1789,6 +1792,7 @@ void bindParameter(llvm::Argument& arg, SymbolInfo* symbol, const TypeInfo& type
     bool borrowed = !symbol->isAssigned && !symbol->escapes;
     ctx.builder.CreateStore(borrowed ? &arg : takeOwned(&arg, type, ctx), alloca);
     if (!borrowed) bindVariable(alloca, type, ctx);
+    debugDeclareVariable(ctx, symbol->name, alloca, type, nullptr, arg.getArgNo() + 1);
 }
 
 void emitReplace(llvm::Value* addr, llvm::Value* ownedVal, const TypeInfo& type, llvm::Value* owner, CodeGenContext& ctx)
@@ -2608,7 +2612,7 @@ llvm::Value* emitClosure(const LambdaExpr& lambda, CodeGenContext& ctx)
         }
         lambda.body->codeGen(ctx);
         emitReturn(lambda, nullptr, ctx);
-    });
+    }, &lambda, "<lambda>");
     for (size_t i = 0; i < lambda.captures.size(); ++i) {
         std::tie(lambda.captures[i]->addr, lambda.captures[i]->owner) = outer[i];
     }

@@ -52,7 +52,7 @@ test: all
 	./test.sh
 
 # AST 拆分后的目标文件
-AST_OBJS = codegen_utils.o ast_node.o ast_class.o ast_func.o ast_stmt.o ast_expr.o ast_string.o ast_reflect.o ast_spawn.o
+AST_OBJS = codegen_utils.o debuginfo.o ast_node.o ast_class.o ast_func.o ast_stmt.o ast_expr.o ast_string.o ast_reflect.o ast_spawn.o
 # 每个目标都依赖全部头文件：结构体布局变化时必须全部重编（例如 SemanticAnalyzer 在 main.cpp 中构造）
 AST_HEADERS = $(wildcard $(INCDIR)/*.h)
 
@@ -81,6 +81,9 @@ $(SRCDIR)/runtime_decls.inc: runtime/vlang_abi.h runtime/vlang_runtime.h tools/g
 
 codegen_utils.o: $(SRCDIR)/codegen_utils.cpp $(SRCDIR)/runtime_decls.inc $(AST_HEADERS)
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/codegen_utils.cpp
+
+debuginfo.o: $(SRCDIR)/debuginfo.cpp $(AST_HEADERS)
+	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/debuginfo.cpp
 
 ast_node.o: $(SRCDIR)/ast_node.cpp $(AST_HEADERS)
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/ast_node.cpp

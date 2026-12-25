@@ -6,6 +6,7 @@
  *   - 数组：复制内容
  */
 #include "ast.h"
+#include "debuginfo.h"
 #include "codegen_utils.h"
 #include "errorReporter.h"
 #include <llvm/IR/Type.h>
@@ -77,7 +78,7 @@ llvm::Value* SpawnStmt::codeGen(CodeGenContext& ctx) const
         b.CreateCall(ctx.module.getFunction("free"), { arg });
         body->codeGen(ctx);
         emitReturn(*this, nullptr, ctx);
-    });
+    }, this, "<spawn>");
     for (size_t i = 0; i < captures.size(); ++i) {
         captures[i]->addr = outer[i].first;
         captures[i]->owner = outer[i].second;

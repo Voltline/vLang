@@ -1,4 +1,5 @@
 #include "ast.h"
+#include "debuginfo.h"
 #include "codegen_utils.h"
 #include "comptime.h"
 #include "errorReporter.h"
@@ -263,6 +264,7 @@ llvm::Value* StmtList::codeGen(CodeGenContext& ctx) const
 {
     llvm::Value* last = nullptr;
     for (auto& stmt : stmts) {
+        debugSetLocation(ctx, *stmt);
         last = stmt->codeGen(ctx);
         flushTemps(ctx);
     }

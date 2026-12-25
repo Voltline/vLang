@@ -1,4 +1,5 @@
 #include "ast.h"
+#include "debuginfo.h"
 #include "codegen_utils.h"
 #include "errorReporter.h"
 #include <llvm/IR/Type.h>
@@ -49,6 +50,7 @@ static llvm::Function* defineMember(const ASTNode& node, const std::string& llvm
     emitFunctionBody(ctx, function, returnType, [&] {
         TypeInfo thisType{ SymbolKind::Class, {}, 1, false, currentClassNameCodegen };
         bindParameter(*function->getArg(0), bodyScope->lookupLocal("this"), thisType, ctx);
+        // struct 方法的 this 也是指向接收者的指针，bindParameter 已按引用描述
         if (params) {
             unsigned idx = 1;
             for (const auto& param : params->params) {
@@ -58,7 +60,7 @@ static llvm::Function* defineMember(const ASTNode& node, const std::string& llvm
         if (prologue) prologue(function->getArg(0));
         if (body) body->codeGen(ctx);
         emitReturn(node, returnValue, ctx);
-    });
+    }, &node, llvmName);
     return function;
 }
 

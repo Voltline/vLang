@@ -1,4 +1,5 @@
 #include "ast.h"
+#include "debuginfo.h"
 #include "codegen_utils.h"
 #include "errorReporter.h"
 #include <llvm/IR/Type.h>
@@ -45,6 +46,7 @@ llvm::Value* DeclareStmt::codeGen(CodeGenContext& ctx) const
     else emitDefaultInit(alloca, type, ctx);
     symbol->addr = alloca;
     bindVariable(alloca, type, ctx);
+    debugDeclareVariable(ctx, name->ident, alloca, type, this);
     return alloca;
 }
 
@@ -385,6 +387,7 @@ llvm::Value* MultiDeclareStmt::codeGen(CodeGenContext& ctx) const
             symbol->addr = createEntryAlloca(ctx, val->getType(), names[i]);
             ctx.builder.CreateStore(val, symbol->addr);
             bindVariable(symbol->addr, types[i], ctx);
+            debugDeclareVariable(ctx, names[i], symbol->addr, types[i], this);
         } else {
             emitReplace(symbol->addr, val, types[i], symbol->owner, ctx);
         }
@@ -501,6 +504,7 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
     flushTemps(ctx);
     llvm::AllocaInst* val = createEntryAlloca(ctx, typeInfoToLLVMValueType(elemType, ctx.context), valName);
     loopBodyScope->lookupLocal(valName)->addr = val;
+    debugDeclareVariable(ctx, valName, val, elemType, this);
     llvm::AllocaInst* position = createEntryAlloca(ctx, b.getInt64Ty(), "forin.pos");
     b.CreateStore(b.getInt64(0), position);
     b.CreateBr(condBlock);

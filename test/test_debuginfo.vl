@@ -1,0 +1,23 @@
+// 调试信息用例：struct、类字段、字符串、vector 参数、循环变量（test.sh 另外用 -g 编译它）
+struct Vec { let x: f64; let y: f64; }
+class Node {
+    let name: string;
+    let next: Node;
+    let pos: Vec;
+}
+func total(items: vector<int>, scale: int) -> int {
+    let sum = 0;
+    for x in items {
+        sum += x * scale;
+    }
+    return sum;
+}
+func main() {
+    let n = new Node();
+    n.name = "head";
+    n.pos = Vec(x: 1.5, y: -2.0);
+    let label = "count";
+    let flag = true;
+    let r = total([1, 2, 3], 10);
+    println(label, r, n.name, flag);
+}

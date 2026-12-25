@@ -491,6 +491,19 @@ make test          # Compile all cases in test/; run those with a .expected file
 
 Or use `toolchain/vlang-vos app.vl -o app.elf` from the sibling [vOS](https://github.com/Voltline/vOS) repository.
 
+### Debugging
+
+`vlangc -g app.vl -o app` adds DWARF debug information, so gdb (also on vOS) and lldb can set breakpoints on vLang functions and lines, step, and print parameters and local variables:
+
+```bash
+gdb -q -ex 'break total' -ex run ./app      # or: lldb -o 'b app.vl:10' -o run ./app
+(gdb) info locals
+(gdb) print *n                              # a class reference shows the object's fields
+(gdb) print *label                          # a string shows len, cap and data
+```
+
+Functions appear under their vLang names, and the program's `main` is the vLang `main`. Types follow the [ABI](docs/abi.md): class values are pointers to their fields, structs are shown by value, `span` has `ptr`, `len` and `owner`, and containers, function values and interfaces are opaque pointers.
+
 ## Editor Support
 
 `editors/vim` is a Vim plugin for `.vl` files: filetype detection, syntax highlighting (including `f"..."` interpolation), indentation, and comment settings. Add it to the runtime path, for example in `~/.vimrc`:

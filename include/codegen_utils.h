@@ -97,8 +97,9 @@ private:
 };
 
 // 生成函数体：准备返回槽与返回块后执行 body，body 必须以 emitReturn 结束
+// origin 与 name 用于调试信息：函数在源码中的位置和在调试器里显示的名字
 void emitFunctionBody(CodeGenContext& ctx, llvm::Function* function, const TypeInfo& returnType,
-                      const std::function<void()>& body);
+                      const std::function<void()>& body, const ASTNode* origin = nullptr, const std::string& name = "");
 // 返回类型对应的 LLVM 类型；void 为 LLVM void
 llvm::Type* returnLLVMType(const TypeInfo& type, CodeGenContext& ctx);
 

@@ -28,6 +28,8 @@
 
 #include "ast.h"
 #include "comptime.h"
+#include "debuginfo.h"
+#include <llvm/IR/Verifier.h>
 #include "errorReporter.h"
 #include "os_module.h"
 #include "semanticAnalysis.h"
@@ -574,11 +576,21 @@ int main(int argc, const char* argv[])
 #endif
     module.setDataLayout("e-i64:64-i128:128-n32:64-S128");
     CodeGenContext ctx{ context, module, builder };
+    if (debugInfo) debugInit(module, inputFile, !optLevel.empty() && optLevel != "-O0");
 
     llvm::Value* val = program->codeGen(ctx);
     if (!val || hasError) {
         printDiagnosticSummary();
         return 1;
+    }
+    if (debugInfo) {
+        debugFinalize(module);
+        std::string problems;
+        llvm::raw_string_ostream os(problems);
+        if (llvm::verifyModule(module, &os)) {
+            std::cerr << "内部错误：生成的调试信息无效\n" << problems.substr(0, 4000) << "\n";
+            return 1;
+        }
     }
     printDiagnosticSummary();
 

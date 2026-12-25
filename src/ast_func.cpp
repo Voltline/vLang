@@ -1,4 +1,5 @@
 #include "ast.h"
+#include "debuginfo.h"
 #include "codegen_utils.h"
 #include "errorReporter.h"
 #include <llvm/IR/Type.h>
@@ -84,7 +85,7 @@ llvm::Value* Func::codeGen(CodeGenContext& ctx) const
         }
         stmts->codeGen(ctx);
         emitReturn(*this, return_value.get(), ctx);
-    });
+    }, this, name->ident);
 
     // 恢复捕获符号在外层函数中的地址
     for (size_t i = 0; i < captures.size(); ++i) {

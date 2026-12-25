@@ -62,5 +62,20 @@ for f in test/*.vl; do
     fi
 done
 
+# 调试信息：用 -g 编译覆盖面较广的用例，生成的调试信息必须通过 LLVM 校验（vlangc 在 -g 时校验模块）
+DEBUG_CASES="test_debuginfo test_generic_class test_interface test_operator_overload test_closure test_spawn test_span_return test_struct_this_value"
+debug_fail=""
+for name in $DEBUG_CASES; do
+    [ -f "test/$name.vl" ] || continue
+    ./vlangc -g -emit-ir "test/$name.vl" -o "$OUT_DIR/$name.g.ll" >/dev/null 2>&1 || debug_fail="$debug_fail $name"
+done
+if [ -z "$debug_fail" ]; then
+    echo "[PASS] -g 调试信息"
+    PASS=$((PASS + 1))
+else
+    echo "[FAIL] -g 调试信息:$debug_fail"
+    FAIL=$((FAIL + 1))
+fi
+
 echo "结果: $PASS 通过, $FAIL 失败 (共 $((PASS + FAIL)) 个)"
 [ "$FAIL" -eq 0 ]
