@@ -1,0 +1,31 @@
+// 类型名和关键字可以用作方法名、字段名和命名实参：rect.union(o)、msg.int()、m.new
+struct Rect {
+    let x: int;
+    let w: int;
+    func union(o: Rect) -> Rect {
+        let r = o.x + o.w;
+        if (this.x + this.w > r) { r = this.x + this.w; }
+        let l = this.x;
+        if (o.x < l) { l = o.x; }
+        return Rect(x: l, w: r - l);
+    }
+}
+interface Value { func int() -> int; func string() -> string; }
+class Message implements Value {
+    let new: int;
+    let default: string;
+    func int() -> int { return this.new; }
+    func string() -> string { return this.default; }
+    func delete() { this.new = 0; }
+}
+func main() {
+    let a = Rect(x: 0, w: 5);
+    let b = a.union(Rect(x: 8, w: 2));
+    let m = new Message();
+    m.new = 42;
+    m.default = "hi";
+    let v: Value = m;
+    println(b.x, b.w, v.int(), v.string(), int(3.7), f"{5}");
+    m.delete();
+    println(m.int());
+}

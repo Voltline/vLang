@@ -246,7 +246,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %type <typeInfo> base_type scalar_type
 %type <typeList> type_list opt_type_list type_param_list
 %type <typeInfo> type_param
-%type <ident> generic_name
+%type <ident> generic_name member_name
 
 %token <num> NUMBER
 %token <fnum> FLOATNUMBER
@@ -658,7 +658,7 @@ interface_body:
     ;
 
 interface_method:
-    FUNC IDENT LPAREN opt_params RPAREN opt_return_type SEMICOLON
+    FUNC member_name LPAREN opt_params RPAREN opt_return_type SEMICOLON
     {
         $$ = at(@1, new InterfaceMethod());
         $$->name = *$2;
@@ -768,7 +768,7 @@ class_member
     ;
 
 field_decl
-    : LET IDENT COLON qualified_type
+    : LET member_name COLON qualified_type
     {
         /* readonly 字段只能在构造函数里赋值；字段类型本身不带 readonly */
         const bool readonlyField = $4->isReadonly;
@@ -787,7 +787,7 @@ field_decl
     ;
 
 method_decl
-    : FUNC IDENT LPAREN opt_params RPAREN opt_return_type LBRACE stmt_list RBRACE
+    : FUNC member_name LPAREN opt_params RPAREN opt_return_type LBRACE stmt_list RBRACE
     {
         $$ = at(@1, new MethodDecl(std::make_unique<IdentExpr>(*$2), std::unique_ptr<ParamList>($4), std::unique_ptr<StmtList>($8), nullptr, *$6));
         delete $2;
@@ -901,6 +901,62 @@ type_param:
         delete $1;
         delete $3;
     }
+    ;
+
+/* 成员名（方法、字段、命名实参）：除了普通名字，类型名和多数关键字也可以用，
+   例如 msg.int()、rect.union(other)。它们出现在 . 之后或 func / let 之后，不会和关键字本身混淆 */
+member_name:
+    IDENT       { $$ = $1; }
+    | INTSIGN     { $$ = new std::string("int"); }
+    | I8SIGN      { $$ = new std::string("i8"); }
+    | I16SIGN     { $$ = new std::string("i16"); }
+    | I32SIGN     { $$ = new std::string("i32"); }
+    | I64SIGN     { $$ = new std::string("i64"); }
+    | ISIZESIGN   { $$ = new std::string("isize"); }
+    | U8SIGN      { $$ = new std::string("u8"); }
+    | U16SIGN     { $$ = new std::string("u16"); }
+    | U32SIGN     { $$ = new std::string("u32"); }
+    | U64SIGN     { $$ = new std::string("u64"); }
+    | USIZESIGN   { $$ = new std::string("usize"); }
+    | BOOLSIGN    { $$ = new std::string("bool"); }
+    | BYTESIGN    { $$ = new std::string("byte"); }
+    | VOIDSIGN    { $$ = new std::string("void"); }
+    | FLOATSIGN   { $$ = new std::string("float"); }
+    | F32SIGN     { $$ = new std::string("f32"); }
+    | F64SIGN     { $$ = new std::string("f64"); }
+    | STRINGSIGN  { $$ = new std::string("string"); }
+    | STRUCT_KW   { $$ = new std::string("struct"); }
+    | UNION_KW    { $$ = new std::string("union"); }
+    | CLASS       { $$ = new std::string("class"); }
+    | ENUM        { $$ = new std::string("enum"); }
+    | INTERFACE   { $$ = new std::string("interface"); }
+    | IMPORT      { $$ = new std::string("import"); }
+    | MATCH_KW    { $$ = new std::string("match"); }
+    | SELECT      { $$ = new std::string("select"); }
+    | CASE        { $$ = new std::string("case"); }
+    | DEFAULT     { $$ = new std::string("default"); }
+    | NEW         { $$ = new std::string("new"); }
+    | DELETE      { $$ = new std::string("delete"); }
+    | SPAWN       { $$ = new std::string("spawn"); }
+    | DEFER       { $$ = new std::string("defer"); }
+    | IN          { $$ = new std::string("in"); }
+    | WEAK        { $$ = new std::string("weak"); }
+    | UNSAFE_KW   { $$ = new std::string("unsafe"); }
+    | ASM_KW      { $$ = new std::string("asm"); }
+    | EXTERN      { $$ = new std::string("extern"); }
+    | TYPENAME_KW { $$ = new std::string("typename"); }
+    | SIZEOF_KW   { $$ = new std::string("sizeof"); }
+    | ALIGNOF_KW  { $$ = new std::string("alignof"); }
+    | OFFSETOF_KW { $$ = new std::string("offsetof"); }
+    | FIELDCOUNT  { $$ = new std::string("fieldcount"); }
+    | METHODCOUNT { $$ = new std::string("methodcount"); }
+    | FIELDNAME   { $$ = new std::string("fieldname"); }
+    | METHODNAME  { $$ = new std::string("methodname"); }
+    | INVOKE      { $$ = new std::string("invoke"); }
+    | IMPLEMENTS  { $$ = new std::string("implements"); }
+    | EXTENDS     { $$ = new std::string("extends"); }
+    | OPERATOR    { $$ = new std::string("operator"); }
+    | OVERRIDE    { $$ = new std::string("override"); }
     ;
 
 generic_name:
@@ -1573,7 +1629,7 @@ expr:
     }
 
     /* 成员、下标与调用 */
-    | expr DOT IDENT %prec DOT
+    | expr DOT member_name %prec DOT
     {
         $$ = at(@2, new MemberAccessExpr(std::unique_ptr<Expr>($1),
                                          std::unique_ptr<IdentExpr>(at(@3, new IdentExpr(*$3)))));
@@ -1656,7 +1712,7 @@ expr:
     {
         $$ = at(@1, new SuperCallExpr("", std::unique_ptr<ArgList>($3)));
     }
-    | SUPER DOT IDENT LPAREN opt_args RPAREN
+    | SUPER DOT member_name LPAREN opt_args RPAREN
     {
         $$ = at(@1, new SuperCallExpr(*$3, std::unique_ptr<ArgList>($5)));
         delete $3;
@@ -1797,7 +1853,7 @@ fstring_parts:
 opt_comma: %empty | COMMA ;
 
 named_arg:
-    IDENT COLON expr
+    member_name COLON expr
     {
         $$ = new std::pair<std::string, std::unique_ptr<Expr>>(*$1, std::unique_ptr<Expr>($3));
         delete $1;
@@ -2054,7 +2110,21 @@ void yyerror(const char* s)
         return;
     }
     std::string fixit;
-    std::string msg = formatBisonError(s ? s : "syntax error", fixit);
+    const std::string raw = s ? s : "syntax error";
+    // 遇到的是关键字（记号名不是 IDENT，而原文是一个单词）：直接说明它是关键字
+    const std::string prefix = "syntax error, unexpected ";
+    const std::string unexpected = raw.rfind(prefix, 0) == 0 ? raw.substr(prefix.size(), raw.find(',', prefix.size()) - prefix.size()) : "";
+    const bool isWord = !token.empty() && std::all_of(token.begin(), token.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; })
+                        && std::isalpha(static_cast<unsigned char>(token[0]));
+    if (isWord && !unexpected.empty() && unexpected != "IDENT" && unexpected != "GENERIC_IDENT" && unexpected != "NUMBER"
+        && unexpected != "FLOATNUMBER"
+        && (raw.find("IDENT") != std::string::npos
+            || (raw.ends_with("expecting RPAREN") && (unexpected.ends_with("SIGN") || unexpected.ends_with("_KW"))))) {
+        reportErrorSpan("语法分析", yylloc.first_line, yylloc.first_column, yylloc.last_line, yylloc.last_column,
+                        "'" + token + "' 是关键字，不能用作变量、参数、函数或类型的名字（方法名和字段名可以用）");
+        return;
+    }
+    std::string msg = formatBisonError(raw, fixit);
     if (!token.empty() && token != "\n") {
         msg += "（在 '" + token + "' 附近）";
     }

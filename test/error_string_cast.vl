@@ -1,0 +1,2 @@
+// 应当报错：string(...) 只接受字节视图
+func main() { let s = string(5); }

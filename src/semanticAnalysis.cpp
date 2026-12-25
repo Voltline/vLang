@@ -3675,6 +3675,14 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
     } else if (auto castExpr = dynamic_cast<CastExpr*>(&expr)) {
         resolveType(*castExpr, castExpr->targetType);
         if (castExpr->value) analyzeExpr(*castExpr->value);
+        if (castExpr->targetType.kind == SymbolKind::String && castExpr->targetType.pointerLevel == 0 && castExpr->value) {
+            TypeInfo src = evaluateExprType(castExpr->value.get());
+            if (!isSpanType(src) && !isStringType(src) && src.kind != SymbolKind::Invalid) {
+                src.isInferred = src.isConst = src.isReadonly = false;
+                reportError(*castExpr, "string(...) 只接受字节视图（span<byte>），实际为 " + describeType(src)
+                                       + "；把值转成文字请写 f\"{x}\"");
+            }
+        }
         if (isRawPtrType(castExpr->targetType)) {
             if (unsafeDepth == 0) {
                 reportError(*castExpr, "裸指针转换 " + describeType(castExpr->targetType) + "(...) 只能在 unsafe 块中使用");

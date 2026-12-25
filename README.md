@@ -179,6 +179,7 @@ func main() {
 - Every method can be overridden; `override` is required and the signature must match.
 - `super(...)` must be the first statement of a constructor. If omitted, the parameterless base constructor is called. A class without constructors inherits those of its base.
 - Destructors run from the derived class to the base class.
+- Method and field names may be type names or keywords (`rect.union(other)`, `msg.int()`), since they only appear after `.`, `func` or `let` inside a class. Variables, parameters, functions and types cannot use keywords.
 - A derived object can be assigned to a variable of a base class; method calls are dispatched on the dynamic type. There is no downcast.
 - `typename`, `fieldcount`, `methodcount`, `fieldname`, `methodname`, and `invoke` use the dynamic type of the object.
 
