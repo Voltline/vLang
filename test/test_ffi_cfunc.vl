@@ -1,0 +1,54 @@
+// extern "C" func(...) -> R: C function pointers in parameters, locals and struct fields.
+extern "C" func qsort(base: rawptr<void>, nmemb: usize, size: usize,
+                      compar: extern "C" func(rawptr<void>, rawptr<void>) -> i32) -> void;
+extern "C" func abs(x: i32) -> i32;
+
+struct Ops {
+    let apply: extern "C" func(i32) -> i32;
+    let tag: u8;
+}
+
+func neg(x: i32) -> i32 { return -x; }
+
+func small(x: u8) -> u8 { return x + 1; }
+
+func by_value(a: rawptr<void>, b: rawptr<void>) -> i32 {
+    unsafe { return rawptr<i32>(a).read() - rawptr<i32>(b).read(); }
+}
+
+func run(f: extern "C" func(i32) -> i32, x: i32) -> i32 {
+    return f(x);
+}
+
+func pick(flip: bool) -> extern "C" func(i32) -> i32 {
+    if (flip) { return neg; }
+    return abs;
+}
+
+func main() {
+    // A top-level function and a non-capturing anonymous function, both handed to libc
+    let nums: [5]i32 = [40, 10, 50, 20, 30];
+    unsafe { qsort(rawptr<void>(nums.span().raw_ptr()), 5, sizeof(i32), by_value); }
+    println(nums[0], nums[1], nums[2], nums[3], nums[4]);
+    unsafe {
+        qsort(rawptr<void>(nums.span().raw_ptr()), 5, sizeof(i32), func(a: rawptr<void>, b: rawptr<void>) -> i32 {
+            unsafe { return rawptr<i32>(b).read() - rawptr<i32>(a).read(); }
+        });
+    }
+    println(nums[0], nums[1], nums[2], nums[3], nums[4]);
+
+    // Locals, nil, reassignment, calls from vLang
+    let f: extern "C" func(i32) -> i32 = abs;
+    println(f(-7), run(f, -8));
+    f = neg;
+    println(f(5), run(neg, 6), pick(true)(3), pick(false)(-3));
+    let none: extern "C" func(i32) -> i32 = nil;
+    println(none == nil, f != nil);
+
+    // Struct fields
+    let ops = Ops(apply: func(x: i32) -> i32 { return x * 10; }, tag: 1);
+    println(ops.apply(4), run(ops.apply, 5));
+    let g: extern "C" func(u8) -> u8 = small;
+    println(g(254));
+    unsafe { println(rawptr<void>(g) != rawptr<void>(0)); }
+}

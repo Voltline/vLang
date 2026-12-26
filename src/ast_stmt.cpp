@@ -83,7 +83,10 @@ llvm::Value* AssignStmt::codeGen(CodeGenContext& ctx) const
         return val;
     }
     const TypeInfo type = evaluateExprType(name.get());
-    llvm::Value* rhs = (isDoubleType(type) && isPromotableToDouble(expr.get()))
+    // extern "C" func：函数名、匿名函数在这里就转成 C 函数指针
+    const bool toCFunc = isCFuncType(type) && compoundOp.empty();
+    llvm::Value* rhs = toCFunc ? emitConvertedValue(*this, expr.get(), type, ctx)
+        : (isDoubleType(type) && isPromotableToDouble(expr.get()))
         ? emitExprAsDouble(expr.get(), ctx) : expr->codeGen(ctx);
     if (!rhs) {
         reportError("赋值右侧表达式生成失败");
@@ -99,7 +102,7 @@ llvm::Value* AssignStmt::codeGen(CodeGenContext& ctx) const
                                  type, evaluateExprType(expr.get()), ctx);
             if (!val) return nullptr;
         }
-        val = convertValue(*this, compoundOp.empty() ? expr.get() : nullptr, val, type, ctx);
+        val = convertValue(*this, compoundOp.empty() && !toCFunc ? expr.get() : nullptr, val, type, ctx);
         return takeOwned(val, type, ctx);
     };
 

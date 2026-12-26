@@ -2,7 +2,7 @@
 
 extern "C" func snprintf(buf: rawptr<byte>, size: usize, fmt: string, ...) -> int;
 extern "C" func qsort(base: rawptr<void>, nmemb: usize, size: usize,
-                      compar: func(rawptr<i32>, rawptr<i32>) -> i32) -> void;
+                      compar: extern "C" func(rawptr<i32>, rawptr<i32>) -> i32) -> void;
 
 export "C" func vlang_exported_mul(a: i32, b: i32) -> i32 {
     return a * b;

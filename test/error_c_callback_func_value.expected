@@ -1,1 +1,1 @@
-只有顶层函数的名字可以作为 C 函数指针传给 qsort
+是闭包，不能转成 extern "C" func(rawptr<int>, rawptr<int>) -> int

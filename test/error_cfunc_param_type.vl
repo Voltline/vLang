@@ -1,0 +1,4 @@
+// C function pointer types take only C-compatible parameter types.
+func main() {
+    let f: extern "C" func(string) -> i32 = nil;
+}

@@ -103,9 +103,13 @@ def clean_int_macro_expr(expr: str) -> Optional[str]:
     return None
 
 
+SCALAR_TYPES = {"bool", "byte", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "isize", "usize", "f32", "f64"}
+
+
 class BindgenState:
     def __init__(self) -> None:
         self.typedefs: Dict[str, str] = {}
+        self.fnptr_typedefs: Dict[str, str] = {}  # 函数指针 typedef -> extern "C" func(...) -> R
         self.known_structs: Set[str] = set()
         self.known_enums: Set[str] = set()
         self.emitted_consts: Set[str] = set()
@@ -140,6 +144,12 @@ class BindgenState:
             if kind == "struct":
                 is_struct_ref = True
 
+        if t in self.fnptr_typedefs:
+            res = self.fnptr_typedefs[t]
+            for _ in range(ptr_level):
+                res = f"rawptr<{'void' if res.startswith('extern') else res}>"
+            return res
+
         # 查 typedef 映射（最多展开 8 层避免循环）
         for _ in range(8):
             if t in self.typedefs:
@@ -164,6 +174,24 @@ class BindgenState:
         for _ in range(ptr_level):
             res = f"rawptr<{res}>"
         return res
+
+    def fnptr_type(self, ret_raw: str, params_raw: str) -> str:
+        """C 函数指针 R (*)(params) -> extern "C" func(...) -> R；类型不能表示时退回 rawptr<void>。"""
+        ret = self.map_type(ret_raw)
+        params, variadic = self._parse_params(params_raw)
+        if params is None or variadic:
+            return "rawptr<void>"
+        types = [p.split(": ", 1)[1] for p in params]
+
+        def ok(t: str, is_ret: bool) -> bool:
+            if t == "void":
+                return is_ret
+            return (t in SCALAR_TYPES or t.startswith("rawptr<") or t.startswith('extern "C" func')
+                    or t in self.known_enums)
+
+        if not ok(ret, True) or not all(ok(t, False) for t in types):
+            return "rawptr<void>"
+        return f'extern "C" func({", ".join(types)}) -> {ret}'
 
     def _map_base_type(self, t: str, is_struct_ref: bool) -> str:
         norm = re.sub(r"\s+", " ", t).strip()
@@ -250,7 +278,10 @@ class BindgenState:
         body = re.sub(r'extern\s+"C"\s*\{', "", body)
         body = re.sub(r"__extension__", "", body)
 
-        # 2. 提取简单 typedef 别名（不含花括号）
+        # 2. 函数指针 typedef: typedef R (*name)(params);
+        for m in re.finditer(r"\btypedef\s+([^;{}()]+?)\s*\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\(([^;{}]*)\)\s*;", body):
+            self.fnptr_typedefs[m.group(2)] = self.fnptr_type(m.group(1), m.group(3))
+        # 提取简单 typedef 别名（不含花括号）
         for m in re.finditer(r"\btypedef\s+([^{};]+?)\s+([A-Za-z_]\w*)\s*;", body):
             lhs = m.group(1).strip()
             alias = m.group(2).strip()
@@ -326,10 +357,11 @@ class BindgenState:
                     ok = False
                     break
                 if "(" in decl and ")" in decl:
-                    # 函数指针字段 -> rawptr<void>
-                    fm = re.search(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)", decl)
+                    # 函数指针字段 R (*name)(params) -> extern "C" func(...) -> R
+                    fm = re.match(r"^(.+?)\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\((.*)\)$", re.sub(r"\s+", " ", decl))
                     if fm:
-                        field_lines.append(f"    let {sanitize_ident(fm.group(1))}: rawptr<void>;")
+                        ftype = self.fnptr_type(fm.group(1), fm.group(3))
+                        field_lines.append(f"    let {sanitize_ident(fm.group(2))}: {ftype};")
                     continue
                 # 匹配定长数组字段: type name[N]
                 arr_m = re.match(r"^(.+?)\s+([A-Za-z_]\w*)\s*\[\s*(\d+)\s*\]$", decl)
@@ -364,7 +396,7 @@ class BindgenState:
             if "(" not in stmt or not stmt.endswith(")"):
                 continue
             # 跳过全局函数指针变量声明: extern void (*vlang_panic_handler)(const char*);
-            if re.search(r"\(\s*\*\s*[A-Za-z_]\w*\s*\)\s*\(", stmt):
+            if re.match(r"^[^(]*\(\s*\*\s*[A-Za-z_]\w*\s*\)\s*\(", stmt):
                 continue
             # 跳过宏或属性干扰
             stmt = re.sub(r"__attribute__\s*\(\([^)]*\)\)", "", stmt).strip()
@@ -412,10 +444,10 @@ class BindgenState:
                 variadic = True
                 continue
             # 函数指针参数: ret (*name)(...)
-            fp_m = re.search(r"\(\s*\*\s*([A-Za-z_]\w*)?\s*\)", p)
+            fp_m = re.match(r"^(.+?)\(\s*\*\s*([A-Za-z_]\w*)?\s*\)\s*\((.*)\)$", re.sub(r"\s+", " ", p))
             if fp_m:
-                pname = sanitize_ident(fp_m.group(1) or f"cb{idx}")
-                params.append(f"{pname}: rawptr<void>")
+                pname = sanitize_ident(fp_m.group(2) or f"cb{idx}")
+                params.append(f"{pname}: {self.fnptr_type(fp_m.group(1), fp_m.group(3))}")
                 continue
             # 数组参数退化为指针: type name[]
             arr_m = re.match(r"^(.+?)\s+([A-Za-z_]\w*)\s*\[[^\]]*\]$", p)

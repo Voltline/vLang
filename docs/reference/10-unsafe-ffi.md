@@ -84,9 +84,29 @@ extern "C" func printf(fmt: string, ...) -> int;           // 可变参数
 - 参数和返回值按 C 的调用约定传递，类型的对应关系见 [ABI v1](../abi.md)：整数和浮点数对应同宽的 C 类型，`struct` 和 `union` 按 C 的布局，`rawptr<T>` 对应 `T*`，`bool` 对应 `_Bool`。
 - `string` 作为参数时传递 `const char*`，指向以零结尾的字节，只在调用期间有效。
 - 可变参数前至少要有一个固定参数；传给可变参数的值按 C 的规则提升（`f32` 变成 `double`，窄整数变成 `int`）。
-- 顶层的 vLang 函数可以直接作为函数指针传给 C（例如 `qsort` 的比较函数）。函数类型的参数只接受顶层函数的名字：其他函数值（参数、变量、匿名函数）是闭包对象，C 无法直接调用，编译时报错。C 回调需要的上下文经 C 的 `void*` 参数传递。
+- C 函数指针的类型写作 `extern "C" func(A, B) -> R`（没有返回值时写 `-> void`），对应 C 的 `R (*)(A, B)`。参数和返回值只能是整数、浮点、无负载的枚举、`rawptr<T>` 或另一个 `extern "C" func`。它可以用在参数、局部变量、返回值和 `struct` 字段中，可以是 `nil`，在 vLang 中可以直接调用。
+- 能转成 `extern "C" func` 的只有：签名相同的顶层函数（包括 `extern "C"` 函数）的名字，以及不捕获外层变量的匿名函数。其他函数值（参数、变量、捕获了变量的匿名函数）是闭包对象，编译时报错。C 回调需要的上下文经 C 的 `void*` 参数传递。
+- `extern "C"` 函数的签名里不能直接写 vLang 的函数类型 `func(...)`：那是闭包对象，C 无法当作函数指针调用。
 - 要把闭包对象本身交给 C（由 C 按 [ABI v1 第 6 节](../abi.md#6-函数值) 调用），在 `unsafe` 中写 `rawptr<void>(f)`，对应的参数声明为 `rawptr<void>`。指针不持有对象：C 使用它期间，vLang 一侧要让 `f` 保持存活。
 - 链接额外的库用命令行的 `-l`、`-L`，见 [12.1](12-tools.md#121-vlangc)。
+
+```vlang
+extern "C" func qsort(base: rawptr<void>, n: usize, size: usize,
+                      cmp: extern "C" func(rawptr<void>, rawptr<void>) -> i32);
+
+func main() {
+    let nums: [4]i32 = [3, 1, 4, 2];
+    unsafe {
+        qsort(rawptr<void>(nums.span().raw_ptr()), 4, sizeof(i32), func(a: rawptr<void>, b: rawptr<void>) -> i32 {
+            unsafe { return rawptr<i32>(a).read() - rawptr<i32>(b).read(); }
+        });
+    }
+    println(nums[0], nums[1], nums[2], nums[3]);
+}
+```
+```text
+1 2 3 4
+```
 
 ```vlang
 extern "C" func strlen(s: string) -> usize;
@@ -118,4 +138,4 @@ export "C" func entry(hart: u64) { ... }
 
 ## 10.7 由 C 头文件生成绑定
 
-`vlangc bindgen header.h -o bindings.vl` 从 C 头文件中提取整数 `#define`、`enum`、`struct`（包括 `packed` 和定长数组字段）和函数原型，生成对应的 vLang 声明。生成的文件可以直接导入，也可以作为手写绑定的起点。
+`vlangc bindgen header.h -o bindings.vl` 从 C 头文件中提取整数 `#define`、`enum`、`struct`（包括 `packed` 和定长数组字段）和函数原型，生成对应的 vLang 声明。C 函数指针（`typedef`、字段和参数）生成 `extern "C" func(...) -> R`；可变参数的函数指针，以及参数或返回值不能这样表示的（例如按值传递的 `struct`），生成 `rawptr<void>`。生成的文件可以直接导入，也可以作为手写绑定的起点。

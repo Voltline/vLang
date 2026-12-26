@@ -1,0 +1,1 @@
+extern "C" func 的参数类型只能是整数、浮点、无负载的枚举、rawptr<T> 或 extern "C" func，实际为 string

@@ -1,0 +1,7 @@
+// A function whose type differs from the C function pointer type is rejected.
+func twice(x: i64) -> i64 { return x * 2; }
+
+func main() {
+    let f: extern "C" func(i32) -> i32 = twice;
+    println(f(1));
+}

@@ -2092,6 +2092,15 @@ base_type:
         $$ = new TypeInfo{ SymbolKind::Class, {}, 1, false, *$1 };
         delete $1;
     }
+    | EXTERN STRING_LITERAL FUNC LPAREN opt_type_list RPAREN opt_return_type
+    {
+        /* C 函数指针：extern "C" func(T...) -> R */
+        if (*$2 != "C") reportErrorAt("语法分析", @2.first_line, @2.first_column, "只支持 extern \"C\" func(...) 函数指针类型");
+        $$ = new TypeInfo(makeCFuncType(*$7, *$5));
+        delete $2;
+        delete $5;
+        delete $7;
+    }
     | FUNC LPAREN opt_type_list RPAREN opt_return_type
     {
         $$ = new TypeInfo(makeFuncType(*$5, *$3));

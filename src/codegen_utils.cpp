@@ -284,7 +284,20 @@ TypeInfo spanElemType(const TypeInfo& type)
 
 bool isRawPtrType(const TypeInfo& type)
 {
-    return type.kind == SymbolKind::RawPtr && type.pointerLevel == 0;
+    return type.kind == SymbolKind::RawPtr && type.pointerLevel == 0 && type.className != "cfunc";
+}
+
+bool isCFuncType(const TypeInfo& type)
+{
+    return type.kind == SymbolKind::RawPtr && type.pointerLevel == 0 && type.className == "cfunc";
+}
+
+TypeInfo makeCFuncType(const TypeInfo& returnType, const std::vector<TypeInfo>& params)
+{
+    TypeInfo type{ SymbolKind::RawPtr, {}, 0, false, "cfunc" };
+    type.typeParams.push_back(returnType);
+    type.typeParams.insert(type.typeParams.end(), params.begin(), params.end());
+    return type;
 }
 
 TypeInfo rawPtrElemType(const TypeInfo& type)
@@ -652,7 +665,7 @@ TypeInfo evaluateExprType(const Expr* expr)
     }
     if (auto valueCall = dynamic_cast<const ValueCallExpr*>(expr)) {
         TypeInfo callee = evaluateExprType(valueCall->callee.get());
-        return isFuncValueType(callee) ? callee.typeParams[0] : TypeInfo{};
+        return isFuncValueType(callee) || isCFuncType(callee) ? callee.typeParams[0] : TypeInfo{};
     }
     if (auto addrExpr = dynamic_cast<const AddressOfExpr*>(expr)) {
         TypeInfo baseType = evaluateExprType(addrExpr->target.get());
@@ -892,7 +905,7 @@ TypeInfo evaluateExprType(const Expr* expr)
                 return TypeInfo{ SymbolKind::Class, {}, 0, false, sym->className };
             }
             TypeInfo callee = typeInfoFromSymbol(sym);
-            if (isFuncValueType(callee)) return callee.typeParams[0];
+            if (isFuncValueType(callee) || isCFuncType(callee)) return callee.typeParams[0];
         }
     }
     return TypeInfo{ SymbolKind::Int, {}, 0 };
@@ -1846,6 +1859,11 @@ std::string describeType(const TypeInfo& type)
         const TypeInfo& e = type.typeParams[0];
         return std::string("span<") + (e.isReadonly ? "readonly " : "") + describeType(e) + ">";
     }
+    if (isCFuncType(type)) {
+        std::string params;
+        for (size_t i = 1; i < type.typeParams.size(); ++i) params += (i > 1 ? ", " : "") + describeType(type.typeParams[i]);
+        return "extern \"C\" func(" + params + ") -> " + (type.typeParams.empty() ? std::string("?") : describeType(type.typeParams[0]));
+    }
     if (type.kind == SymbolKind::RawPtr) {
         return "rawptr<" + (type.typeParams.empty() ? std::string("?") : describeType(type.typeParams[0])) + ">";
     }
@@ -1956,7 +1974,9 @@ static llvm::Value* convertChecked(const ASTNode& node, const TypeInfo& source, 
     }
     bool compatible = true;
     if (source.kind != SymbolKind::Invalid) {
-        if (isRawPtrType(type) || isRawPtrType(source)) {
+        if (isCFuncType(type) || isCFuncType(source)) {
+            compatible = isCFuncType(type) && (isNil || (isCFuncType(source) && sameType(type, source)));
+        } else if (isRawPtrType(type) || isRawPtrType(source)) {
             compatible = (isRawPtrType(type) && isNil) || (isRawPtrType(type) && isRawPtrType(source) && sameType(type, source));
         } else if (isSpanType(type) || isSpanType(source)) {
             if (isSpanType(type) && isSpanType(source)) {
@@ -2105,6 +2125,11 @@ llvm::Value* emitExprAsDouble(const Expr* expr, CodeGenContext& ctx)
 
 llvm::Value* emitConvertedValue(const ASTNode& node, const Expr* expr, const TypeInfo& type, CodeGenContext& ctx)
 {
+    if (isCFuncType(type)) {
+        bool handled = false;
+        llvm::Value* fn = emitCFuncValue(node, expr, type, ctx, handled);
+        if (handled) return fn;
+    }
     if (isDoubleType(type) && isPromotableToDouble(expr)) return emitExprAsDouble(expr, ctx);
     llvm::Value* val = expr->codeGen(ctx);
     return val ? convertValue(node, expr, val, type, ctx) : nullptr;
@@ -2435,22 +2460,6 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
         }
         for (size_t i = 0; i < count; ++i) {
             const Expr* expr = args->args[i].get();
-            // 传递顶层函数给 C 回调参数时，直接传底层 C 可调用函数指针而非闭包对象
-            if (i < function->paramTypes.size() && (isFuncValueType(function->paramTypes[i]) || isRawPtrType(function->paramTypes[i]))) {
-                if (auto* id = dynamic_cast<const IdentExpr*>(expr)) {
-                    if (SymbolInfo* fsym = identSymbol(id); fsym && fsym->kind == SymbolKind::Function && fsym->value) {
-                        values.push_back(fsym->value);
-                        continue;
-                    }
-                }
-                // 其他函数值是闭包对象，C 把它当函数指针调用会崩溃
-                if (isFuncValueType(function->paramTypes[i])) {
-                    expr->reportError("只有顶层函数的名字可以作为 C 函数指针传给 " + function->name
-                                      + "；函数值（参数、变量、匿名函数）是闭包，C 无法直接调用。改用顶层函数，需要的上下文经 C 的 void* "
-                                        "参数传递；要把闭包对象本身交给 C，在 unsafe 中写 rawptr<void>(f)，参数声明为 rawptr<void>");
-                    return nullptr;
-                }
-            }
             llvm::Value* val = nullptr;
             if (i < function->paramTypes.size()) {
                 val = emitConvertedValue(node, expr, function->paramTypes[i], ctx);
@@ -2616,8 +2625,111 @@ llvm::Value* emitNewObject(const std::string& className, CodeGenContext& ctx)
     return allocateObject(getClassType(className, ctx), ctx);
 }
 
+// ===== extern "C" func：C 函数指针 =====
+
+llvm::FunctionType* cFunctionType(const TypeInfo& type, CodeGenContext& ctx)
+{
+    std::vector<llvm::Type*> params;
+    for (size_t i = 1; i < type.typeParams.size(); ++i) params.push_back(typeInfoToLLVMValueType(type.typeParams[i], ctx.context));
+    return llvm::FunctionType::get(returnLLVMType(type.typeParams[0], ctx), params, false);
+}
+
+// 窄整数按 C 约定做零 / 符号扩展（RISC-V、AArch64 的调用方和被调方都依赖它）
+static llvm::Attribute::AttrKind cExtKind(const TypeInfo& t)
+{
+    if (t.kind != SymbolKind::Int || t.pointerLevel != 0 || t.isFloat || t.intBits >= 32) return llvm::Attribute::None;
+    return (t.isUnsigned || t.intBits == 1) ? llvm::Attribute::ZExt : llvm::Attribute::SExt;
+}
+
+template <typename T>
+static void addCExtAttrsTo(const TypeInfo& type, T* target)
+{
+    if (type.typeParams.empty()) return;
+    if (auto k = cExtKind(type.typeParams[0]); k != llvm::Attribute::None && !type.typeParams[0].isVoid) target->addRetAttr(k);
+    for (size_t i = 1; i < type.typeParams.size(); ++i) {
+        if (auto k = cExtKind(type.typeParams[i]); k != llvm::Attribute::None) target->addParamAttr(static_cast<unsigned>(i - 1), k);
+    }
+}
+
+void addCExtAttrs(const TypeInfo& type, llvm::CallInst* call) { addCExtAttrsTo(type, call); }
+static void addCExtAttrs(const TypeInfo& type, llvm::Function* fn) { addCExtAttrsTo(type, fn); }
+
+static bool sameSignature(const TypeInfo& ret, const std::vector<TypeInfo>& params, const TypeInfo& cfunc)
+{
+    const std::vector<TypeInfo> want(cfunc.typeParams.begin() + 1, cfunc.typeParams.end());
+    return makeFuncType(ret, params).className == makeFuncType(cfunc.typeParams[0], want).className;
+}
+
+// 把 expr 转成 extern "C" func 值：顶层函数（含 extern "C" 函数）的名字、不捕获变量的匿名函数。
+// handled 为 false 时由普通转换处理（nil、同类型的 extern "C" func 值）。
+llvm::Value* emitCFuncValue(const ASTNode& node, const Expr* expr, const TypeInfo& type, CodeGenContext& ctx, bool& handled)
+{
+    handled = false;
+    while (auto* ref = dynamic_cast<const ExprRef*>(expr)) expr = ref->target;
+    const std::string want = describeType(type);
+    if (auto* ident = dynamic_cast<const IdentExpr*>(expr)) {
+        SymbolInfo* fsym = identSymbol(ident);
+        if (fsym && fsym->kind == SymbolKind::Function) {
+        handled = true;
+        if (!sameSignature(fsym->returnType, fsym->paramTypes, type)) {
+            expr->reportError("函数 " + ident->ident + " 的类型 " + describeType(makeFuncType(fsym->returnType, fsym->paramTypes))
+                              + " 与 " + want + " 不一致");
+            return nullptr;
+        }
+        llvm::Function* fn = llvm::dyn_cast_or_null<llvm::Function>(fsym->value);
+        if (!fn) fn = ctx.module.getFunction(fsym->llvmName.empty() ? fsym->name : fsym->llvmName);
+        if (!fn) {
+            expr->reportError("函数 " + ident->ident + " 不能作为 C 函数指针使用");
+            return nullptr;
+        }
+        if (!fn->isDeclaration()) addCExtAttrs(type, fn);
+        return fn;
+        }
+    }
+    if (auto* lambda = dynamic_cast<const LambdaExpr*>(expr)) {
+        handled = true;
+        if (!lambda->captures.empty()) {
+            expr->reportError("捕获了外部变量（" + lambda->captures[0]->name + "）的匿名函数不能作为 " + want
+                              + "：C 函数指针没有地方存放捕获的变量。上下文经 C 的 void* 参数传递，或把闭包对象交给 C（rawptr<void>(f)）");
+            return nullptr;
+        }
+        std::vector<TypeInfo> params;
+        if (lambda->params) for (const auto& p : lambda->params->params) params.push_back(p->type);
+        if (!sameSignature(lambda->returnType, params, type)) {
+            expr->reportError("匿名函数的类型 " + describeType(makeFuncType(lambda->returnType, params)) + " 与 " + want + " 不一致");
+            return nullptr;
+        }
+        const std::string name = "__cfunc." + std::to_string(lambda->fileId) + "." + std::to_string(nextFileCounter("cfunc", lambda->fileId));
+        auto* fn = llvm::Function::Create(cFunctionType(type, ctx), llvm::Function::InternalLinkage, name, ctx.module);
+        addCExtAttrs(type, fn);
+        emitFunctionBody(ctx, fn, lambda->returnType, [&] {
+            if (lambda->params) {
+                unsigned idx = 0;
+                for (const auto& param : lambda->params->params) {
+                    bindParameter(*fn->getArg(idx++), lambda->bodyScope->lookupLocal(param->ident), param->type, ctx);
+                }
+            }
+            lambda->body->codeGen(ctx);
+            emitReturn(*lambda, nullptr, ctx);
+        }, lambda, "<lambda>");
+        return fn;
+    }
+    if (isFuncValueType(evaluateExprType(expr))) {
+        handled = true;
+        expr->reportError("函数值（参数、变量、捕获变量的匿名函数）是闭包，不能转成 " + want
+                          + "；只有顶层函数的名字和不捕获变量的匿名函数可以。要把闭包对象交给 C，在 unsafe 中写 rawptr<void>(f)");
+        return nullptr;
+    }
+    return nullptr;
+}
+
 llvm::Value* emitFunctionValue(const ASTNode& node, SymbolInfo* function, CodeGenContext& ctx)
 {
+    if (function->isExtern) {
+        node.reportError("外部函数 " + function->name + " 不能直接作为 vLang 函数值使用，请用匿名函数包装"
+                         "（要得到 C 函数指针，把它赋给 extern \"C\" func 类型的变量或参数）");
+        return nullptr;
+    }
     auto* callee = llvm::cast_or_null<llvm::Function>(function->value);
     if (!callee) {
         node.reportError("函数: " + function->name + " 不能作为值使用");
@@ -2655,6 +2767,21 @@ llvm::Value* emitFunctionValue(const ASTNode& node, SymbolInfo* function, CodeGe
 llvm::Value* emitValueCall(const ASTNode& node, const Expr* callee, const ArgList* args, CodeGenContext& ctx)
 {
     const TypeInfo type = evaluateExprType(callee);
+    if (isCFuncType(type)) {
+        // C 函数指针：按 C 约定直接调用，没有闭包参数
+        llvm::Value* fnPtr = callee->codeGen(ctx);
+        if (!fnPtr) return nullptr;
+        std::vector<llvm::Value*> values;
+        if (!emitArguments(node, args, { type.typeParams.begin() + 1, type.typeParams.end() }, values, ctx, false)) return nullptr;
+        llvm::FunctionType* fnType = cFunctionType(type, ctx);
+        for (size_t i = 0; i < values.size(); ++i) {
+            values[i] = castValueToType(values[i], fnType->getParamType(static_cast<unsigned>(i)), ctx);
+        }
+        llvm::CallInst* call = ctx.builder.CreateCall(fnType, fnPtr, values);
+        addCExtAttrs(type, call);
+        if (call->getType()->isVoidTy()) return ctx.builder.getInt32(0);
+        return castValueToType(call, typeInfoToLLVMValueType(type.typeParams[0], ctx.context), ctx);
+    }
     if (!isFuncValueType(type)) {
         node.reportError("不是函数，无法调用：" + describeType(type));
         return nullptr;

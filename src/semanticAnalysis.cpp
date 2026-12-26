@@ -780,6 +780,20 @@ void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool all
         type.pointerLevel = level;
         return;
     }
+    if (isCFuncType(type)) {
+        for (size_t i = 0; i < type.typeParams.size(); ++i) {
+            TypeInfo& t = type.typeParams[i];
+            resolveType(node, t);
+            if (i == 0 && t.isVoid) continue;
+            const bool scalar = t.pointerLevel == 0 && (t.kind == SymbolKind::Int || t.kind == SymbolKind::Float || t.isFloat);
+            const bool plainEnum = t.kind == SymbolKind::Enum && !isTaggedEnumType(t);
+            if (!scalar && !plainEnum && !isRawPtrType(t) && !isCFuncType(t)) {
+                reportError(node, std::string("extern \"C\" func 的") + (i == 0 ? "返回类型" : "参数类型")
+                                  + "只能是整数、浮点、无负载的枚举、rawptr<T> 或 extern \"C\" func，实际为 " + describeType(t));
+            }
+        }
+        return;
+    }
     for (auto& param : type.typeParams) {
         resolveType(node, param);
         if (type.kind != SymbolKind::Span && containsSpan(param)) {
@@ -1116,6 +1130,20 @@ void SemanticAnalyzer::resolveSignatures(Program& module)
     for (auto& ext : module.externFuncs) {
         resolveParams(ext->params.get());
         resolveType(*ext, ext->returnType);
+        // vLang 的函数值是闭包对象，C 无法当函数指针调用：C 函数指针写作 extern "C" func(...)
+        const std::string fix = "；C 函数指针写作 extern \"C\" func(...) -> R，要把闭包对象交给 C 则声明为 rawptr<void>，"
+                                "在 unsafe 中传 rawptr<void>(f)";
+        if (ext->params) {
+            for (const auto& p : ext->params->params) {
+                if (isFuncValueType(p->type)) {
+                    reportError(*ext, "外部函数 " + ext->name->ident + " 的参数 " + p->ident + " 不能是 vLang 函数值 "
+                                      + describeType(p->type) + fix);
+                }
+            }
+        }
+        if (isFuncValueType(ext->returnType)) {
+            reportError(*ext, "外部函数 " + ext->name->ident + " 不能返回 vLang 函数值 " + describeType(ext->returnType) + fix);
+        }
         if (SymbolInfo* symbol = currentScope->lookupLocal(ext->name->ident); symbol && symbol->isExtern) {
             symbol->paramTypes = paramTypesOf(ext->params.get());
             symbol->returnType = ext->returnType;
@@ -2583,9 +2611,9 @@ void SemanticAnalyzer::analyzeIdent(IdentExpr& ident)
 
 void SemanticAnalyzer::useFunctionAsValue(const ASTNode& node, SymbolInfo& function)
 {
-    if (function.isBuiltin || function.isExtern) {
-        reportError(node, (function.isExtern ? "外部函数 " : "内置函数 ") + function.name
-                          + " 不能直接作为值使用，请用匿名函数包装");
+    // 外部函数的名字可以给 extern "C" func 类型的位置（C 函数指针）；用作闭包时由代码生成报错
+    if (function.isBuiltin) {
+        reportError(node, "内置函数 " + function.name + " 不能直接作为值使用，请用匿名函数包装");
     } else if (function.funcDef) {
         functionUses.push_back({ &node, function.funcDef });
     }
@@ -2887,7 +2915,7 @@ void SemanticAnalyzer::analyzeAddrOf(FuncCallExpr& call)
     const TypeInfo type = evaluateExprType(arg);
     const bool scalar = type.pointerLevel == 0
                         && (type.kind == SymbolKind::Int || type.kind == SymbolKind::Float
-                            || type.isFloat || isRawPtrType(type)
+                            || type.isFloat || isRawPtrType(type) || isCFuncType(type)
                             || (type.kind == SymbolKind::Enum && !isTaggedEnumType(type)));
     const bool aggregate = type.pointerLevel == 0
                            && ((type.kind == SymbolKind::Class && structTypeNames.count(type.className) && !isTupleType(type))
@@ -3279,7 +3307,7 @@ void SemanticAnalyzer::analyzeFunctionCall(const ASTNode& node, SymbolInfo& func
 
 void SemanticAnalyzer::analyzeValueCall(const ASTNode& node, const TypeInfo& type, const ArgList* args)
 {
-    if (!isFuncValueType(type)) {
+    if (!isFuncValueType(type) && !isCFuncType(type)) {
         analyzeArgs(node, args, nullptr);
         if (!hasError) reportError(node, "不是函数，无法调用：" + describeType(type));
         return;
@@ -3288,7 +3316,7 @@ void SemanticAnalyzer::analyzeValueCall(const ASTNode& node, const TypeInfo& typ
     analyzeArgs(node, args, &params);
     const size_t argCount = args ? args->args.size() : 0;
     if (argCount != params.size()) {
-        reportError(node, "函数值调用参数数量不匹配：" + type.className + " 需要" + std::to_string(params.size())
+        reportError(node, "函数值调用参数数量不匹配：" + describeType(type) + " 需要" + std::to_string(params.size())
                           + "个参数，但调用时传入" + std::to_string(argCount) + "个参数");
     }
 }
@@ -3551,6 +3579,11 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
         return;
     }
 
+    if (isCFuncType(targetType)) {
+        analyzeArgs(call, call.args.get(), nullptr);
+        reportError(call, describeType(targetType) + " 没有方法 ." + name + "()");
+        return;
+    }
     std::string typeName;
     if (const auto* methods = targetType.pointerLevel == 0 ? builtinMethods(targetType.kind, typeName) : nullptr) {
         if (isRawPtrType(targetType) || (isSpanType(targetType) && name == "raw_ptr")) {
@@ -3623,7 +3656,7 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
     if (cls && targetType.pointerLevel <= 1 && !cls->methodParamTypes.count(name)) {
         // 调用存放在字段中的函数值: this.handler(x)
         for (const auto& [fieldName, type] : cls->classFields) {
-            if (fieldName != name || !isFuncValueType(type)) continue;
+            if (fieldName != name || (!isFuncValueType(type) && !isCFuncType(type))) continue;
             auto field = std::make_unique<MemberAccessExpr>(std::move(call.target), std::move(call.method));
             field->lineno = call.lineno;
             field->column = call.column;
@@ -4024,7 +4057,7 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
             if (castExpr->value) {
                 TypeInfo src = evaluateExprType(castExpr->value.get());
                 // 函数值（闭包对象）可以作为不透明指针交给 C：rawptr<void>(f)，见 ABI v1 第 6 节
-                bool closureToVoid = isFuncValueType(src) && rawPtrElemType(castExpr->targetType).isVoid;
+                bool closureToVoid = (isFuncValueType(src) || isCFuncType(src)) && rawPtrElemType(castExpr->targetType).isVoid;
                 if (src.kind != SymbolKind::Int && !isRawPtrType(src) && !closureToVoid) {
                     reportError(*castExpr, "rawptr<T>(...) 只接受整数地址、另一个 rawptr，或转成 rawptr<void> 的函数值，实际为 "
                                            + describeType(src));

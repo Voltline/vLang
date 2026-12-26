@@ -57,6 +57,12 @@ TypeInfo makeTupleType(std::vector<TypeInfo> elements);
 TypeInfo makeFuncType(const TypeInfo& returnType, const std::vector<TypeInfo>& params);
 bool isTupleType(const TypeInfo& type);
 bool isFuncValueType(const TypeInfo& type);
+// extern "C" func(...) -> R：C 函数指针（不是闭包）；kind 为 RawPtr、className 为 "cfunc"，typeParams 为 [R, 参数...]
+TypeInfo makeCFuncType(const TypeInfo& returnType, const std::vector<TypeInfo>& params);
+bool isCFuncType(const TypeInfo& type);
+llvm::FunctionType* cFunctionType(const TypeInfo& type, CodeGenContext& ctx);
+void addCExtAttrs(const TypeInfo& type, llvm::CallInst* call);
+llvm::Value* emitCFuncValue(const ASTNode& node, const Expr* expr, const TypeInfo& type, CodeGenContext& ctx, bool& handled);
 bool isErrorType(const TypeInfo& type); // error 或其子类的引用
 
 // ===== 继承 =====

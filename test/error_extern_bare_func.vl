@@ -1,0 +1,6 @@
+// A bare vLang function type in an extern "C" signature is rejected: C would call a closure object.
+extern "C" func qsort(base: rawptr<void>, nmemb: usize, size: usize,
+                      compar: func(rawptr<i32>, rawptr<i32>) -> i32) -> void;
+
+func main() {
+}

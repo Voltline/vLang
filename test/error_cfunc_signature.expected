@@ -1,0 +1,1 @@
+函数 twice 的类型 func(i64) -> i64 与 extern "C" func(int) -> int 不一致

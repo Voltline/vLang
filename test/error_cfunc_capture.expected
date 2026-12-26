@@ -1,0 +1,1 @@
+捕获了外部变量（base）的匿名函数不能作为 extern "C" func(int) -> int

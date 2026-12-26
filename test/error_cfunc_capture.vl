@@ -1,0 +1,6 @@
+// An anonymous function that captures a variable has nowhere to keep it as a C function pointer.
+func main() {
+    let base = 10;
+    let f: extern "C" func(i32) -> i32 = func(x: i32) -> i32 { return x + base; };
+    println(f(1));
+}
