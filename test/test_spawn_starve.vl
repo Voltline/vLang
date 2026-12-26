@@ -1,0 +1,20 @@
+// 一直不阻塞的任务占满全部工作线程时，后面 spawn 的任务也要能运行（L2）：
+// 32 个任务忙等一个标志，第 33 个任务去设这个标志。过去程序会永远挂住。
+class Flag {
+    let go: readonly atomic<bool>;
+    let spinning: readonly atomic<int>;
+}
+
+func main() {
+    let f = new Flag();
+    for (let i = 0; i < 32; i += 1) {
+        spawn {
+            f.spinning.fetch_add(1);
+            while (!f.go.load()) {
+            }
+        }
+    }
+    spawn {
+        f.go.store(true);
+    }
+}

@@ -5,6 +5,9 @@
  * 线程按需创建：未阻塞的线程数以 CPU 核心数为上限；当任务阻塞在 channel、
  * sleep 或网络调用上时会补充线程，否则阻塞的任务占满线程池后，
  * 能够唤醒它们的任务将永远得不到执行。
+ * 一直不阻塞的任务（忙等、计算、文件读写）也会占满线程：监视线程发现队首任务
+ * 排队超过 STARVE_NS 而没有空闲线程时再补一个线程（不受 CPU 数限制），
+ * 保证每个任务最终都能运行，例如去设置忙等任务所等标志的那个任务。
  * 主线程在程序退出前等待所有未完成的任务。
  */
 #include "vlang_rt.h"
@@ -12,12 +15,23 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <time.h>
+
+#define STARVE_NS   10000000LL /* 队首任务等这么久就补线程 */
+#define MAX_THREADS 1024        /* 监视线程补线程的上限 */
+
+static long long now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
 
 /* ===== 任务节点 ===== */
 typedef struct Task {
     void (*fn)(void*);
     void* arg;
     struct Task* next;
+    long long queued_at; /* 入队时刻（CLOCK_MONOTONIC，纳秒） */
 } Task;
 
 /* ===== 线程池 ===== */
@@ -36,6 +50,9 @@ typedef struct {
     pthread_cond_t  all_done;      /* 所有任务完成 */
     int             shutdown;
     int             active_tasks;  /* 正在执行 + 队列中的任务数 */
+    pthread_t       monitor;       /* 防饿死的监视线程 */
+    int             monitor_started;
+    pthread_cond_t  monitor_wake;  /* 队列由空变为非空，或关闭 */
 } ThreadPool;
 
 void (*vlang_block_begin_hook)(void) = NULL;
@@ -46,11 +63,8 @@ static __thread int is_worker = 0;
 
 static void* worker_main(void* arg);
 
-/* 有任务无人领取且仍有运行名额时，增加一个工作线程（须持有 pool->mutex） */
-static void maybe_grow(void) {
-    if (pool->queued <= pool->idle) return;
-    if (pool->num_threads - pool->blocked >= pool->max_running) return;
-
+/* 增加一个工作线程（须持有 pool->mutex） */
+static void add_thread(void) {
     if (pool->num_threads == pool->cap_threads) {
         int cap = pool->cap_threads ? pool->cap_threads * 2 : 16;
         pthread_t* threads = (pthread_t*)realloc(pool->threads, (size_t)cap * sizeof(pthread_t));
@@ -65,6 +79,36 @@ static void maybe_grow(void) {
         abort();
     }
     /* 其余情况：达到系统线程上限，任务留在队列中等待现有线程 */
+}
+
+/* 有任务无人领取且仍有运行名额时，增加一个工作线程（须持有 pool->mutex） */
+static void maybe_grow(void) {
+    if (pool->queued <= pool->idle) return;
+    if (pool->num_threads - pool->blocked >= pool->max_running) return;
+    add_thread();
+}
+
+/* 监视线程：队首任务饿着（排队超过 STARVE_NS 且没有空闲线程）就补线程 */
+static void* monitor_main(void* arg) {
+    (void)arg;
+    pthread_mutex_lock(&pool->mutex);
+    while (!pool->shutdown) {
+        if (!pool->task_head) {
+            pthread_cond_wait(&pool->monitor_wake, &pool->mutex);
+            continue;
+        }
+        if (pool->idle == 0 && pool->num_threads < MAX_THREADS &&
+            now_ns() - pool->task_head->queued_at >= STARVE_NS) {
+            add_thread();
+            pool->task_head->queued_at = now_ns(); /* 给新线程时间取走它 */
+        }
+        pthread_mutex_unlock(&pool->mutex);
+        struct timespec nap = {0, STARVE_NS / 2};
+        nanosleep(&nap, NULL);
+        pthread_mutex_lock(&pool->mutex);
+    }
+    pthread_mutex_unlock(&pool->mutex);
+    return NULL;
 }
 
 /* ===== 阻塞提示（由 channel / sleep / net 调用） ===== */
@@ -134,6 +178,7 @@ void vlang_thread_pool_init(void) {
     pthread_mutex_init(&pool->mutex, NULL);
     pthread_cond_init(&pool->has_task, NULL);
     pthread_cond_init(&pool->all_done, NULL);
+    pthread_cond_init(&pool->monitor_wake, NULL);
 
     vlang_block_begin_hook = on_block_begin;
     vlang_block_end_hook   = on_block_end;
@@ -146,8 +191,13 @@ void vlang_thread_spawn(void (*fn)(void*), void* arg) {
     task->fn    = fn;
     task->arg   = arg;
     task->next  = NULL;
+    task->queued_at = now_ns();
 
     pthread_mutex_lock(&pool->mutex);
+    if (!pool->monitor_started && pthread_create(&pool->monitor, NULL, monitor_main, NULL) == 0) {
+        pool->monitor_started = 1;
+    }
+    if (!pool->task_head) pthread_cond_signal(&pool->monitor_wake);
     pool->active_tasks++;
     __atomic_add_fetch(&vlang__active_tasks, 1, __ATOMIC_ACQ_REL);
     pool->queued++;
@@ -172,7 +222,9 @@ void vlang_thread_pool_shutdown(void) {
     }
     pool->shutdown = 1;
     pthread_cond_broadcast(&pool->has_task);
+    pthread_cond_signal(&pool->monitor_wake);
     pthread_mutex_unlock(&pool->mutex);
+    if (pool->monitor_started) pthread_join(pool->monitor, NULL);
 
     /* 等待所有工作线程退出 */
     for (int i = 0; i < pool->num_threads; i++) {
@@ -184,6 +236,7 @@ void vlang_thread_pool_shutdown(void) {
     pthread_mutex_destroy(&pool->mutex);
     pthread_cond_destroy(&pool->has_task);
     pthread_cond_destroy(&pool->all_done);
+    pthread_cond_destroy(&pool->monitor_wake);
     free(pool->threads);
     free(pool);
     pool = NULL;
