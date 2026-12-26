@@ -2443,6 +2443,13 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
                         continue;
                     }
                 }
+                // 其他函数值是闭包对象，C 把它当函数指针调用会崩溃
+                if (isFuncValueType(function->paramTypes[i])) {
+                    expr->reportError("只有顶层函数的名字可以作为 C 函数指针传给 " + function->name
+                                      + "；函数值（参数、变量、匿名函数）是闭包，C 无法直接调用。改用顶层函数，需要的上下文经 C 的 void* "
+                                        "参数传递；要把闭包对象本身交给 C，在 unsafe 中写 rawptr<void>(f)，参数声明为 rawptr<void>");
+                    return nullptr;
+                }
             }
             llvm::Value* val = nullptr;
             if (i < function->paramTypes.size()) {

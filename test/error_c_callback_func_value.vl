@@ -1,0 +1,18 @@
+// A function value passed where C expects a function pointer is a closure object: rejected.
+extern "C" func qsort(base: rawptr<void>, nmemb: usize, size: usize,
+                      compar: func(rawptr<i32>, rawptr<i32>) -> i32) -> void;
+
+func cmp_i32(a: rawptr<i32>, b: rawptr<i32>) -> i32 {
+    unsafe { return a.read() - b.read(); }
+}
+
+func sort_with(nums: vector<i32>, cmp: func(rawptr<i32>, rawptr<i32>) -> i32) {
+    unsafe {
+        qsort(rawptr<void>(nums.span().raw_ptr()), usize(nums.len()), 4, cmp);
+    }
+}
+
+func main() {
+    let nums: vector<i32> = [3, 1, 2];
+    sort_with(nums, cmp_i32);
+}

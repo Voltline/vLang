@@ -1,0 +1,1 @@
+rawptr<T>(...) 只接受整数地址、另一个 rawptr，或转成 rawptr<void> 的函数值

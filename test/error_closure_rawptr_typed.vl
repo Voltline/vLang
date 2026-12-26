@@ -1,0 +1,7 @@
+// Only rawptr<void> may hold a closure object.
+func main() {
+    let f = func(x: int) -> int { return x + 1; };
+    unsafe {
+        let p = rawptr<int>(f);
+    }
+}

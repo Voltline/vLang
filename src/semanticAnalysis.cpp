@@ -4023,8 +4023,11 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
             }
             if (castExpr->value) {
                 TypeInfo src = evaluateExprType(castExpr->value.get());
-                if (src.kind != SymbolKind::Int && !isRawPtrType(src)) {
-                    reportError(*castExpr, "rawptr<T>(...) 只接受整数地址或另一个 rawptr，实际为 " + describeType(src));
+                // 函数值（闭包对象）可以作为不透明指针交给 C：rawptr<void>(f)，见 ABI v1 第 6 节
+                bool closureToVoid = isFuncValueType(src) && rawPtrElemType(castExpr->targetType).isVoid;
+                if (src.kind != SymbolKind::Int && !isRawPtrType(src) && !closureToVoid) {
+                    reportError(*castExpr, "rawptr<T>(...) 只接受整数地址、另一个 rawptr，或转成 rawptr<void> 的函数值，实际为 "
+                                           + describeType(src));
                 }
             }
         }

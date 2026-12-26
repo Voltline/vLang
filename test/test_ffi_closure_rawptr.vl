@@ -1,0 +1,12 @@
+// A closure object handed to C as an opaque pointer: rawptr<void>(f) inside unsafe.
+extern "C" func memcmp(a: rawptr<void>, b: rawptr<void>, n: usize) -> int;
+
+func main() {
+    let base = 10;
+    let f = func(x: int) -> int { return x + base; };
+    unsafe {
+        let p = rawptr<void>(f);
+        println(memcmp(p, p, 8)); // The object's first field is its code address (ABI v1, section 6)
+    }
+    println(f(5));
+}
