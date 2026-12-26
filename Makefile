@@ -164,13 +164,17 @@ rc_test: $(RUNTIME_DIR)/tests/rc_test.c libvlangrt.a
 abi_layout_test: $(RUNTIME_DIR)/tests/abi_layout_test.c libvlangrt.a
 	$(CC) $(RT_CFLAGS) -o $@ $< libvlangrt.a -pthread
 
+rwlock_fair_test: $(RUNTIME_DIR)/tests/rwlock_fair_test.c libvlangrt.a
+	$(CC) $(RT_CFLAGS) -o $@ $< libvlangrt.a -pthread
+
 # 运行时的 C 测试：引用计数、weak、环回收，以及 ABI v1 的布局
-runtime-test: rc_test abi_layout_test
+runtime-test: rc_test abi_layout_test rwlock_fair_test
 	./rc_test
 	./abi_layout_test
+	./rwlock_fair_test
 
 clean:
-	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc vlangc vlangfmt parser.output libvlangrt.a libvlangrt-core.a rc_test abi_layout_test
+	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc vlangc vlangfmt parser.output libvlangrt.a libvlangrt-core.a rc_test abi_layout_test rwlock_fair_test
 
 # ===== 内存模型基准（bench/*.vl） =====
 bench: vlangc libvlangrt.a

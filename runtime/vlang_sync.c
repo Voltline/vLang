@@ -129,8 +129,15 @@ void* vlang_mutex_value(void* p) {
 /* ===== rwlock<T> ===== */
 
 typedef struct RwLock {
-    pthread_rwlock_t lock;
-    uintptr_t        writer; /* atomic: the thread holding the write lock, 0 when none */
+    pthread_mutex_t  mu;
+    pthread_cond_t   r_cv;
+    pthread_cond_t   w_cv;
+    int              readers;          /* active readers */
+    int              writer_active;    /* 1 while a writer holds the lock */
+    int              waiting_writers;  /* writers blocked in lock() */
+    int              waiting_readers;  /* readers blocked in lock_shared() */
+    int              reader_grant;     /* waiting readers granted one turn after a writer unlocks */
+    uintptr_t        writer;           /* atomic: the thread holding the write lock, 0 when none */
     const VlangType* value;
     void*            data;
 } RwLock;
@@ -155,7 +162,9 @@ static void rwlock_drop(void* p) {
         if (l->value->drop) l->value->drop(l->data);
         vlang__mem_free(l->data, l->value->size ? l->value->size : 1);
     }
-    pthread_rwlock_destroy(&l->lock);
+    pthread_cond_destroy(&l->r_cv);
+    pthread_cond_destroy(&l->w_cv);
+    pthread_mutex_destroy(&l->mu);
 }
 
 static void rwlock_trace(void* p, VlangVisitFn visit, void* ctx) {
@@ -168,15 +177,15 @@ static const VlangType rwlock_plain  = {VLANG_ABI_VERSION, VLANG_KIND_SYNC, size
 
 void* vlang_rwlock_create(const VlangType* value) {
     RwLock* l = (RwLock*)vlang_alloc(value && value->trace ? &rwlock_traced : &rwlock_plain, 0);
-#ifdef PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP
-    pthread_rwlockattr_t attr;
-    pthread_rwlockattr_init(&attr);
-    pthread_rwlockattr_setkind_np(&attr, PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
-    pthread_rwlock_init(&l->lock, &attr);
-    pthread_rwlockattr_destroy(&attr);
-#else
-    pthread_rwlock_init(&l->lock, NULL);
-#endif
+    pthread_mutex_init(&l->mu, NULL);
+    pthread_cond_init(&l->r_cv, NULL);
+    pthread_cond_init(&l->w_cv, NULL);
+    l->readers = 0;
+    l->writer_active = 0;
+    l->waiting_writers = 0;
+    l->waiting_readers = 0;
+    l->reader_grant = 0;
+    l->writer = 0;
     l->value = value;
     l->data = value_block(value);
     return l;
@@ -186,18 +195,31 @@ void vlang_rwlock_lock(void* p) {
     RwLock* l = (RwLock*)p;
     if (written_by_me(l)) vlang_panic("rwlock 已被当前线程持有写锁，不能重复加锁");
     if (read_index(l) >= 0) vlang_panic("持有 rwlock 读锁时不能再加写锁（会死锁）；请先 unlock_shared()");
-    if (pthread_rwlock_trywrlock(&l->lock) != 0) {
+    pthread_mutex_lock(&l->mu);
+    if (l->writer_active || l->readers > 0 || l->reader_grant > 0) {
+        l->waiting_writers++;
         VLANG_BLOCK_BEGIN();
-        pthread_rwlock_wrlock(&l->lock);
+        while (l->writer_active || l->readers > 0 || l->reader_grant > 0) {
+            pthread_cond_wait(&l->w_cv, &l->mu);
+        }
         VLANG_BLOCK_END();
+        l->waiting_writers--;
     }
+    l->writer_active = 1;
+    pthread_mutex_unlock(&l->mu);
     set_owner(&l->writer, self_id());
 }
 
 int32_t vlang_rwlock_try_lock(void* p) {
     RwLock* l = (RwLock*)p;
     if (written_by_me(l) || read_index(l) >= 0) return 0;
-    if (pthread_rwlock_trywrlock(&l->lock) != 0) return 0;
+    pthread_mutex_lock(&l->mu);
+    if (l->writer_active || l->readers > 0 || l->reader_grant > 0) {
+        pthread_mutex_unlock(&l->mu);
+        return 0;
+    }
+    l->writer_active = 1;
+    pthread_mutex_unlock(&l->mu);
     set_owner(&l->writer, self_id());
     return 1;
 }
@@ -206,7 +228,15 @@ void vlang_rwlock_unlock(void* p) {
     RwLock* l = (RwLock*)p;
     if (!written_by_me(l)) vlang_panic("rwlock 的写锁没有被当前线程持有，不能 unlock()");
     set_owner(&l->writer, 0);
-    pthread_rwlock_unlock(&l->lock);
+    pthread_mutex_lock(&l->mu);
+    l->writer_active = 0;
+    if (l->waiting_readers > 0) {
+        l->reader_grant = l->waiting_readers;
+        pthread_cond_broadcast(&l->r_cv);
+    } else if (l->waiting_writers > 0) {
+        pthread_cond_signal(&l->w_cv);
+    }
+    pthread_mutex_unlock(&l->mu);
 }
 
 static void remember_read(RwLock* l) {
@@ -218,18 +248,32 @@ void vlang_rwlock_lock_shared(void* p) {
     RwLock* l = (RwLock*)p;
     if (written_by_me(l)) vlang_panic("持有 rwlock 写锁时不能再加读锁（会死锁）");
     if (read_index(l) >= 0) vlang_panic("rwlock 读锁已被当前线程持有，不能重复加锁");
-    if (pthread_rwlock_tryrdlock(&l->lock) != 0) {
+    pthread_mutex_lock(&l->mu);
+    if (l->writer_active || l->waiting_writers > 0) {
+        l->waiting_readers++;
         VLANG_BLOCK_BEGIN();
-        pthread_rwlock_rdlock(&l->lock);
+        while (l->writer_active || (l->waiting_writers > 0 && l->reader_grant == 0)) {
+            pthread_cond_wait(&l->r_cv, &l->mu);
+        }
         VLANG_BLOCK_END();
+        l->waiting_readers--;
+        if (l->reader_grant > 0) l->reader_grant--;
     }
+    l->readers++;
+    pthread_mutex_unlock(&l->mu);
     remember_read(l);
 }
 
 int32_t vlang_rwlock_try_lock_shared(void* p) {
     RwLock* l = (RwLock*)p;
     if (written_by_me(l) || read_index(l) >= 0) return 0;
-    if (pthread_rwlock_tryrdlock(&l->lock) != 0) return 0;
+    pthread_mutex_lock(&l->mu);
+    if (l->writer_active || l->waiting_writers > 0) {
+        pthread_mutex_unlock(&l->mu);
+        return 0;
+    }
+    l->readers++;
+    pthread_mutex_unlock(&l->mu);
     remember_read(l);
     return 1;
 }
@@ -239,7 +283,12 @@ void vlang_rwlock_unlock_shared(void* p) {
     int i = read_index(l);
     if (i < 0) vlang_panic("rwlock 的读锁没有被当前线程持有，不能 unlock_shared()");
     my_reads[i] = my_reads[--my_read_count];
-    pthread_rwlock_unlock(&l->lock);
+    pthread_mutex_lock(&l->mu);
+    l->readers--;
+    if (l->readers == 0 && l->reader_grant == 0 && l->waiting_writers > 0) {
+        pthread_cond_signal(&l->w_cv);
+    }
+    pthread_mutex_unlock(&l->mu);
 }
 
 void* vlang_rwlock_value(void* p, int32_t write) {
