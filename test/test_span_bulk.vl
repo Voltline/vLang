@@ -26,4 +26,15 @@ func main() {
     m.write_u64(10, 0x0102030405060708);
     println(buf[0], buf[1], m.read_u16(0), m.read_u32(2), m.read_i32(6), m.read_u64(10), m.read_u16(1));
     println(m.read_i16(6), m.read_i64(10));
+    // bool spans fill bytes of 0 and 1, from constants and from computed values
+    let flags: [6]bool;
+    flags.span().fill(true);
+    flags.span(1, 2).fill(false);
+    let on = flags[3];
+    flags.span(4, 2).fill(!on);
+    println(flags[0], flags[1], flags[2], flags[3], flags[4], flags[5]);
+    unsafe {
+        let raw = rawptr<u8>(addr_of(flags[0]));
+        println(raw.offset(0).read(), raw.offset(3).read());
+    }
 }

@@ -1127,7 +1127,8 @@ llvm::Value* emitSpanBulk(const MethodCallExpr& call, const TypeInfo& type, llvm
         llvm::Value* v = emitConvertedValue(call, call.args->args[0].get(), target, ctx);
         if (!v) return nullptr;
         if (dl.getTypeAllocSize(elemTy) == 1) {
-            b.CreateMemSet(ptr, b.CreateBitCast(v, b.getInt8Ty()), len, llvm::MaybeAlign(1));
+            // bool is i1 in registers and one byte in memory: widen it (true is 1, never 0xff)
+            b.CreateMemSet(ptr, b.CreateZExtOrBitCast(v, b.getInt8Ty()), len, llvm::MaybeAlign(1));
             return b.getInt32(0);
         }
         // 简单的计数循环，-O2 下会被向量化
