@@ -1565,7 +1565,7 @@ llvm::Value* emitVTable(llvm::Value* obj, const std::string& staticClass, bool c
 }
 
 // 访问对象成员之前：引用为 nil 时以源码位置报错
-void emitNilCheck(llvm::Value* obj, const ASTNode& node, CodeGenContext& ctx)
+void emitNilCheck(llvm::Value* obj, const ASTNode& node, CodeGenContext& ctx, const char* what)
 {
     if (llvm::isa<llvm::AllocaInst>(obj)) return;
     auto& b = ctx.builder;
@@ -1577,7 +1577,7 @@ void emitNilCheck(llvm::Value* obj, const ASTNode& node, CodeGenContext& ctx)
     b.SetInsertPoint(nilBB);
     std::string where = sourceFileName(node.fileId) + ":" + std::to_string(node.lineno) + ":" + std::to_string(node.column);
     b.CreateCall(runtimeFn(ctx, "vlang_panic", voidTy(ctx), { ptrTy(ctx) }),
-                 { cString(ctx, where + ": 访问了 nil 对象的成员") });
+                 { cString(ctx, where + (what ? what : ": 访问了 nil 对象的成员")) });
     b.CreateUnreachable();
     b.SetInsertPoint(okBB);
 }
@@ -3036,6 +3036,7 @@ llvm::Value* emitValueCall(const ASTNode& node, const Expr* callee, const ArgLis
     if (!closure) return nullptr;
     // 函数体执行期间捕获对象必须存活：持有者不稳定时先持有一份
     closure = stabilize(closure, callee, true, ctx);
+    emitNilCheck(closure, node, ctx, ": 调用了为 nil 的函数值");
     std::vector<llvm::Value*> values{ closure };
     if (!emitArguments(node, args, { type.typeParams.begin() + 1, type.typeParams.end() }, values, ctx)) return nullptr;
     llvm::FunctionType* fnType = closureFunctionType(type, ctx);

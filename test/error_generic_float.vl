@@ -1,0 +1,7 @@
+// A float literal makes Box<float>; the parameter wants Box<f64>: reported by semantic analysis
+class Box<T> { let v: T; }
+func box<T>(v: T) -> Box<T> { let b = new Box<T>(); b.v = v; return b; }
+func take(b: Box<f64>) { println(b.v); }
+func main() {
+    take(box(0.2));
+}

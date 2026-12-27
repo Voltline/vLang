@@ -142,6 +142,24 @@ void expectType(const ASTNode& node, const TypeInfo& targetType, Expr* expr)
             reportErrorAt(node, "语义分析", "不能将只读视图 " + describeType(srcType) + " 转为可写视图 " + describeType(targetType));
         }
     }
+    // Two instances of one generic class with other type arguments (State<float> for State<f64>):
+    // found here, with the usual cause, rather than when the code is generated
+    if (expr && targetType.kind == SymbolKind::Class && targetType.pointerLevel > 0 && !isFuncValueType(targetType)
+        && !isTupleType(targetType)) {
+        const std::string& want = targetType.className;
+        const size_t lt = want.find('<');
+        TypeInfo srcType = evaluateExprType(expr);
+        const std::string& got = srcType.className;
+        if (lt != std::string::npos && srcType.kind == SymbolKind::Class && srcType.pointerLevel == targetType.pointerLevel
+            && got != want && got.compare(0, lt + 1, want, 0, lt + 1) == 0 && !isFuncValueType(srcType)) {
+            std::string hint;
+            std::string widened = got;
+            for (size_t at = 0; (at = widened.find("float", at)) != std::string::npos; at += 3) widened.replace(at, 5, "f64");
+            if (widened == want) hint = "（浮点字面量默认是 float，需要 f64 时写 f64(...)）";
+            reportErrorAt(node, "语义分析", "类型不匹配：需要 " + describeType(targetType) + "，实际为 "
+                                           + describeType(srcType) + hint);
+        }
+    }
     if (expr && targetType.kind == SymbolKind::Enum) {
         TypeInfo srcType = evaluateExprType(expr);
         if (srcType.kind == SymbolKind::Int) {

@@ -83,7 +83,8 @@ llvm::StructType* classInfoType(CodeGenContext& ctx);
 // 分配对象（字段为零，引用计数为 1）
 llvm::Value* emitNewObject(const std::string& className, CodeGenContext& ctx);
 // 访问对象成员之前检查 nil
-void emitNilCheck(llvm::Value* obj, const ASTNode& node, CodeGenContext& ctx);
+// what: the message after the source position (nullptr: accessing a member of nil)
+void emitNilCheck(llvm::Value* obj, const ASTNode& node, CodeGenContext& ctx, const char* what = nullptr);
 // 容器元素（及 map 键）的类型描述符
 llvm::Constant* elemDescriptor(const TypeInfo& type, CodeGenContext& ctx);
 // 类型可能经由强引用回到自身（需要环回收追踪）
