@@ -15,6 +15,12 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef VLANG_VOS
+#include <fcntl.h>
+#include <unistd.h>
+#include <string.h>
+#include <errno.h>
+#endif
 
 enum { BLACK = 0x00, GRAY = 0x10, WHITE = 0x20, PURPLE = 0x30 };
 
@@ -253,7 +259,7 @@ void vlang_memory_stats(void) {
 /* ===== Hosted setup: segregated TLS slab cache + malloc, panic output, collector ===== */
 
 /* Small objects (up to SLAB_MAX_SIZE bytes, in 16-byte classes) are cut from 64 KiB chunks and
- * never given back to malloc: a freed one goes on its thread's list for that class, and the next
+ * cached until a trim. A freed slot goes on its thread's list for that class, and the next
  * allocation of the class takes it. Lists longer than SLAB_CAP move a batch of SLAB_BATCH to a
  * shared pool, where threads short of objects look before cutting a new chunk; a thread that
  * exits leaves its lists there. A program that frees a large structure therefore allocates the
@@ -277,6 +283,16 @@ static pthread_once_t tls_host_once = PTHREAD_ONCE_INIT;
 static __thread TlsHost* tls_host;
 
 /* The shared pool: per class, batches of objects linked through their second word */
+// Only the cold trim path needs per-chunk metadata. Counting slots from
+// detached batches avoids a shared atomic on each allocation and release.
+typedef struct Slab {
+    struct Slab* next;
+    void* slots;
+    size_t count;
+    size_t reserved;
+} Slab;
+
+static pthread_mutex_t trim_lock = PTHREAD_MUTEX_INITIALIZER;
 static int pool_lock_word;
 static void* pool_batches[SLAB_CLASSES];
 
@@ -296,7 +312,7 @@ static void pool_put(uint32_t cls, void* head) {
     if (!head) return;
     pool_lock();
     ((void**)head)[1] = pool_batches[cls];
-    pool_batches[cls] = head;
+    __atomic_store_n(&pool_batches[cls], head, __ATOMIC_RELAXED);
     pool_unlock();
 }
 
@@ -304,19 +320,93 @@ static void* pool_take(uint32_t cls) {
     if (!__atomic_load_n(&pool_batches[cls], __ATOMIC_RELAXED)) return NULL;
     pool_lock();
     void* head = pool_batches[cls];
-    if (head) pool_batches[cls] = ((void**)head)[1];
+    if (head) __atomic_store_n(&pool_batches[cls], ((void**)head)[1], __ATOMIC_RELAXED);
     pool_unlock();
     return head;
 }
 
 static void tls_host_drain(TlsHost* h) {
     for (int i = 0; i < SLAB_CLASSES; i++) {
+        // Account for unissued slots too, so a partial last chunk can be
+        // reclaimed when a thread exits or explicitly drains its cache.
+        while (h->bump[i] != h->bump_end[i]) {
+            void* slot = h->bump[i];
+            h->bump[i] += (i + 1) * 16;
+            *(void**)slot = h->lists[i];
+            h->lists[i] = slot;
+        }
         pool_put((uint32_t)i, h->lists[i]);
         h->lists[i] = NULL;
         h->counts[i] = 0;
-        h->bump[i] = h->bump_end[i] = NULL;  /* the rest of a chunk is left unused */
+        h->bump[i] = h->bump_end[i] = NULL;
     }
 }
+
+// Only detach the caller's lists and shared batches. An in-use slot or
+// even a single free slot cached by a different thread prevents release.
+// No other thread touches slab headers. Do not hold the pool lock over free.
+uint64_t vlang_trim_slabs(void) {
+    if (pthread_mutex_trylock(&trim_lock) != 0) return 0;
+    if (tls_host) tls_host_drain(tls_host);
+    uint64_t released = 0;
+    for (uint32_t i = 0; i < SLAB_CLASSES; ++i) {
+        pool_lock();
+        void* batches = __atomic_exchange_n(&pool_batches[i], NULL, __ATOMIC_RELAXED);
+        pool_unlock();
+        Slab* slabs = NULL;
+        while (batches) {
+            void* p = batches;
+            batches = ((void**)p)[1];
+            while (p) {
+                void* next = *(void**)p;
+                Slab* s = (Slab*)((uintptr_t)p & ~(uintptr_t)(SLAB_CHUNK - 1));
+                if (s->count++ == 0) {
+                    s->next = slabs;
+                    slabs = s;
+                }
+                *(void**)p = s->slots;
+                s->slots = p;
+                p = next;
+            }
+        }
+        while (slabs) {
+            Slab* s = slabs;
+            slabs = s->next;
+            if (s->count == (SLAB_CHUNK - sizeof(Slab)) / ((i + 1) * 16)) {
+                free(s);
+                released += SLAB_CHUNK;
+            } else {
+                void* slots = s->slots;
+                *s = (Slab){0};
+                pool_put(i, slots);
+            }
+        }
+    }
+    pthread_mutex_unlock(&trim_lock);
+    return released;
+}
+
+#ifdef VLANG_VOS
+// Sample only on the slow path, once per 4 MiB of slab growth per thread.
+// A missing or inaccessible pressure file leaves ordinary allocation intact.
+static void trim_under_pressure(void) {
+    static __thread unsigned refills;
+    if (++refills < 64) return;
+    refills = 0;
+    int saved = errno;
+    int fd = open("/proc/vos/mempressure", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        char buf[128];
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n > 0) {
+            buf[n] = 0;
+            if (strstr(buf, "level_num=1") || strstr(buf, "level_num=2")) vlang_trim_slabs();
+        }
+    }
+    errno = saved;
+}
+#endif
 
 static void tls_host_destroy(void* ptr) {
     TlsHost* h = (TlsHost*)ptr;
@@ -354,11 +444,15 @@ static void* __attribute__((noinline)) slab_refill(TlsHost* h, uint32_t cls) {
         return batch;
     }
     uint64_t size = (uint64_t)(cls + 1) * 16;
-    if (h->bump[cls] + size > h->bump_end[cls] || !h->bump[cls]) {
-        char* chunk = (char*)malloc(SLAB_CHUNK);
-        if (!chunk) return NULL;
-        h->bump[cls] = chunk;
-        h->bump_end[cls] = chunk + SLAB_CHUNK - (SLAB_CHUNK % size);
+    if (h->bump[cls] == h->bump_end[cls]) {
+#ifdef VLANG_VOS
+        trim_under_pressure();
+#endif
+        void* chunk = NULL;
+        if (posix_memalign(&chunk, SLAB_CHUNK, SLAB_CHUNK) != 0) return NULL;
+        *(Slab*)chunk = (Slab){0};
+        h->bump[cls] = (char*)chunk + sizeof(Slab);
+        h->bump_end[cls] = h->bump[cls] + (SLAB_CHUNK - sizeof(Slab)) / size * size;
     }
     void* p = h->bump[cls];
     h->bump[cls] += size;
@@ -453,5 +547,5 @@ void vlang_runtime_shutdown(void) {
         fprintf(stderr, "vlang: %lld objects (%lld bytes) still alive at exit\n",
                 (long long)vlang_live_objects(), (long long)vlang_live_bytes());
     }
-    if (tls_host) tls_host_drain(tls_host);
+    vlang_trim_slabs();
 }

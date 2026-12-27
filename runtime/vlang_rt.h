@@ -31,6 +31,9 @@ void* vlang__mem_alloc_raw(uint64_t size);          /* uninitialized; panics whe
 void* vlang__mem_alloc(uint64_t size);              /* zeroed; panics when out of memory */
 void  vlang__mem_free(void* ptr, uint64_t size);
 
+// Hosted only. Returns bytes given back to malloc, not a change in RSS.
+uint64_t vlang_trim_slabs(void);
+
 /* ===== Per-thread statistics shards ===== */
 typedef struct VlangStats {
     int64_t            live_objects;

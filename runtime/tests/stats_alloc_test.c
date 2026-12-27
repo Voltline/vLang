@@ -1,5 +1,5 @@
 // Unit tests for per-thread allocation statistics, slab cache, and unshared destroy fast path.
-#include "../vlang_runtime.h"
+#include "../vlang_rt.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -57,6 +57,9 @@ static void* producer(void* arg) {
         Small* h = (Small*)vlang_alloc(&small_type, 0);
         h->a = (uint64_t)i;
         w->handoff[i] = h;
+        // Trim while other threads use their own free lists. Every handoff
+        // must remain readable, including those in the caller's last chunk.
+        if ((i & 511) == 511) vlang_trim_slabs();
     }
     return NULL;
 }
@@ -96,6 +99,17 @@ int main(void) {
     assert(vlang_live_objects() == base_objs);
     assert(vlang_live_bytes() == base_bytes);
     assert(vlang_total_allocs() - vlang_total_freed() == vlang_live_objects());
+
+    // A partial chunk must survive even when all its neighbours are free.
+    Small* keep = vlang_alloc(&small_type, 0);
+    keep->a = 42;
+    uint64_t bytes = vlang_trim_slabs();
+    assert(bytes > 0 && keep->a == 42);
+    assert(vlang_trim_slabs() == 0);
+    vlang_release(keep);
+    assert(vlang_trim_slabs() >= 65536);
+    assert(vlang_trim_slabs() == 0);
+    printf("stats_alloc_test: released %llu bytes after handoff\n", (unsigned long long)bytes);
 
     /* 2. Weak ref created before unshared release */
     Small* sw = (Small*)vlang_alloc(&small_type, 0);
