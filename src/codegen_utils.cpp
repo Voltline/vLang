@@ -3079,8 +3079,22 @@ llvm::Value* emitClosure(const LambdaExpr& lambda, CodeGenContext& ctx)
 
     auto* fn = llvm::Function::Create(fnType, llvm::Function::InternalLinkage, className + ".call", ctx.module);
     (void)structTy;
-    llvm::Value* obj = emitNewObject(className, ctx);
-    b.CreateStore(fn, obj);
+    llvm::Value* obj = nullptr;
+    if (lambda.captures.empty()) {
+        // 不捕获任何变量：和具名函数的函数值一样，是一个静态的不朽对象，不用每次分配
+        const std::string typeName = "__vlang_type.$fnval";
+        llvm::Constant* fnvalType = ctx.module.getNamedGlobal(typeName);
+        if (!fnvalType) fnvalType = makeTypeDescriptor(ctx, typeName, 4, 8, nullptr, nullptr, nullptr, "func");
+        auto* objTy = llvm::StructType::get(ctx.context, { i32Ty(ctx), i32Ty(ctx), ptrTy(ctx), ptrTy(ctx) });
+        auto* init = llvm::ConstantStruct::get(objTy, { b.getInt32(1), b.getInt32(1), fnvalType, fn });
+        auto* global = new llvm::GlobalVariable(ctx.module, objTy, false, llvm::GlobalValue::InternalLinkage, init,
+                                                className + ".value");
+        global->setAlignment(llvm::Align(16));
+        obj = llvm::ConstantExpr::getInBoundsGetElementPtr(b.getInt8Ty(), global, b.getInt64(16));
+    } else {
+        obj = emitNewObject(className, ctx);
+        b.CreateStore(fn, obj);
+    }
     for (size_t i = 0; i < lambda.captures.size(); ++i) {
         auto* symbol = lambda.captures[i];
         llvm::Value* source = symbol->addr;
@@ -3117,6 +3131,7 @@ llvm::Value* emitClosure(const LambdaExpr& lambda, CodeGenContext& ctx)
     for (size_t i = 0; i < lambda.captures.size(); ++i) {
         std::tie(lambda.captures[i]->addr, lambda.captures[i]->owner) = outer[i];
     }
+    if (lambda.captures.empty()) return obj;
     return trackOwned(obj, type, ctx); // 新对象带一个引用
 }
 
