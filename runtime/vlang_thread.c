@@ -44,6 +44,8 @@ struct vos_wq_event {
     unsigned long long block_seq, wake_seq;
 };
 static int wq_fd = -1;                /* 内核 workqueue；-1 表示没有（退回通用实现） */
+static __thread int registered;
+static int fallback_idle; /* protected by pool->mutex */
 static __thread int worker_qos = -1;  /* 工作线程当前的 QoS 类别（-1：未知） */
 #endif
 
@@ -65,6 +67,10 @@ typedef struct Task {
     int qos;             /* vOS：spawn 它的线程所请求的 QoS 类别 */
 } Task;
 
+/* vOS classes 1..5, with 0 (unspecified) in the default band. */
+#define QOS_BANDS 5
+typedef struct { Task *head, *tail; } TaskQueue;
+
 /* ===== 线程池 ===== */
 typedef struct {
     pthread_t*      threads;
@@ -74,8 +80,8 @@ typedef struct {
     int             idle;          /* 正在等待任务的线程数 */
     int             blocked;       /* 正在执行阻塞操作的线程数 */
     int             queued;        /* 队列中的任务数 */
-    Task*           task_head;
-    Task*           task_tail;
+    TaskQueue       queues[QOS_BANDS];
+    long long       last_rescue;
     pthread_mutex_t mutex;
     pthread_cond_t  has_task;      /* 有新任务可取 */
     pthread_cond_t  all_done;      /* 所有任务完成 */
@@ -93,6 +99,28 @@ static ThreadPool* pool = NULL;
 static __thread int is_worker = 0;
 
 static void* worker_main(void* arg);
+
+/* FIFO within a band. Once the oldest head reaches the starvation
+ * deadline, let it run even under a continuous stream of UI tasks. */
+static TaskQueue* pick_queue(ThreadPool* p, long long now) {
+    TaskQueue *highest = NULL, *oldest = NULL;
+    for (int i = 0; i < QOS_BANDS; ++i) {
+        TaskQueue* q = &p->queues[i];
+        if (!q->head) continue;
+        highest = q;
+        if (!oldest || q->head->queued_at < oldest->head->queued_at) oldest = q;
+    }
+    return oldest && now - oldest->head->queued_at >= STARVE_NS ? oldest : highest;
+}
+
+static void enqueue_task(ThreadPool* p, Task* task) {
+    int band = task->qos >= 1 && task->qos <= QOS_BANDS ? task->qos - 1 : 2;
+    TaskQueue* q = &p->queues[band];
+    if (q->tail) q->tail->next = task;
+    else q->head = task;
+    q->tail = task;
+    p->queued++;
+}
 
 /* 增加一个工作线程（须持有 pool->mutex） */
 static void add_thread(void) {
@@ -124,14 +152,16 @@ static void* monitor_main(void* arg) {
     (void)arg;
     pthread_mutex_lock(&pool->mutex);
     while (!pool->shutdown) {
-        if (!pool->task_head) {
+        if (!pool->queued) {
             pthread_cond_wait(&pool->monitor_wake, &pool->mutex);
             continue;
         }
+        long long now = now_ns();
         if (pool->idle == 0 && pool->num_threads < MAX_THREADS &&
-            now_ns() - pool->task_head->queued_at >= STARVE_NS) {
+            now - pool->last_rescue >= STARVE_NS &&
+            now - pick_queue(pool, now)->head->queued_at >= STARVE_NS) {
             add_thread();
-            pool->task_head->queued_at = now_ns(); /* 给新线程时间取走它 */
+            pool->last_rescue = now; /* 给新线程时间取走它 */
         }
         pthread_mutex_unlock(&pool->mutex);
 #ifdef VLANG_VOS
@@ -163,7 +193,7 @@ static void* monitor_main(void* arg) {
 /* 空闲的工作线程等待新任务（须持有 pool->mutex，返回时仍持有） */
 static void wait_for_task(void) {
 #ifdef VLANG_VOS
-    if (wq_fd >= 0) {
+    if (registered) {
         /* 停靠在 workqueue 上：spawn 发 WQ_CTL_WAKE，内核在别的工作线程阻塞时也会唤醒它。
          * 解锁后才发出的唤醒留在内核里（work credit），不会丢 */
         pthread_mutex_unlock(&pool->mutex);
@@ -171,16 +201,25 @@ static void wait_for_task(void) {
         pthread_mutex_lock(&pool->mutex);
         return;
     }
+    fallback_idle++;
 #endif
     pthread_cond_wait(&pool->has_task, &pool->mutex);
+#ifdef VLANG_VOS
+    fallback_idle--;
+#endif
 }
 
 /* 唤醒 n 个空闲的工作线程（须持有 pool->mutex） */
 static void wake_workers(int n) {
 #ifdef VLANG_VOS
     if (wq_fd >= 0) {
-        syscall(VOS_WQ_CTL, wq_fd, WQ_CTL_WAKE, (unsigned long)n);
-        return;
+        // The system-wide registration table can fill up. Those workers
+        // sleep on the condition variable, including during shutdown.
+        int parked = pool->idle - fallback_idle;
+        int wake = n < parked ? n : parked;
+        if (wake > 0) syscall(VOS_WQ_CTL, wq_fd, WQ_CTL_WAKE, (unsigned long)wake);
+        n -= wake;
+        if (!n || !fallback_idle) return;
     }
 #endif
     if (n == 1) {
@@ -212,23 +251,28 @@ static void* worker_main(void* arg) {
     is_worker = 1;
 #ifdef VLANG_VOS
     if (wq_fd >= 0) {
-        syscall(VOS_WQ_CTL, wq_fd, WQ_CTL_REGISTER, 0UL);
+        registered = syscall(VOS_WQ_CTL, wq_fd, WQ_CTL_REGISTER, 0UL) == 0;
     }
 #endif
 
     pthread_mutex_lock(&pool->mutex);
     for (;;) {
-        while (!pool->task_head && !pool->shutdown) {
+        while (!pool->queued && !pool->shutdown) {
             pool->idle++;
             wait_for_task();
             pool->idle--;
         }
-        if (!pool->task_head) break; /* shutdown 且队列已空 */
+        if (!pool->queued) break; /* shutdown 且队列已空 */
 
         /* 取出队列头部任务 */
-        Task* task = pool->task_head;
-        pool->task_head = task->next;
-        if (!pool->task_head) pool->task_tail = NULL;
+#ifdef VLANG_VOS
+        TaskQueue* q = pick_queue(pool, now_ns());
+#else
+        TaskQueue* q = &pool->queues[2]; // All host work uses the default band.
+#endif
+        Task* task = q->head;
+        q->head = task->next;
+        if (!q->head) q->tail = NULL;
         pool->queued--;
         maybe_grow();
         pthread_mutex_unlock(&pool->mutex);
@@ -282,6 +326,7 @@ void vlang_thread_spawn(void (*fn)(void*), void* arg) {
     if (!pool) vlang_thread_pool_init();
 
     Task* task  = (Task*)malloc(sizeof(Task));
+    if (!task) vlang_panic("cannot allocate task");
     task->fn    = fn;
     task->arg   = arg;
     task->next  = NULL;
@@ -298,16 +343,10 @@ void vlang_thread_spawn(void (*fn)(void*), void* arg) {
     if (!pool->monitor_started && pthread_create(&pool->monitor, NULL, monitor_main, NULL) == 0) {
         pool->monitor_started = 1;
     }
-    if (!pool->task_head) pthread_cond_signal(&pool->monitor_wake);
+    if (!pool->queued) pthread_cond_signal(&pool->monitor_wake);
     pool->active_tasks++;
     __atomic_add_fetch(&vlang__active_tasks, 1, __ATOMIC_ACQ_REL);
-    pool->queued++;
-    if (pool->task_tail) {
-        pool->task_tail->next = task;
-    } else {
-        pool->task_head = task;
-    }
-    pool->task_tail = task;
+    enqueue_task(pool, task);
     maybe_grow();
     if (pool->idle > 0) wake_workers(1);
     pthread_mutex_unlock(&pool->mutex);
@@ -358,6 +397,7 @@ typedef struct ParallelRun {
     void (*code)(void*, int32_t, int32_t);
     void*   body;
     int64_t lo, hi, grain, chunks;
+    int64_t batch;
     int64_t next;  /* 下一个要领的块（原子） */
     int64_t done;  /* 做完的块数（原子） */
     int     refs;  /* 调用方 + 帮手任务（原子） */
@@ -375,12 +415,18 @@ static void parallel_release(ParallelRun* run) {
 
 static void parallel_work(ParallelRun* run) {
     for (;;) {
-        int64_t k = __atomic_fetch_add(&run->next, 1, __ATOMIC_ACQ_REL);
-        if (k >= run->chunks) return;
-        int64_t a = run->lo + k * run->grain;
-        int64_t b = a + run->grain < run->hi ? a + run->grain : run->hi;
-        run->code(run->body, (int32_t)a, (int32_t)b);
-        if (__atomic_add_fetch(&run->done, 1, __ATOMIC_ACQ_REL) == run->chunks) {
+        // Claim several logical blocks per atomic operation. Keep the exact
+        // callback boundaries, including the short last block and reduce order.
+        int64_t first = __atomic_fetch_add(&run->next, run->batch, __ATOMIC_RELAXED);
+        if (first >= run->chunks) return;
+        int64_t end = first + run->batch;
+        if (end > run->chunks) end = run->chunks;
+        for (int64_t k = first; k < end; ++k) {
+            int64_t a = run->lo + k * run->grain;
+            int64_t b = a + run->grain < run->hi ? a + run->grain : run->hi;
+            run->code(run->body, (int32_t)a, (int32_t)b);
+        }
+        if (__atomic_add_fetch(&run->done, end - first, __ATOMIC_ACQ_REL) == run->chunks) {
             pthread_mutex_lock(&run->mutex);
             pthread_cond_broadcast(&run->finished);
             pthread_mutex_unlock(&run->mutex);
@@ -406,12 +452,17 @@ void vlang_parallel_for(int32_t lo, int32_t hi, int32_t grain, void* body) {
     int64_t helpers = chunks - 1;
     if (helpers > pool->max_running - 1) helpers = pool->max_running - 1;
     ParallelRun* run = (ParallelRun*)calloc(1, sizeof(ParallelRun));
+    if (!run) vlang_panic("cannot allocate parallel loop");
     run->code = code;
     run->body = body;
     run->lo = lo;
     run->hi = hi;
     run->grain = grain;
     run->chunks = chunks;
+    // Leave at least eight claims per participant for uneven workloads.
+    run->batch = chunks / (8 * (helpers + 1));
+    if (run->batch < 1) run->batch = 1;
+    if (run->batch > 256) run->batch = 256;
     run->refs = (int)helpers + 1;
     pthread_mutex_init(&run->mutex, NULL);
     pthread_cond_init(&run->finished, NULL);
