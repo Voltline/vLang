@@ -13,7 +13,7 @@ if [ ! -x "$COMPILER" ]; then
 fi
 
 RUNTIME="./libvlangrt.a"
-CLANG="$(command -v clang-18 || command -v clang || true)"
+CLANG="$(command -v clang || command -v clang-18 || true)"
 if [ -z "$CLANG" ] || [ ! -f "$RUNTIME" ]; then
     echo "运行用例需要 clang 与 $RUNTIME，请先运行 make all" >&2
     exit 1

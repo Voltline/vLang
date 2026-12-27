@@ -54,3 +54,6 @@ test_complex
 bench_gc
 rc_test
 abi_layout_test
+rwlock_fair_test
+stats_alloc_test
+task_queue_test

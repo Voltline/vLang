@@ -49,7 +49,7 @@ debug: vlangc
 
 # test 目标
 test: all
-	./test.sh
+	PATH="$(shell $(LLVM_CONFIG) --bindir):$$PATH" ./test.sh
 
 # AST 拆分后的目标文件
 AST_OBJS = codegen_utils.o debuginfo.o testrunner.o incremental.o lsp.o ast_node.o ast_class.o ast_func.o ast_stmt.o ast_expr.o ast_string.o ast_reflect.o ast_spawn.o simd.o
@@ -171,13 +171,21 @@ rwlock_fair_test: $(RUNTIME_DIR)/tests/rwlock_fair_test.c libvlangrt.a
 	$(CC) $(RT_CFLAGS) -o $@ $< libvlangrt.a -pthread
 
 # 运行时的 C 测试：引用计数、weak、环回收，以及 ABI v1 的布局
-runtime-test: rc_test abi_layout_test rwlock_fair_test
+stats_alloc_test: $(RUNTIME_DIR)/tests/stats_alloc_test.c libvlangrt.a
+	$(CC) $(RT_CFLAGS) -o $@ $< libvlangrt.a -pthread
+
+task_queue_test: $(RUNTIME_DIR)/tests/task_queue_test.c $(RUNTIME_DIR)/vlang_thread.c libvlangrt.a
+	$(CC) $(RT_CFLAGS) -D_GNU_SOURCE -o $@ $< libvlangrt.a -pthread
+
+runtime-test: rc_test abi_layout_test rwlock_fair_test stats_alloc_test task_queue_test
 	./rc_test
 	./abi_layout_test
 	./rwlock_fair_test
+	./stats_alloc_test
+	./task_queue_test
 
 clean:
-	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc vlangc vlangfmt parser.output libvlangrt.a libvlangrt-core.a rc_test abi_layout_test rwlock_fair_test
+	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc vlangc vlangfmt parser.output libvlangrt.a libvlangrt-core.a rc_test abi_layout_test rwlock_fair_test stats_alloc_test task_queue_test
 
 # ===== 内存模型基准（bench/*.vl） =====
 bench: vlangc libvlangrt.a
