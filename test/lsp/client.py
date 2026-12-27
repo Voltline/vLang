@@ -72,6 +72,7 @@ def pos(needle, line_contains, offset=0):
 
 init = request("initialize", {"capabilities": {}, "processId": None, "rootUri": None})
 check("initialize", init["capabilities"]["hoverProvider"] is True, init)
+check("signature help capability", "signatureHelpProvider" in init["capabilities"], init)
 send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
 send({"jsonrpc": "2.0", "method": "textDocument/didOpen",
       "params": {"textDocument": {"uri": uri, "languageId": "vlang", "version": 1, "text": text}}})
@@ -121,6 +122,60 @@ lines = edited2.split("\n")
 comp = request("textDocument/completion", {"textDocument": doc, "position": pos("shapes.)", "println(shapes.)", 7)})
 labels = {i["label"] for i in (comp or {}).get("items", [])}
 check("module completion", {"make", "Point"} <= labels, labels)
+
+# 没写完的代码：缺分号、括号和代码块都没闭合时也能补全
+version = 10
+
+
+def complete_at(source, marker, extra=0):
+    """把 source 交给服务器，在 marker 出现处（再往后 extra 个字符）请求补全，返回 {label: item}"""
+    global version, lines
+    version += 1
+    send({"jsonrpc": "2.0", "method": "textDocument/didChange",
+          "params": {"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": source}]}})
+    lines = source.split("\n")
+    for i, line in enumerate(lines):
+        if marker in line:
+            at = {"line": i, "character": line.index(marker) + len(marker) + extra}
+            break
+    else:
+        raise SystemExit("not found: " + marker)
+    comp = request("textDocument/completion", {"textDocument": doc, "position": at})
+    return {i["label"]: i for i in (comp or {}).get("items", [])}, at
+
+
+head = text.split("func main()")[0].replace("import modules.vis.a.shapes;", "import modules.vis.a.shapes;\nimport std;\nimport net;")
+unfinished = head + "func main() {\n    let c = new Counter();\n    net."
+items, _ = complete_at(unfinished, "    net.")
+check("module members, unclosed body", {"tcp_listen", "tcp_accept"} <= set(items), sorted(items))
+check("module member signature", items.get("tcp_listen", {}).get("detail", "").startswith("func tcp_listen(int)"), items.get("tcp_listen"))
+items, _ = complete_at(head + "func main() {\n    let c = new Counter();\n    println(c.\n    let x = 1;\n}\n", "println(c.")
+check("member, unclosed call", {"count", "bump"} <= set(items), sorted(items))
+check("method signature", items.get("bump", {}).get("detail") == "func Counter.bump(by: int) -> int", items.get("bump"))
+items, _ = complete_at(head + "func main() {\n    let counter = new Counter();\n    let total = 3\n    std.sl\n}\n", "std.sl")
+check("std members, missing semicolon above", "sleep_ms" in items and "parallel_for" in items, sorted(items))
+items, _ = complete_at(head + "func main() {\n    let counter = new Counter();\n    if (counter.count > 0) {\n        cou", "        cou")
+check("locals in scope", {"counter", "twice", "Counter", "let"} <= set(items), sorted(items))
+check("local detail", items.get("counter", {}).get("detail") == "let counter: Counter", items.get("counter"))
+check("function doc comment", "twice" in items, items.get("twice"))
+items, _ = complete_at(head + "func main() {\n    let p = shapes.make(1);\n    p.\n}\n", "    p.")
+check("module class members", "x" in items, sorted(items))
+# 签名提示：第几个参数
+version += 1
+sig_src = head + "func main() {\n    let c = new Counter();\n    println(twice(c.bump(2, \n"
+send({"jsonrpc": "2.0", "method": "textDocument/didChange",
+      "params": {"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": sig_src}]}})
+sl = sig_src.split("\n")
+at = {"line": len(sl) - 2, "character": len(sl[-2])}
+sig = request("textDocument/signatureHelp", {"textDocument": doc, "position": at})
+check("signature help", sig and sig["signatures"][0]["label"] == "func Counter.bump(by: int) -> int" and sig["activeParameter"] == 1, sig)
+version += 1
+sig_src = head + "func main() {\n    net.tcp_listen(\n"
+send({"jsonrpc": "2.0", "method": "textDocument/didChange",
+      "params": {"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": sig_src}]}})
+sl = sig_src.split("\n")
+sig = request("textDocument/signatureHelp", {"textDocument": doc, "position": {"line": len(sl) - 2, "character": len(sl[-2])}})
+check("module signature help", sig and sig["signatures"][0]["label"].startswith("func tcp_listen(int)") and sig["activeParameter"] == 0, sig)
 
 # 语法错误的文件：服务器照常报告诊断，不会退出
 send({"jsonrpc": "2.0", "method": "textDocument/didChange",

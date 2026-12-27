@@ -1,0 +1,152 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Vitra Shader Language",
+  "scopeName": "source.vsl",
+  "patterns": [
+    {
+      "include": "#all"
+    }
+  ],
+  "repository": {
+    "all": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "name": "string.quoted.double.vsl",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape",
+              "match": "\\\\(?:[nrt0\\\\'\\\"]|x[0-9a-fA-F]{2})"
+            },
+            {
+              "name": "invalid.illegal.escape",
+              "match": "\\\\[^nrt0\\\\'\\\"x]"
+            }
+          ]
+        },
+        {
+          "match": "\\b(func)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.function.vsl"
+            },
+            "2": {
+              "name": "entity.name.function"
+            }
+          }
+        },
+        {
+          "name": "entity.name.function.decorator.vsl",
+          "match": "@(?:vertex|fragment|compute)\\b"
+        },
+        {
+          "name": "keyword.control.vsl",
+          "match": "\\b(?:if|else|for|while|return|break|continue|discard)\\b"
+        },
+        {
+          "name": "keyword.other.vsl",
+          "match": "\\b(?:func|let)\\b"
+        },
+        {
+          "name": "storage.modifier.vsl",
+          "match": "\\b(?:const|uniform|texture|in|out|varying)\\b"
+        },
+        {
+          "name": "constant.language.boolean.vsl",
+          "match": "\\b(?:true|false)\\b"
+        },
+        {
+          "name": "support.type.vsl",
+          "match": "\\b(?:f32|i32|u32|bool|void|vec2|vec3|vec4|ivec2|ivec3|ivec4|mat4|sampler2D)\\b"
+        },
+        {
+          "name": "variable.language.vsl",
+          "match": "\\b(?:vertex_index|instance_index|frag_coord|front_facing)\\b"
+        },
+        {
+          "name": "support.function.builtin.vsl",
+          "match": "\\b(?:dot|cross|normalize|length|clamp|mix|max|min|pow|sqrt|abs|sin|cos|floor|fract|reflect|smoothstep|sample)\\b"
+        },
+        {
+          "match": "\\b([A-Za-z_]\\w*)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.call.vsl"
+            }
+          }
+        },
+        {
+          "match": "\\.([xyzw]{1,4}|[rgba]{1,4})\\b",
+          "captures": {
+            "1": {
+              "name": "variable.other.swizzle.vsl"
+            }
+          }
+        },
+        {
+          "name": "keyword.operator.vsl",
+          "match": "->|<<=?|>>=?|&&|\\|\\||[-+*/%=<>!&|^~]=?"
+        }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.vlang",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "include": "#todo"
+            }
+          ]
+        },
+        {
+          "name": "comment.line.double-slash.vlang",
+          "begin": "//",
+          "end": "$",
+          "patterns": [
+            {
+              "include": "#todo"
+            }
+          ]
+        }
+      ]
+    },
+    "todo": {
+      "name": "keyword.other.todo",
+      "match": "\\b(?:TODO|FIXME|XXX|NOTE)\\b"
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex",
+          "match": "\\b0[xX][0-9a-fA-F][0-9a-fA-F_]*[uU]?\\b"
+        },
+        {
+          "name": "constant.numeric.binary",
+          "match": "\\b0[bB][01][01_]*[uU]?\\b"
+        },
+        {
+          "name": "constant.numeric.octal",
+          "match": "\\b0[oO][0-7][0-7_]*[uU]?\\b"
+        },
+        {
+          "name": "constant.numeric.float",
+          "match": "\\b\\d[0-9_]*\\.\\d[0-9_]*(?:[eE][+-]?\\d+)?[fF]?\\b|\\b\\d[0-9_]*[eE][+-]?\\d+[fF]?\\b"
+        },
+        {
+          "name": "constant.numeric.integer",
+          "match": "\\b\\d[0-9_]*[uU]?\\b"
+        }
+      ]
+    }
+  }
+}

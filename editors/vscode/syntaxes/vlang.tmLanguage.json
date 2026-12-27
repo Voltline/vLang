@@ -1,0 +1,326 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "vLang",
+  "scopeName": "source.vlang",
+  "patterns": [
+    {
+      "include": "#statements"
+    }
+  ],
+  "repository": {
+    "statements": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#import"
+        },
+        {
+          "include": "#type-decl"
+        },
+        {
+          "include": "#func-decl"
+        },
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.vlang",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "include": "#todo"
+            }
+          ]
+        },
+        {
+          "name": "comment.line.double-slash.vlang",
+          "begin": "//",
+          "end": "$",
+          "patterns": [
+            {
+              "include": "#todo"
+            }
+          ]
+        }
+      ]
+    },
+    "todo": {
+      "name": "keyword.other.todo",
+      "match": "\\b(?:TODO|FIXME|XXX|NOTE)\\b"
+    },
+    "import": {
+      "match": "\\b(import)\\s+([A-Za-z_][\\w.]*)(?:\\s+(as)\\s+([A-Za-z_]\\w*))?",
+      "captures": {
+        "1": {
+          "name": "keyword.control.import"
+        },
+        "2": {
+          "name": "entity.name.namespace"
+        },
+        "3": {
+          "name": "keyword.control.import"
+        },
+        "4": {
+          "name": "entity.name.namespace"
+        }
+      }
+    },
+    "type-decl": {
+      "match": "\\b(class|struct|union|enum|interface)\\s+([A-Za-z_]\\w*)",
+      "captures": {
+        "1": {
+          "name": "storage.type.vlang"
+        },
+        "2": {
+          "name": "entity.name.type"
+        }
+      }
+    },
+    "func-decl": {
+      "match": "\\b(func)\\s+([A-Za-z_]\\w*)",
+      "captures": {
+        "1": {
+          "name": "storage.type.function.vlang"
+        },
+        "2": {
+          "name": "entity.name.function"
+        }
+      }
+    },
+    "expression": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#fstring"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "include": "#char"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "name": "meta.attribute.vlang",
+          "match": "@[A-Za-z_]\\w*",
+          "captures": {
+            "0": {
+              "name": "entity.name.function.decorator"
+            }
+          }
+        },
+        {
+          "name": "keyword.control.vlang",
+          "match": "\\b(?:if|else|select|match|case|default|while|for|in|break|continue|return|defer|try|spawn|delete)\\b"
+        },
+        {
+          "name": "storage.type.function.vlang",
+          "match": "\\bfunc\\b"
+        },
+        {
+          "name": "storage.type.vlang",
+          "match": "\\b(?:class|struct|union|enum|interface)\\b"
+        },
+        {
+          "name": "keyword.other.vlang",
+          "match": "\\b(?:let|import|extern|export|extends|implements|override|operator|new|weak|asm|unsafe)\\b"
+        },
+        {
+          "name": "storage.modifier.vlang",
+          "match": "\\b(?:pub|const|readonly)\\b"
+        },
+        {
+          "name": "support.type.primitive.vlang",
+          "match": "\\b(?:int|i8|i16|i32|i64|isize|u8|u16|u32|u64|usize|bool|byte|void|float|f32|f64|string)\\b"
+        },
+        {
+          "name": "support.type.builtin.vlang",
+          "match": "\\b(?:vector|map|deque|queue|channel|span|rawptr|atomic|mutex|rwlock|condvar|once|cancel_token|simd)\\b"
+        },
+        {
+          "name": "constant.language.boolean.vlang",
+          "match": "\\b(?:true|false)\\b"
+        },
+        {
+          "name": "constant.language.null.vlang",
+          "match": "\\bnil\\b"
+        },
+        {
+          "name": "variable.language.this.vlang",
+          "match": "\\b(?:this|super)\\b"
+        },
+        {
+          "name": "keyword.other.reflect.vlang",
+          "match": "\\b(?:typename|sizeof|alignof|offsetof|fieldcount|methodcount|fieldname|methodname|invoke)\\b"
+        },
+        {
+          "name": "support.function.builtin.vlang",
+          "match": "\\b(?:print|println|eprint|eprintln|readln|parse_int|error|addr_of)\\b"
+        },
+        {
+          "match": "\\b([A-Za-z_]\\w*)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.call.vlang"
+            }
+          }
+        },
+        {
+          "name": "entity.name.type.vlang",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        },
+        {
+          "name": "keyword.operator.arrow.vlang",
+          "match": "->"
+        },
+        {
+          "name": "keyword.operator.vlang",
+          "match": "\\.\\.\\.|<<=?|>>=?|&&|\\|\\||[-+*/%=<>!&|^~]=?"
+        },
+        {
+          "name": "punctuation.terminator.vlang",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.accessor.vlang",
+          "match": "\\."
+        },
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "patterns": [
+            {
+              "include": "#expression"
+            }
+          ]
+        },
+        {
+          "begin": "\\[",
+          "end": "\\]",
+          "patterns": [
+            {
+              "include": "#expression"
+            }
+          ]
+        },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "patterns": [
+            {
+              "include": "#statements"
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex",
+          "match": "\\b0[xX][0-9a-fA-F][0-9a-fA-F_]*\\b"
+        },
+        {
+          "name": "constant.numeric.binary",
+          "match": "\\b0[bB][01][01_]*\\b"
+        },
+        {
+          "name": "constant.numeric.octal",
+          "match": "\\b0[oO][0-7][0-7_]*\\b"
+        },
+        {
+          "name": "constant.numeric.float",
+          "match": "\\b\\d[0-9_]*\\.\\d[0-9_]*(?:[eE][+-]?\\d+)?[fF]?\\b|\\b\\d[0-9_]*[eE][+-]?\\d+[fF]?\\b"
+        },
+        {
+          "name": "constant.numeric.integer",
+          "match": "\\b\\d[0-9_]*\\b"
+        }
+      ]
+    },
+    "string": {
+      "name": "string.quoted.double.vlang",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\(?:[nrt0\\\\'\\\"]|x[0-9a-fA-F]{2})"
+        },
+        {
+          "name": "invalid.illegal.escape",
+          "match": "\\\\[^nrt0\\\\'\\\"x]"
+        }
+      ]
+    },
+    "char": {
+      "name": "string.quoted.single.vlang",
+      "match": "'(?:[^'\\\\]|\\\\(?:[nrt0\\\\'\\\"]|x[0-9a-fA-F]{2}))'",
+      "captures": {
+        "0": {
+          "patterns": [
+            {
+              "name": "constant.character.escape",
+              "match": "\\\\(?:[nrt0\\\\'\\\"]|x[0-9a-fA-F]{2})"
+            }
+          ]
+        }
+      }
+    },
+    "fstring": {
+      "name": "string.interpolated.vlang",
+      "begin": "\\bf\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\(?:[nrt0\\\\'\\\"]|x[0-9a-fA-F]{2})"
+        },
+        {
+          "name": "invalid.illegal.escape",
+          "match": "\\\\[^nrt0\\\\'\\\"x]"
+        },
+        {
+          "name": "constant.character.escape.brace.vlang",
+          "match": "\\{\\{|\\}\\}"
+        },
+        {
+          "name": "meta.interpolation.vlang",
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.begin.vlang"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.end.vlang"
+            }
+          },
+          "contentName": "source.vlang.embedded",
+          "patterns": [
+            {
+              "name": "constant.other.format-spec.vlang",
+              "match": ":[^}\\\"]*(?=\\})"
+            },
+            {
+              "include": "#expression"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

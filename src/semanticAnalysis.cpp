@@ -2836,10 +2836,16 @@ static std::string bestSuggestion(const std::string& target, const std::vector<s
 }
 
 std::vector<const ASTNode*>* gToolRefs = nullptr;
+LspProbe* gLspProbe = nullptr;
 
 void SemanticAnalyzer::analyzeIdent(IdentExpr& ident)
 {
     if (gToolRefs) gToolRefs->push_back(&ident);
+    if (gLspProbe && ident.ident == "__lsp_hole") {
+        gLspProbe->hit = true;
+        gLspProbe->scope = currentScope;
+        return;
+    }
     ident.symbol = currentScope->lookup(ident.ident);
     if (!ident.symbol) {
         if (ident.ident.empty()) {
@@ -4498,6 +4504,18 @@ void SemanticAnalyzer::analyzeMemberAccess(MemberAccessExpr& member)
 {
     if (gToolRefs) gToolRefs->push_back(&member);
     const std::string& name = member.member->ident;
+    if (gLspProbe && name == "__lsp_member") {
+        gLspProbe->hit = true;
+        gLspProbe->scope = currentScope;
+        auto* targetIdent = dynamic_cast<IdentExpr*>(member.target.get());
+        if (targetIdent && !currentScope->lookup(targetIdent->ident)) {
+            gLspProbe->module = targetIdent->ident; // 模块名（或者还没声明的名字）
+        } else {
+            analyzeExpr(*member.target);
+            gLspProbe->target = member.target.get();
+        }
+        return;
+    }
     auto resolveEnumVariant = [&](const SymbolInfo* enumSym) -> bool {
         auto eit = enumVariantSymbols.find(enumSym->className);
         if (eit == enumVariantSymbols.end()) return false;

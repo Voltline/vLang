@@ -15,6 +15,17 @@ std::vector<std::string> builtinMethodNames(const TypeInfo& type);
 #include "symbol.h"
 #include "ast.h"
 
+// 工具（LSP 补全）用：光标处放一个占位名字，语义分析走到它时记下那里的作用域或 "目标." 的目标
+//   __lsp_hole          标识符补全：记下所在作用域
+//   目标.__lsp_member    成员补全：记下目标表达式（模块名时记下模块名）
+struct LspProbe {
+    bool hit = false;
+    Scope* scope = nullptr;
+    const Expr* target = nullptr;
+    std::string module;
+};
+extern LspProbe* gLspProbe;
+
 // 由 main.cpp 提供：重新解析一段源码，用于泛型实例化
 std::unique_ptr<Program> parseSnippet(int fileId, const std::string& text);
 

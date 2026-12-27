@@ -158,6 +158,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# VS Code 扩展：语法文件与扩展入口（需要 node，并在 editors/vscode 里 npm install 过）
+if command -v node > /dev/null && [ -d editors/vscode/node_modules/vscode-textmate ]; then
+    if (cd editors/vscode && node test/grammar.test.js && node test/extension.test.js) > "$OUT_DIR/vscode.out" 2>&1; then
+        echo "[PASS] VS Code 扩展"
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] VS Code 扩展"; cat "$OUT_DIR/vscode.out"
+        FAIL=$((FAIL + 1))
+    fi
+else
+    echo "[SKIP] VS Code 扩展（需要 node 与 editors/vscode 的 npm install）"
+fi
+
 # 语言服务器（.vsl 着色器）：空诊断、文档符号、悬停、补全，以及不匹配括号/未闭合注释与字符串诊断
 if python3 - ./vlangc "$OUT_DIR" > "$OUT_DIR/lsp_vsl.out" 2>&1 <<'PY'
 import json

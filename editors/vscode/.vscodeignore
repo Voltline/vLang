@@ -1,0 +1,3 @@
+test/**
+syntaxes/gen.py
+.gitignore

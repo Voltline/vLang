@@ -170,9 +170,18 @@ syntax on
 
 vOS ships it with its built-in Vim.
 
+`editors/vscode` is a VS Code extension for `.vl` and `.vsl` files: syntax highlighting, brackets and comments, snippets, formatting with `vlangfmt`, the commands *vLang: Run Current File* and *vLang: Test Current File*, and the language server below. Install it from a checkout:
+
+```sh
+cd editors/vscode
+./install.sh            # npm install, then link the folder into ~/.vscode/extensions
+```
+
+Then set `vlang.compilerPath` to your `vlangc` if it is not on `PATH`. `vlang.includePaths` adds module directories; the workspace folders are always searched. `npm test` in that directory checks the grammar against every program in `test/` and the extension against a stand-in for the VS Code API.
+
 ### Language server
 
-`vlangc lsp [-I dir...]` is a language server (LSP over stdio). It reports the same diagnostics as the compiler while you type. It also gives hover (types of variables, signatures of functions and methods), go to definition (also into imported modules), document symbols, and completion after `module.` and `value.` (fields, methods and the built-in container methods), plus keywords and top-level names. Each analysis runs the compiler's front end in a child process, on the unsaved text of every open file, so a crash in the front end never takes the server down. Extra module directories can also come from `initializationOptions.includeDirs`.
+`vlangc lsp [-I dir...]` is a language server (LSP over stdio). It reports the same diagnostics as the compiler while you type. It also gives hover (types of variables, signatures of functions and methods), go to definition (also into imported modules), document symbols, completion and signature help. Completion lists the members after `module.`, `value.` and `Enum.` (fields, methods and the built-in container methods), and otherwise the locals, parameters and top-level names in scope at the cursor, plus keywords; each item carries its signature or type and the `//` comment above its declaration. Signature help shows the called function and the parameter being written. Code being typed is rarely complete, so when the file does not parse as it is, the server cuts it at the cursor, closes the open brackets and blocks, and tries again, and finally analyzes just the file's imports: `net.` lists the module's functions even inside an unfinished function. Each analysis runs the compiler's front end in a child process, on the unsaved text of every open file, so a crash in the front end never takes the server down. Extra module directories can also come from `initializationOptions.includeDirs`.
 
 Neovim (0.11+):
 

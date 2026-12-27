@@ -1,0 +1,82 @@
+{
+  "name": "vlang",
+  "displayName": "vLang",
+  "description": "vLang and Vitra Shader Language: highlighting, completion, signatures, hover, go to definition, diagnostics and formatting through vlangc lsp",
+  "version": "0.1.0",
+  "publisher": "voltline",
+  "license": "MIT",
+  "engines": { "vscode": "^1.91.0" },
+  "categories": ["Programming Languages", "Snippets", "Formatters"],
+  "main": "./src/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      {
+        "id": "vlang",
+        "aliases": ["vLang", "vlang"],
+        "extensions": [".vl"],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "vsl",
+        "aliases": ["Vitra Shader Language", "vsl"],
+        "extensions": [".vsl"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "vlang", "scopeName": "source.vlang", "path": "./syntaxes/vlang.tmLanguage.json" },
+      { "language": "vsl", "scopeName": "source.vsl", "path": "./syntaxes/vsl.tmLanguage.json" }
+    ],
+    "snippets": [
+      { "language": "vlang", "path": "./snippets/vlang.json" }
+    ],
+    "commands": [
+      { "command": "vlang.restartServer", "title": "vLang: Restart Language Server" },
+      { "command": "vlang.runFile", "title": "vLang: Run Current File" },
+      { "command": "vlang.testFile", "title": "vLang: Test Current File" }
+    ],
+    "menus": {
+      "editor/title/run": [
+        { "command": "vlang.runFile", "when": "resourceLangId == vlang", "group": "navigation" }
+      ]
+    },
+    "configuration": {
+      "title": "vLang",
+      "properties": {
+        "vlang.compilerPath": {
+          "type": "string",
+          "default": "vlangc",
+          "description": "Path to vlangc. The language server runs as `vlangc lsp`."
+        },
+        "vlang.formatterPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to vlangfmt. Empty: vlangfmt next to vlangc, then on PATH."
+        },
+        "vlang.includePaths": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Module search directories passed as -I. The workspace folders are always searched. ${workspaceFolder} is expanded."
+        },
+        "vlang.trace.server": {
+          "type": "string",
+          "enum": ["off", "messages", "verbose"],
+          "default": "off",
+          "description": "Log the messages between VS Code and the language server."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node test/grammar.test.js && node test/extension.test.js"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.2.0"
+  }
+}

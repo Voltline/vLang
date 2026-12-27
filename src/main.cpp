@@ -403,7 +403,7 @@ std::unique_ptr<Program> analyzeForTools(const std::string& path, SemanticAnalyz
     }
     if (program) analyzer.analyze(*program);
     // 有些类型错误要到代码生成时才报告：语义分析没有错误时也生成一遍 IR（不调用后端），诊断与编译时一致
-    if (program && !hasError) {
+    if (program && !hasError && !(gLspProbe && gLspProbe->hit)) {
         static llvm::LLVMContext context; // 子进程用完即退出，不必回收
         static llvm::IRBuilder<> builder(context);
         static llvm::Module module("lsp", context);

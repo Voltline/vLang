@@ -1,0 +1,35 @@
+{
+  "main": { "prefix": "main", "body": ["func main() {", "\t$0", "}"], "description": "Program entry point" },
+  "func": { "prefix": "func", "body": ["func ${1:name}(${2}) -> ${3:int} {", "\t$0", "}"], "description": "Function" },
+  "class": {
+    "prefix": "class",
+    "body": ["class ${1:Name} {", "\tlet ${2:field}: ${3:int};", "", "\t${1:Name}(${4}) {", "\t\t$0", "\t}", "}"],
+    "description": "Class with a constructor"
+  },
+  "struct": { "prefix": "struct", "body": ["struct ${1:Name} {", "\tlet ${2:field}: ${3:int};", "}"], "description": "Struct (value type)" },
+  "enum": { "prefix": "enum", "body": ["enum ${1:Name} {", "\t${2:First},", "\t${3:Second},", "}"], "description": "Enum" },
+  "if": { "prefix": "if", "body": ["if (${1:cond}) {", "\t$0", "}"], "description": "if" },
+  "ifelse": { "prefix": "ifelse", "body": ["if (${1:cond}) {", "\t$2", "} else {", "\t$0", "}"], "description": "if / else" },
+  "for": { "prefix": "for", "body": ["for (let ${1:i} = 0; ${1:i} < ${2:n}; ${1:i} += 1) {", "\t$0", "}"], "description": "Counting loop" },
+  "forin": { "prefix": "forin", "body": ["for ${1:item} in ${2:items} {", "\t$0", "}"], "description": "for-in loop" },
+  "while": { "prefix": "while", "body": ["while (${1:cond}) {", "\t$0", "}"], "description": "while" },
+  "match": {
+    "prefix": "match",
+    "body": ["match (${1:value}) {", "\tcase ${2:pattern} => {", "\t\t$0", "\t}", "\tdefault => {", "\t}", "}"],
+    "description": "match"
+  },
+  "spawn": { "prefix": "spawn", "body": ["spawn {", "\t$0", "};"], "description": "Run a task on the thread pool" },
+  "unsafe": { "prefix": "unsafe", "body": ["unsafe {", "\t$0", "}"], "description": "unsafe block" },
+  "parallel_for": {
+    "prefix": "parallel_for",
+    "body": ["std.parallel_for(${1:0}, ${2:n}, ${3:1024}) func(lo: int, hi: int) {", "\tfor (let i = lo; i < hi; i += 1) {", "\t\t$0", "\t}", "};"],
+    "description": "Split [lo, hi) into chunks run in parallel"
+  },
+  "parallel_chunks": {
+    "prefix": "parallel_chunks",
+    "body": ["std.parallel_chunks(${1:out}.span(), ${2:1024}) func(chunk: span<${3:f32}>, start: int) {", "\tfor (let i = 0; i < chunk.len(); i += 1) {", "\t\tchunk[i] = $0;", "\t}", "};"],
+    "description": "Fill an output span in parallel chunks"
+  },
+  "println": { "prefix": "pl", "body": ["println($0);"], "description": "println" },
+  "fprintln": { "prefix": "pf", "body": ["println(f\"$1{${2:value}}\");"], "description": "println of an f-string" }
+}

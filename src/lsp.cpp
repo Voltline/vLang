@@ -483,74 +483,207 @@ const char* const kKeywords[] = { "func", "let", "const", "readonly", "pub", "im
                                   "u64", "isize", "usize", "bool", "byte", "float", "f32", "f64", "string", "void",
                                   "vector", "map", "deque", "queue", "channel", "span", "simd", "println", "print", "eprintln" };
 
-// 补全：targetLine/targetCol（从 1 开始，按字节）是点号前的名字；为 0 时补全关键字与顶层名字
-std::string completionItems(const std::string& path, const std::vector<fs::path>& includeDirs, int targetLine, int targetCol)
+// ===== 补全 =====
+
+// 声明前紧挨着的 // 注释：补全与签名提示里的说明
+std::string leadingComment(int fileId, int line)
 {
-    Analysis a = analyze(path, includeDirs);
-    std::vector<std::pair<std::string, int>> items; // 名字，CompletionItemKind
-    std::set<std::string> seen;
-    auto item = [&](const std::string& name, int kind) {
-        if (!name.empty() && !name.starts_with("__") && seen.insert(name).second) items.push_back({ name, kind });
-    };
-    auto symbolKind = [](const SymbolInfo* s) {
-        if (!s) return 6;
-        switch (s->kind) {
-        case SymbolKind::Function: return 3;
-        case SymbolKind::Class: return 7;
-        case SymbolKind::Enum: return s->isConst ? 20 : 13;
-        default: return s->isConst ? 21 : 6;
+    if (fileId < 0 || line <= 1) return "";
+    static std::map<std::string, std::vector<std::string>> cache;
+    const std::string file = sourceFileName(fileId);
+    auto it = cache.find(file);
+    if (it == cache.end()) {
+        std::string text;
+        if (auto o = gSourceOverlay.find(canonical(file)); o != gSourceOverlay.end()) {
+            text = o->second;
+        } else if (FILE* fp = fopen(file.c_str(), "rb")) {
+            char buf[65536];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof buf, fp)) > 0) text.append(buf, n);
+            fclose(fp);
         }
+        std::vector<std::string> lines;
+        std::stringstream in(text);
+        for (std::string l; std::getline(in, l);) lines.push_back(l);
+        it = cache.emplace(file, std::move(lines)).first;
+    }
+    const auto& lines = it->second;
+    std::vector<std::string> out;
+    for (int i = line - 2; i >= 0 && i < static_cast<int>(lines.size()); --i) {
+        size_t p = lines[i].find_first_not_of(" \t");
+        if (p == std::string::npos || lines[i].compare(p, 2, "//") != 0) break;
+        std::string c = lines[i].substr(p + 2);
+        if (!c.empty() && c[0] == ' ') c.erase(0, 1);
+        out.insert(out.begin(), c);
+    }
+    std::string doc;
+    for (const auto& l : out) doc += (doc.empty() ? "" : "\n") + l;
+    return doc;
+}
+
+struct CompletionItem {
+    std::string label;
+    int kind = 6; // CompletionItemKind
+    std::string detail, doc;
+    std::vector<std::string> params; // 函数：每个参数的文字，用于签名提示
+};
+
+std::string itemJson(const CompletionItem& it)
+{
+    std::string params;
+    for (const auto& p : it.params) params += (params.empty() ? "" : ",") + q(p);
+    return "{\"label\":" + q(it.label) + ",\"kind\":" + std::to_string(it.kind) + ",\"detail\":" + q(it.detail)
+         + ",\"doc\":" + q(it.doc) + ",\"params\":[" + params + "]}";
+}
+
+std::vector<std::string> paramTexts(const ParamList* params)
+{
+    std::vector<std::string> out;
+    if (params) {
+        for (const auto& p : params->params) out.push_back(p->ident + ": " + describeType(p->type));
+    }
+    return out;
+}
+
+std::string joinParams(const std::vector<std::string>& params)
+{
+    std::string text;
+    for (const auto& p : params) text += (text.empty() ? "" : ", ") + p;
+    return "(" + text + ")";
+}
+
+// 一个名字（作用域里的符号）作为补全项
+CompletionItem symbolItem(const Analysis& a, const std::string& label, const SymbolInfo* s)
+{
+    CompletionItem it;
+    it.label = label;
+    if (!s) return it;
+    if (s->kind == SymbolKind::Function) {
+        it.kind = 3;
+        if (s->funcDef) {
+            it.params = paramTexts(s->funcDef->params.get());
+            it.detail = "func " + label + joinParams(it.params) + returnText(s->funcDef->returnType);
+            it.doc = leadingComment(s->funcDef->fileId, s->funcDef->lineno);
+        } else {
+            for (const auto& t : s->paramTypes) it.params.push_back(describeType(t));
+            it.detail = "func " + label + joinParams(it.params) + (s->isVariadic ? " ..." : "") + returnText(s->returnType);
+        }
+        return it;
+    }
+    if (s->kind == SymbolKind::Class && s->className == s->name) {
+        auto c = a.classes.find(s->className);
+        const ClassDecl* cls = c == a.classes.end() ? nullptr : c->second;
+        it.kind = cls && (cls->isStruct || cls->isUnion) ? 22 : 7;
+        it.detail = std::string(cls && cls->isStruct ? "struct " : cls && cls->isUnion ? "union " : "class ") + label;
+        if (cls) it.doc = leadingComment(cls->fileId, cls->lineno);
+        return it;
+    }
+    if (s->kind == SymbolKind::Enum && !s->isConst) {
+        it.kind = 13;
+        it.detail = "enum " + label;
+        return it;
+    }
+    if (s->kind == SymbolKind::Program) {
+        it.kind = 9;
+        it.detail = "import " + label;
+        return it;
+    }
+    it.kind = s->isConst ? 21 : 6;
+    it.detail = std::string(s->isConst ? "const " : "let ") + label + ": " + describeType(typeInfoFromSymbol(s));
+    if (s->declLine > 0) it.doc = leadingComment(s->declFileId, s->declLine);
+    return it;
+}
+
+// 补全：源码里光标处已放好 __lsp_hole 或 "目标.__lsp_member"（见 LspProbe）。
+// 输出 {"hit": 语义分析是否走到了占位名字, "items": [...]}；没走到（例如语法错误）时由调用方换一种修补再试
+std::string completionItems(const std::string& path, const std::vector<fs::path>& includeDirs)
+{
+    LspProbe probe;
+    gLspProbe = &probe;
+    Analysis a = analyze(path, includeDirs);
+    gLspProbe = nullptr;
+    std::vector<CompletionItem> items;
+    std::set<std::string> seen;
+    auto add = [&](CompletionItem it) {
+        if (!it.label.empty() && !it.label.starts_with("__") && seen.insert(it.label).second) items.push_back(std::move(it));
     };
-    if (a.program && a.program->scope) {
-        Scope* scope = a.program->scope;
-        if (targetLine > 0) {
-            // 点号前的名字：模块名，或者某个值
-            std::string targetName;
-            for (const ASTNode* node : a.refs) {
-                auto* ident = dynamic_cast<const IdentExpr*>(node);
-                if (!ident || ident->fileId != a.program->fileId || ident->lineno != targetLine) continue;
-                const int end = ident->column + static_cast<int>(ident->ident.size()) - 1;
-                if (targetCol < ident->column || targetCol > end) continue;
-                targetName = ident->ident;
-                if (ident->symbol && ident->symbol->kind != SymbolKind::Program) {
-                    const TypeInfo type = evaluateExprType(ident);
-                    std::string cls = type.className;
-                    for (int depth = 0; depth < 32 && !cls.empty(); ++depth) {
-                        auto it = a.classes.find(cls);
-                        if (it == a.classes.end()) break;
-                        for (const auto& f : it->second->fields) item(f->name->ident, 5);
-                        for (const auto& m : it->second->methods) item(m->name->ident, 2);
-                        auto base = classBases.find(cls);
-                        cls = base == classBases.end() ? "" : base->second;
-                    }
-                    for (const auto& name : builtinMethodNames(type)) item(name, 2);
+    if (probe.hit && probe.scope) {
+        Scope* scope = probe.scope;
+        if (!probe.module.empty()) {
+            // 模块成员："模块名.成员" 形式的名字；枚举的成员
+            const std::string prefix = probe.module + ".";
+            for (const auto& name : scope->visibleNames()) {
+                if (name.starts_with(prefix) && name.find('.', prefix.size()) == std::string::npos) {
+                    add(symbolItem(a, name.substr(prefix.size()), scope->lookup(name)));
                 }
-                break;
             }
-            if (items.empty()) {
-                // 模块成员："模块名.成员" 形式的名字
-                if (targetName.empty()) {
-                    // 模块名不会作为 IdentExpr 记录：直接按文本取名字（由父进程放在 VLANG_LSP_TARGET）
-                    if (const char* t = std::getenv("VLANG_LSP_TARGET")) targetName = t;
-                }
-                const std::string prefix = targetName + ".";
-                for (const auto& name : scope->visibleNames()) {
-                    if (name.starts_with(prefix) && name.find('.', prefix.size()) == std::string::npos) {
-                        item(name.substr(prefix.size()), symbolKind(scope->lookup(name)));
+        } else if (probe.target) {
+            const TypeInfo type = evaluateExprType(probe.target);
+            auto* targetIdent = dynamic_cast<const IdentExpr*>(probe.target);
+            const SymbolInfo* targetSym = targetIdent ? targetIdent->symbol : nullptr;
+            if (targetSym && targetSym->kind == SymbolKind::Enum && !targetSym->isConst) {
+                auto addEnum = [&](const Program& p) {
+                    for (const auto& e : p.enums) {
+                        if (e->name != targetSym->className && shortName(e->name) != targetSym->className) continue;
+                        for (const auto& v : e->variants) {
+                            CompletionItem it;
+                            it.label = v.name;
+                            it.kind = 20;
+                            it.detail = targetSym->className + "." + v.name;
+                            add(it);
+                        }
                     }
+                };
+                if (a.program) {
+                    addEnum(*a.program);
+                    for (const auto& m : a.program->modules) addEnum(*m);
                 }
+            }
+            std::string cls = type.className;
+            for (int depth = 0; depth < 32 && !cls.empty() && type.kind == SymbolKind::Class; ++depth) {
+                auto it = a.classes.find(cls);
+                if (it == a.classes.end()) break;
+                for (const auto& fd : it->second->fields) {
+                    CompletionItem item;
+                    item.label = fd->name->ident;
+                    item.kind = 5;
+                    item.detail = "let " + item.label + ": " + describeType(fd->type);
+                    item.doc = leadingComment(fd->fileId, fd->lineno);
+                    add(item);
+                }
+                for (const auto& m : it->second->methods) {
+                    CompletionItem item;
+                    item.label = m->name->ident;
+                    item.kind = 2;
+                    item.params = paramTexts(m->params.get());
+                    item.detail = "func " + shortName(cls) + "." + item.label + joinParams(item.params) + returnText(m->returnType);
+                    item.doc = leadingComment(m->fileId, m->lineno);
+                    add(item);
+                }
+                auto base = classBases.find(cls);
+                cls = base == classBases.end() ? "" : base->second;
+            }
+            for (const auto& name : builtinMethodNames(type)) {
+                CompletionItem item;
+                item.label = name;
+                item.kind = 2;
+                item.detail = describeType(type) + "." + name;
+                add(item);
             }
         } else {
             for (const auto& name : scope->visibleNames()) {
-                if (name.find('.') == std::string::npos) item(name, symbolKind(scope->lookup(name)));
+                if (name.find('.') == std::string::npos) add(symbolItem(a, name, scope->lookup(name)));
+            }
+            for (const char* k : kKeywords) {
+                CompletionItem it;
+                it.label = k;
+                it.kind = 14;
+                add(it);
             }
         }
     }
-    if (targetLine == 0) for (const char* k : kKeywords) item(k, 14);
-    std::string out = "{\"items\":[";
-    for (size_t i = 0; i < items.size(); ++i) {
-        out += (i ? "," : "") + std::string("{\"label\":") + q(items[i].first) + ",\"kind\":" + std::to_string(items[i].second) + "}";
-    }
+    std::string out = std::string("{\"hit\":") + (probe.hit ? "true" : "false") + ",\"items\":[";
+    for (size_t i = 0; i < items.size(); ++i) out += (i ? "," : "") + itemJson(items[i]);
     return out + "]}";
 }
 
@@ -1539,7 +1672,8 @@ struct Server {
             reply(id, std::string("{\"capabilities\":{\"positionEncoding\":") + (utf8 ? "\"utf-8\"" : "\"utf-16\"")
                           + ",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":{\"includeText\":false}},"
                             "\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,"
-                            "\"completionProvider\":{\"triggerCharacters\":[\".\"]}},"
+                            "\"completionProvider\":{\"triggerCharacters\":[\".\"]},"
+                            "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}},"
                             "\"serverInfo\":{\"name\":\"vlangc\",\"version\":" + q(version) + "}}");
         } else if (method == "shutdown") {
             shutdown = true;
@@ -1616,55 +1750,210 @@ struct Server {
             if (it == docs.end()) return reply(id, "[]");
             if (isVsl(it->second)) return reply(id, completeVsl(it->second, params));
             reply(id, complete(it->second, params));
+        } else if (method == "textDocument/signatureHelp") {
+            auto it = docs.find(params["textDocument"]["uri"].asString());
+            if (it == docs.end() || isVsl(it->second)) return reply(id, "null");
+            reply(id, signatureHelp(it->second, params));
         } else if (isRequest) {
             replyError(id, -32601, "不支持的请求：" + method);
         }
     }
 
+    // 光标前的源码里还没闭合的括号（跳过字符串、字符与注释）。commas：每层里已有的逗号数
+    struct OpenBracket { char c; size_t pos; int commas; };
+    static std::vector<OpenBracket> openBrackets(const std::string& text)
+    {
+        std::vector<OpenBracket> stack;
+        for (size_t i = 0; i < text.size(); ++i) {
+            const char c = text[i];
+            if (c == '/' && i + 1 < text.size() && text[i + 1] == '/') {
+                while (i < text.size() && text[i] != '\n') ++i;
+            } else if (c == '/' && i + 1 < text.size() && text[i + 1] == '*') {
+                i += 2;
+                while (i + 1 < text.size() && !(text[i] == '*' && text[i + 1] == '/')) ++i;
+                ++i;
+            } else if (c == '"' || c == '\'') {
+                for (++i; i < text.size() && text[i] != c && text[i] != '\n'; ++i) {
+                    if (text[i] == '\\') ++i;
+                }
+            } else if (c == '(' || c == '[' || c == '{') {
+                stack.push_back({ c, i, 0 });
+            } else if (c == ')' || c == ']' || c == '}') {
+                if (!stack.empty()) stack.pop_back();
+            } else if (c == ',' && !stack.empty()) {
+                stack.back().commas++;
+            }
+        }
+        return stack;
+    }
+
+    // 补上还没闭合的括号：先结束光标所在的表达式语句，再逐层闭合代码块
+    static std::string closers(const std::vector<OpenBracket>& stack)
+    {
+        std::string out;
+        bool needSemi = true;
+        for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+            if (it->c == '(' || it->c == '[') {
+                out += it->c == '(' ? ")" : "]";
+                needSemi = true;
+            } else {
+                if (needSemi) out += ";";
+                out += "\n}";
+                needSemi = false;
+            }
+        }
+        if (needSemi) out += ";";
+        return out;
+    }
+
+    static bool topLevelLine(const std::string& line)
+    {
+        static const char* const starts[] = { "func ", "class ", "struct ", "union ", "enum ", "interface ", "const ",
+                                              "extern ", "import ", "pub ", "export ", "@", "test " };
+        for (const char* k : starts) if (line.starts_with(k)) return true;
+        return false;
+    }
+
+    static std::string joinLines(const std::vector<std::string>& lines, size_t from, size_t to)
+    {
+        std::string text;
+        for (size_t i = from; i < to && i < lines.size(); ++i) text += lines[i] + "\n";
+        return text;
+    }
+
+    // 光标处放好占位名字的几种源码，由弱到强地修补：
+    //   1. 只替换光标处的名字片段，其余原样
+    //   2. 截到光标处，补全还没闭合的括号，再接上后面的顶层声明（光标所在的函数里后面的代码不要）
+    //   3. 只保留 import：模块成员总能补全
+    std::vector<std::string> probeTexts(const Document& d, int line0, const std::string& cut, const std::string& probe,
+                                        const std::string& rest, const std::string& moduleTarget)
+    {
+        std::vector<std::string> texts;
+        std::vector<std::string> lines = d.lines;
+        lines[line0] = cut + probe + rest;
+        texts.push_back(joinLines(lines, 0, lines.size()));
+        const std::string head = joinLines(d.lines, 0, line0) + cut + probe;
+        std::string text = head + closers(openBrackets(head)) + "\n";
+        size_t next = line0 + 1;
+        while (next < d.lines.size() && !topLevelLine(d.lines[next])) ++next;
+        texts.push_back(text + joinLines(d.lines, next, d.lines.size()));
+        std::string imports;
+        for (const auto& l : d.lines) {
+            const size_t p = l.find_first_not_of(" \t");
+            if (p != std::string::npos && l.compare(p, 7, "import ") == 0) imports += l + "\n";
+        }
+        texts.push_back(imports + "func main() {\n    " + (moduleTarget.empty() ? "__lsp_hole" : moduleTarget + ".__lsp_member") + ";\n}\n");
+        return texts;
+    }
+
+    // 在子进程里分析这段源码（代替文档的内容），返回 completionItems 的结果
+    Json runProbe(Document& d, const std::string& text)
+    {
+        const std::string saved = d.text;
+        d.text = text;
+        setOverlays();
+        d.text = saved;
+        const std::string path = d.path;
+        const auto dirs = includeDirs;
+        bool ok = false;
+        Json result = parseJson(inChild([&] { return completionItems(path, dirs); }), &ok);
+        return ok ? result : Json{};
+    }
+
+    Json probeItems(Document& d, const std::vector<std::string>& texts)
+    {
+        for (const auto& text : texts) {
+            Json result = runProbe(d, text);
+            if (result["hit"].type == Json::Bool && result["hit"].b) return result;
+        }
+        return Json{};
+    }
+
+    static bool identChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+
     std::string complete(Document& d, const Json& params)
     {
         const int line0 = params["position"]["line"].asInt();
-        const int col = toByteCol(d, line0, params["position"]["character"].asInt()); // 光标（从 1 开始）
         if (line0 < 0 || line0 >= static_cast<int>(d.lines.size())) return "[]";
+        const int col = toByteCol(d, line0, params["position"]["character"].asInt()); // 光标（从 1 开始）
         const std::string& lineText = d.lines[line0];
-        const std::string before = lineText.substr(0, std::min(static_cast<size_t>(col - 1), lineText.size()));
-        // 光标前：名字片段，以及它前面的 "目标."
+        const std::string before = lineText.substr(0, std::min(static_cast<size_t>(std::max(col - 1, 0)), lineText.size()));
+        // 光标前的名字片段，以及它前面的 "目标."
         size_t start = before.size();
-        while (start > 0 && (std::isalnum(static_cast<unsigned char>(before[start - 1])) || before[start - 1] == '_')) --start;
-        int targetLine = 0, targetCol = 0;
-        std::string targetName;
-        Document edited = d;
-        if (start > 0 && before[start - 1] == '.') {
+        while (start > 0 && identChar(before[start - 1])) --start;
+        std::string rest = lineText.substr(before.size());
+        size_t skip = 0;
+        while (skip < rest.size() && identChar(rest[skip])) ++skip; // 光标在名字中间：整个名字都换掉
+        rest = rest.substr(skip);
+        const bool dot = start > 0 && before[start - 1] == '.';
+        std::string moduleTarget;
+        if (dot) {
             size_t t = start - 1;
-            while (t > 0 && (std::isalnum(static_cast<unsigned char>(before[t - 1])) || before[t - 1] == '_')) --t;
-            targetName = before.substr(t, start - 1 - t);
-            targetLine = line0 + 1;
-            targetCol = static_cast<int>(t) + 1;
-            // 去掉还没写完的 ".片段"，让这一行能通过语法分析
-            std::string fixed = lineText.substr(0, start - 1) + lineText.substr(before.size());
-            edited.lines[line0] = fixed;
-            std::string text;
-            for (size_t i = 0; i < edited.lines.size(); ++i) text += edited.lines[i] + (i + 1 < edited.lines.size() ? "\n" : "");
-            edited.text = text;
+            while (t > 0 && identChar(before[t - 1])) --t;
+            if (t == 0 || before[t - 1] != '.') moduleTarget = before.substr(t, start - 1 - t);
         }
-        auto saved = docs[d.uri].text;
-        docs[d.uri].text = edited.text;
-        setOverlays();
-        docs[d.uri].text = saved;
-        const std::string path = d.path;
-        const auto dirs = includeDirs;
-        if (!targetName.empty()) setenv("VLANG_LSP_TARGET", targetName.c_str(), 1);
-        std::string out = inChild([&] { return completionItems(path, dirs, targetLine, targetCol); });
-        unsetenv("VLANG_LSP_TARGET");
-        bool ok = false;
-        Json result = parseJson(out, &ok);
+        const std::string cut = before.substr(0, dot ? start - 1 : start);
+        Json result = probeItems(d, probeTexts(d, line0, cut, dot ? ".__lsp_member" : "__lsp_hole", rest, dot ? moduleTarget : ""));
         std::string items = "[";
         bool first = true;
         for (const auto& it : result["items"].arr) {
-            items += (first ? "" : ",") + std::string("{\"label\":") + q(it["label"].asString()) + ",\"kind\":" + std::to_string(it["kind"].asInt(6)) + "}";
+            items += (first ? "" : ",") + std::string("{\"label\":") + q(it["label"].asString()) + ",\"kind\":"
+                   + std::to_string(it["kind"].asInt(6));
+            if (!it["detail"].asString().empty()) items += ",\"detail\":" + q(it["detail"].asString());
+            if (!it["doc"].asString().empty()) {
+                items += ",\"documentation\":{\"kind\":\"markdown\",\"value\":" + q(it["doc"].asString()) + "}";
+            }
+            if (it["kind"].asInt() == 14) items += ",\"sortText\":\"~" + it["label"].asString() + "\""; // 关键字排在名字后面
+            items += "}";
             first = false;
         }
         return "{\"isIncomplete\":false,\"items\":" + items + "]}";
+    }
+
+    // 签名提示：光标所在的调用，以及正在写第几个参数
+    std::string signatureHelp(Document& d, const Json& params)
+    {
+        const int line0 = params["position"]["line"].asInt();
+        if (line0 < 0 || line0 >= static_cast<int>(d.lines.size())) return "null";
+        const int col = toByteCol(d, line0, params["position"]["character"].asInt());
+        const std::string& lineText = d.lines[line0];
+        const std::string head = joinLines(d.lines, 0, line0)
+                               + lineText.substr(0, std::min(static_cast<size_t>(std::max(col - 1, 0)), lineText.size()));
+        const auto stack = openBrackets(head);
+        if (stack.empty() || stack.back().c != '(') return "null";
+        // 括号前的被调用者：a.b.c 或者 new C
+        size_t end = stack.back().pos;
+        while (end > 0 && (head[end - 1] == ' ' || head[end - 1] == '\t')) --end;
+        size_t begin = end;
+        while (begin > 0 && (identChar(head[begin - 1]) || head[begin - 1] == '.')) --begin;
+        std::string callee = head.substr(begin, end - begin);
+        if (callee.empty() || callee.front() == '.' || callee.back() == '.') return "null";
+        const size_t lastDot = callee.rfind('.');
+        const std::string name = lastDot == std::string::npos ? callee : callee.substr(lastDot + 1);
+        const std::string target = lastDot == std::string::npos ? "" : callee.substr(0, lastDot);
+        const std::string probeHead = head.substr(0, begin) + (target.empty() ? "__lsp_hole" : target + ".__lsp_member");
+        size_t next = line0 + 1;
+        while (next < d.lines.size() && !topLevelLine(d.lines[next])) ++next;
+        std::vector<std::string> texts = { probeHead + closers(openBrackets(probeHead)) + "\n" + joinLines(d.lines, next, d.lines.size()) };
+        if (target.find('.') == std::string::npos) {
+            std::string imports;
+            for (const auto& l : d.lines) {
+                const size_t p = l.find_first_not_of(" \t");
+                if (p != std::string::npos && l.compare(p, 7, "import ") == 0) imports += l + "\n";
+            }
+            texts.push_back(imports + "func main() {\n    " + (target.empty() ? "__lsp_hole" : target + ".__lsp_member") + ";\n}\n");
+        }
+        Json result = probeItems(d, texts);
+        for (const auto& it : result["items"].arr) {
+            if (it["label"].asString() != name || it["detail"].asString().empty()) continue;
+            std::string ps;
+            for (const auto& p : it["params"].arr) ps += (ps.empty() ? "" : ",") + std::string("{\"label\":") + q(p.asString()) + "}";
+            if (ps.empty() && it["kind"].asInt() != 3 && it["kind"].asInt() != 2) continue;
+            std::string sig = "{\"label\":" + q(it["detail"].asString()) + ",\"parameters\":[" + ps + "]";
+            if (!it["doc"].asString().empty()) sig += ",\"documentation\":{\"kind\":\"markdown\",\"value\":" + q(it["doc"].asString()) + "}";
+            return "{\"signatures\":[" + sig + "}],\"activeSignature\":0,\"activeParameter\":" + std::to_string(stack.back().commas) + "}";
+        }
+        return "null";
     }
 };
 
