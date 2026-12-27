@@ -566,7 +566,13 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
     }
     flushTemps(ctx);
     llvm::AllocaInst* val = createEntryAlloca(ctx, typeInfoToLLVMValueType(elemType, ctx.context), valName);
-    loopBodyScope->lookupLocal(valName)->addr = val;
+    SymbolInfo* valSymbol = loopBodyScope->lookupLocal(valName);
+    valSymbol->addr = val;
+    // 循环体不改写任何已有对象（不改容器、字段、外层变量，也不调用会这样做的函数）时，
+    // 元素在这一轮里一直由容器持有：循环变量直接借用，不必每轮 retain/release
+    const bool borrowElem = iterableType.kind != SymbolKind::Channel && iterableType.kind != SymbolKind::Map
+        && ownsResource(elemType) && !valSymbol->escapes && !valSymbol->isAssigned
+        && keepsCallerObjects(body.get());
     debugDeclareVariable(ctx, valName, val, elemType, this);
     llvm::AllocaInst* position = createEntryAlloca(ctx, b.getInt64Ty(), "forin.pos");
     b.CreateStore(b.getInt64(0), position);
@@ -621,9 +627,9 @@ llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
                         : loadValue(emitElementPointer(held, iterableType, index, ctx), elemType, ctx);
                 }
             }
-            b.CreateStore(takeOwned(elem, elemType, ctx), val);
+            b.CreateStore(borrowElem ? elem : takeOwned(elem, elemType, ctx), val);
         }
-        bindVariable(val, elemType, ctx);
+        if (!borrowElem) bindVariable(val, elemType, ctx);
         flushTemps(ctx);
     });
 

@@ -439,7 +439,7 @@ llvm::Value* ArraySubscriptExpr::getAddress(CodeGenContext& ctx) const
         llvm::Value* oob = b.CreateICmpUGE(indices[0], spanLen, "span.oob");
         auto* failBB = llvm::BasicBlock::Create(ctx.context, "span.oob.fail", fn);
         auto* okBB = llvm::BasicBlock::Create(ctx.context, "span.oob.ok", fn);
-        b.CreateCondBr(oob, failBB, okBB);
+        b.CreateCondBr(oob, failBB, okBB, llvm::MDBuilder(ctx.context).createBranchWeights(1, 1 << 20));
         b.SetInsertPoint(failBB);
         std::string msg = sourceFileName(fileId) + ":" + std::to_string(lineno) + ":" + std::to_string(column) + ": span 下标越界";
         b.CreateCall(runtimeFn(ctx, "vlang_panic", b.getVoidTy(), { b.getPtrTy() }),
@@ -464,7 +464,7 @@ llvm::Value* ArraySubscriptExpr::getAddress(CodeGenContext& ctx) const
         llvm::Value* oob = b.CreateICmpUGE(indices[d], b.getInt64(static_cast<uint64_t>(type.dims[d])), "arr.oob");
         auto* failBB = llvm::BasicBlock::Create(ctx.context, "arr.oob.fail", fn);
         auto* okBB = llvm::BasicBlock::Create(ctx.context, "arr.oob.ok", fn);
-        b.CreateCondBr(oob, failBB, okBB);
+        b.CreateCondBr(oob, failBB, okBB, llvm::MDBuilder(ctx.context).createBranchWeights(1, 1 << 20));
         b.SetInsertPoint(failBB);
         std::string msg = sourceFileName(fileId) + ":" + std::to_string(lineno) + ":" + std::to_string(column) + ": 数组下标越界";
         b.CreateCall(runtimeFn(ctx, "vlang_panic", b.getVoidTy(), { b.getPtrTy() }),

@@ -34,4 +34,23 @@ func main() {
     head.next.value = 7;
     println(through(head.next, head));
     println(sum(head));
+    for_in();
+}
+
+// for-in：循环体不改写已有对象时借用元素；清空容器的循环体仍要持有当前元素
+func for_in() {
+    let v: vector<Node> = [];
+    for (let i = 1; i <= 4; i += 1) {
+        let n = new Node();
+        n.value = i * 10;
+        v.push(n);
+    }
+    let total = 0;
+    for n in v { total += n.value; }
+    println(total);
+    for n in v {
+        if (n.value == 20) { v.clear(); }
+        total += n.value;
+    }
+    println(total, v.len());
 }

@@ -1873,10 +1873,20 @@ struct KeepsObjects {
         return false;
     }
 
+    // 给局部变量赋值，或写入不持有资源的位置（整数字段、vector<int> 的元素……）都不会释放任何对象
     bool assignable(const Expr* target)
     {
         auto* id = dynamic_cast<const IdentExpr*>(target);
-        return id && id->symbol && locals.count(id->symbol) > 0;
+        if (id && id->symbol && locals.count(id->symbol) > 0) return true;
+        if (!target || ownsResource(evaluateExprType(target))) return false;
+        if (id) return true;
+        if (auto* m = dynamic_cast<const MemberAccessExpr*>(target)) return !m->symbol && expr(m->target.get());
+        if (auto* a = dynamic_cast<const ArraySubscriptExpr*>(target)) {
+            SymbolKind k = evaluateExprType(a->array.get()).kind;
+            if (k != SymbolKind::Vector && k != SymbolKind::Span && k != SymbolKind::Array) return false;
+            return expr(a);
+        }
+        return false;
     }
 
     bool stmts(const StmtList* list)
@@ -1952,6 +1962,15 @@ bool keepsCallerObjects(const Func* fn)
         for (const Func* f : analysis.tentative) f->keepsObjects = -1;
         fn->keepsObjects = 0;
     }
+    return ok;
+}
+
+bool keepsCallerObjects(const StmtList* body)
+{
+    KeepsObjects analysis;
+    bool ok = analysis.stmts(body);
+    // 这里不是对某个函数的查询：途中依赖假设得出的结论一律不留
+    if (!ok) for (const Func* f : analysis.tentative) f->keepsObjects = -1;
     return ok;
 }
 
