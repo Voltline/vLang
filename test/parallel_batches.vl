@@ -1,0 +1,18 @@
+import std;
+
+func main() {
+    // More blocks than workers, an offset origin and a short last block.
+    let hits: atomic<int>;
+    let bad: atomic<int>;
+    std.parallel_for(7, 100009, 3) func(lo: int, hi: int) {
+        if ((lo - 7) % 3 != 0 || hi > 100009 || (hi != 100009 && hi - lo != 3)) {
+            bad.fetch_add(1);
+        }
+        hits.fetch_add(1);
+    };
+    println(hits.load(), bad.load());
+    let sum = std.parallel_reduce(0, 10001, 1, i64(0), func(a: i64, b: i64) -> i64 { return a + b; }) func(a: int, b: int) -> i64 {
+        return i64(a);
+    };
+    println(sum);
+}
