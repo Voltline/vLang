@@ -75,8 +75,29 @@ static void* consumer(void* arg) {
     return NULL;
 }
 
+// Keep the first slot live while trimming, then consume the entire
+// remaining range, including classes with a short unusable suffix.
+static void test_slab_tails(void) {
+    static uint8_t* slots[4096];
+    for (size_t size = 16; size <= 256; size += 16) {
+        size_t count = (65536 - 32) / size;
+        for (size_t i = 0; i < count; ++i) {
+            slots[i] = vlang__mem_alloc_raw(size);
+            slots[i][0] = (uint8_t)i;
+            slots[i][size - 1] = (uint8_t)(i >> 8);
+            if (i == 0 || i + 2 == count) assert(vlang_trim_slabs() == 0);
+        }
+        for (size_t i = 0; i < count; ++i) {
+            assert(slots[i][0] == (uint8_t)i && slots[i][size - 1] == (uint8_t)(i >> 8));
+            vlang__mem_free(slots[i], size);
+        }
+        assert(vlang_trim_slabs() == 65536);
+    }
+}
+
 int main(void) {
     vlang_runtime_init();
+    test_slab_tails();
     int64_t base_objs = vlang_live_objects();
     int64_t base_bytes = vlang_live_bytes();
 
