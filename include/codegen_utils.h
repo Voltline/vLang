@@ -209,7 +209,10 @@ llvm::Value* emitArithmetic(const ASTNode& node, char op, llvm::Value* lhs, llvm
                             const TypeInfo& lhsType, const TypeInfo& rhsType, CodeGenContext& ctx);
 // 按形参类型生成实参。runsUserCode：被调函数可能执行用户代码，此时借用的字符串须保证在其执行期间有效
 bool emitArguments(const ASTNode& node, const ArgList* args, const std::vector<TypeInfo>& paramTypes,
-                   std::vector<llvm::Value*>& out, CodeGenContext& ctx, bool runsUserCode = true);
+                   std::vector<llvm::Value*>& out, CodeGenContext& ctx, bool runsUserCode = true,
+                   const Func* callee = nullptr);
+// 借用分析：fn 执行期间是否不会让调用方已有的对象失去引用（见 codegen_utils.cpp）
+bool keepsCallerObjects(const Func* fn);
 // 处理调用结果：void 返回 0，拥有型结果登记为临时值
 llvm::Value* finishCall(llvm::Value* call, const TypeInfo& returnType, CodeGenContext& ctx);
 // 把具名函数包装为函数值

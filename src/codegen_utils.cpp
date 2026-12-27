@@ -1773,6 +1773,198 @@ static bool isStableOwner(const Expr* expr)
     return false;
 }
 
+// ===== 借用分析：不改写已有对象的函数 =====
+//
+// 函数 f 若满足以下各条，执行期间就不会让调用方已有的任何对象失去引用：不给字段、元素、全局变量
+// 或捕获的变量赋值；不调用可能改写容器的内置方法；不 new（构造函数可执行任意代码）、不建闭包、
+// 不调用函数值、方法、extern 函数，也不 spawn；只调用满足同样条件的函数。没有对象失去引用，
+// 也就没有析构函数会运行。不认识的语法一律视为不满足，因此分析只会偏保守。
+namespace {
+
+struct KeepsObjects {
+    std::set<const SymbolInfo*> locals;   // 函数自己的形参与局部变量
+    std::vector<const Func*> tentative;   // 在“正在分析的函数都满足”这一假设下得出满足的函数
+
+    bool readOnlyMethod(const std::string& name)
+    {
+        static const std::set<std::string> names = {
+            "len", "size", "empty", "is_empty", "contains", "find", "index_of", "starts_with", "ends_with",
+            "substr", "to_lower", "to_upper", "trim", "get", "at", "first", "last", "keys", "values",
+        };
+        return names.count(name) > 0;
+    }
+
+    bool args(const ArgList* list)
+    {
+        if (!list) return true;
+        for (const auto& a : list->args) {
+            if (!expr(a.get())) return false;
+            TypeInfo t = evaluateExprType(a.get());
+            if (isFuncValueType(t) || isCFuncType(t)) return false;   // 内置函数可能调用它
+        }
+        return true;
+    }
+
+    bool callee(const SymbolInfo* fn, const ArgList* list)
+    {
+        if (!fn || fn->kind != SymbolKind::Function || fn->isExtern) return false;
+        if (!args(list)) return false;
+        if (fn->isBuiltin) return true;
+        return fn->funcDef && func(*fn->funcDef);
+    }
+
+    bool printable(const Expr* e)
+    {
+        if (!expr(e)) return false;
+        return evaluateExprType(e).kind != SymbolKind::Class;   // 打印对象会调用它的方法
+    }
+
+    bool expr(const Expr* e)
+    {
+        if (!e) return true;
+        if (auto* r = dynamic_cast<const ExprRef*>(e)) return expr(r->target);
+        if (dynamic_cast<const NumberExpr*>(e) || dynamic_cast<const FloatNumberExpr*>(e)
+            || dynamic_cast<const NilExpr*>(e) || dynamic_cast<const StringLiteralExpr*>(e)
+            || dynamic_cast<const IdentExpr*>(e)) return true;
+        if (auto* b = dynamic_cast<const BoolExpr*>(e)) {
+            return expr(b->lhs.get()) && expr(b->rhs.get()) && expr(b->bool_lhs.get()) && expr(b->bool_rhs.get());
+        }
+        if (auto* u = dynamic_cast<const UnaryExpr*>(e)) return !u->overload && expr(u->rhs.get());
+        if (auto* b = dynamic_cast<const BinaryExpr*>(e)) return !b->overload && expr(b->lhs.get()) && expr(b->rhs.get());
+        if (auto* a = dynamic_cast<const ArraySubscriptExpr*>(e)) {
+            if (a->overload || !expr(a->array.get())) return false;
+            for (const auto& i : a->subscript) if (!expr(i.get())) return false;
+            return true;
+        }
+        if (auto* m = dynamic_cast<const MemberAccessExpr*>(e)) {
+            if (m->symbol) return m->symbol->kind != SymbolKind::Function;
+            return expr(m->target.get());
+        }
+        if (auto* c = dynamic_cast<const CastExpr*>(e)) return expr(c->value.get());
+        if (auto* t = dynamic_cast<const TupleExpr*>(e)) {
+            for (const auto& x : t->elements) if (!expr(x.get())) return false;
+            return true;
+        }
+        if (auto* l = dynamic_cast<const ListExpr*>(e)) {
+            for (const auto& x : l->elements) if (!expr(x.get())) return false;
+            return true;
+        }
+        if (auto* f = dynamic_cast<const FormatExpr*>(e)) {
+            for (const auto& p : f->parts) if (p.value && !printable(p.value.get())) return false;
+            return true;
+        }
+        if (auto* p = dynamic_cast<const PrintExpr*>(e)) {
+            for (const auto& x : p->values) if (!printable(x.get())) return false;
+            return true;
+        }
+        if (auto* call = dynamic_cast<const FuncCallExpr*>(e)) {
+            const SymbolInfo* fn = call->name->symbol;
+            if (fn && fn->kind == SymbolKind::Enum) return args(call->args.get());
+            return callee(fn, call->args.get());
+        }
+        if (auto* call = dynamic_cast<const MethodCallExpr*>(e)) {
+            if (call->fieldCallee) return false;
+            if (call->function) return callee(call->function, call->args.get());
+            if (!call->target || !expr(call->target.get())) return false;
+            TypeInfo t = evaluateExprType(call->target.get());
+            if (t.kind == SymbolKind::Class || t.kind == SymbolKind::Channel) return false;
+            return readOnlyMethod(call->method->ident) && args(call->args.get());
+        }
+        return false;
+    }
+
+    bool assignable(const Expr* target)
+    {
+        auto* id = dynamic_cast<const IdentExpr*>(target);
+        return id && id->symbol && locals.count(id->symbol) > 0;
+    }
+
+    bool stmts(const StmtList* list)
+    {
+        if (!list) return true;
+        for (const auto& s : list->stmts) if (!stmt(s.get())) return false;
+        return true;
+    }
+
+    bool stmt(const Stmt* s)
+    {
+        if (!s) return true;
+        if (auto* d = dynamic_cast<const DeclareStmt*>(s)) {
+            if (d->name->symbol) locals.insert(d->name->symbol);
+            return expr(d->expr.get());
+        }
+        if (auto* a = dynamic_cast<const AssignStmt*>(s)) {
+            return !a->overload && !a->compoundValue && assignable(a->name.get()) && expr(a->expr.get());
+        }
+        if (auto* i = dynamic_cast<const IfStmt*>(s)) {
+            return expr(i->condition.get()) && stmts(i->if_body.get()) && stmts(i->else_body.get());
+        }
+        if (auto* w = dynamic_cast<const WhileStmt*>(s)) return expr(w->condition.get()) && stmts(w->loop_body.get());
+        if (auto* f = dynamic_cast<const ForStmt*>(s)) {
+            return stmt(f->init.get()) && expr(f->condition.get()) && stmt(f->step.get()) && stmts(f->loop_body.get());
+        }
+        if (auto* e = dynamic_cast<const ExprStmt*>(s)) return expr(e->expr.get());
+        if (dynamic_cast<const BreakStmt*>(s) || dynamic_cast<const ContinueStmt*>(s)) return true;
+        if (auto* r = dynamic_cast<const ReturnStmt*>(s)) return expr(r->value.get());
+        if (auto* m = dynamic_cast<const MultiDeclareStmt*>(s)) {
+            for (bool fresh : m->isNew) if (!fresh) return false;
+            return expr(m->expr.get());
+        }
+        if (auto* m = dynamic_cast<const MultiAssignStmt*>(s)) {
+            for (const auto& t : m->targets) if (t && !assignable(t.get())) return false;
+            return expr(m->expr.get());
+        }
+        if (auto* f = dynamic_cast<const ForInStmt*>(s)) {
+            if (f->iterableType.kind == SymbolKind::Channel) return false;
+            return expr(f->iterable.get()) && stmts(f->body.get());
+        }
+        return false;
+    }
+
+    bool func(const Func& fn)
+    {
+        if (fn.keepsObjects == 0) return false;
+        if (fn.keepsObjects == 1 || fn.keepsObjects == 2) return true;   // 递归：假设满足，最后由根确认
+        if (!fn.typeParams.empty() || !fn.captures.empty() || fn.return_value) return false;
+        fn.keepsObjects = 2;
+        auto saved = locals;
+        if (fn.params) {
+            for (const auto& p : fn.params->params) if (p->symbol) locals.insert(p->symbol);
+        }
+        bool ok = stmts(fn.stmts.get());
+        locals = std::move(saved);
+        fn.keepsObjects = ok ? 1 : 0;
+        if (ok) tentative.push_back(&fn);
+        return ok;
+    }
+};
+
+} // namespace
+
+bool keepsCallerObjects(const Func* fn)
+{
+    if (!fn) return false;
+    if (fn->keepsObjects == 0 || fn->keepsObjects == 1) return fn->keepsObjects == 1;
+    KeepsObjects analysis;
+    bool ok = analysis.func(*fn);
+    // 不满足时，途中依赖“根满足”这一假设得出的结论作废
+    if (!ok) {
+        for (const Func* f : analysis.tentative) f->keepsObjects = -1;
+        fn->keepsObjects = 0;
+    }
+    return ok;
+}
+
+// 字段链 a.b.c，起点是稳定的所有者：只要没人改写字段，链上每一环都由前一环持有
+static bool isStableFieldChain(const Expr* expr)
+{
+    if (auto* ref = dynamic_cast<const ExprRef*>(expr)) return isStableFieldChain(ref->target);
+    auto* m = dynamic_cast<const MemberAccessExpr*>(expr);
+    if (!m || m->symbol || !m->target) return false;
+    if (evaluateExprType(m->target.get()).kind != SymbolKind::Class) return false;
+    return isStableOwner(m->target.get()) || isStableFieldChain(m->target.get());
+}
+
 llvm::Value* stabilize(llvm::Value* val, const Expr* expr, bool laterMayRun, CodeGenContext& ctx)
 {
     if (!val || !laterMayRun || llvm::isa<llvm::Constant>(val)) return val;
@@ -2420,8 +2612,10 @@ llvm::Type* promotedIntType(llvm::Value* lhs, llvm::Value* rhs, CodeGenContext& 
 }
 
 bool emitArguments(const ASTNode& node, const ArgList* args, const std::vector<TypeInfo>& paramTypes,
-                   std::vector<llvm::Value*>& out, CodeGenContext& ctx, bool runsUserCode)
+                   std::vector<llvm::Value*>& out, CodeGenContext& ctx, bool runsUserCode, const Func* callee)
 {
+    // 被调函数不改写已有对象时，稳定所有者的字段链在调用期间一直有人持有，不必再持有一份
+    const bool calleeKeeps = runsUserCode && keepsCallerObjects(callee);
     size_t count = args ? args->args.size() : 0;
     if (count != paramTypes.size()) {
         node.reportError("参数数量不匹配：需要 " + std::to_string(paramTypes.size())
@@ -2434,8 +2628,10 @@ bool emitArguments(const ASTNode& node, const ArgList* args, const std::vector<T
         llvm::Value* val = emitConvertedValue(node, expr, type, ctx);
         if (!val) return false;
         // 形参是借用的：被调函数执行用户代码时可能释放实参的持有者，因此不稳定的引用要先持有一份
-        bool laterMayRun = runsUserCode && ownsResource(type);
-        for (size_t j = i + 1; j < count && !laterMayRun; ++j) laterMayRun = mayRunCode(args->args[j].get());
+        bool laterArgsRun = false;
+        for (size_t j = i + 1; j < count && !laterArgsRun; ++j) laterArgsRun = mayRunCode(args->args[j].get());
+        bool laterMayRun = laterArgsRun || (runsUserCode && ownsResource(type));
+        if (!laterArgsRun && calleeKeeps && isStableFieldChain(expr)) laterMayRun = false;
         out.push_back(stabilize(val, expr, laterMayRun, ctx));
     }
     return true;
@@ -2478,7 +2674,7 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
             values.push_back(val);
         }
     } else {
-        if (!emitArguments(node, args, function->paramTypes, values, ctx, !isForeign)) return nullptr;
+        if (!emitArguments(node, args, function->paramTypes, values, ctx, !isForeign, function->funcDef)) return nullptr;
     }
 
     if (!isForeign) {

@@ -390,6 +390,9 @@ struct Func: public Stmt
     // 泛型函数的类型参数：className 为参数名，typeParams[0]（若有）为约束；为空表示普通函数
     std::vector<TypeInfo> typeParams;
     int declEndLine = 0, declEndColumn = 0; // 整个声明的结束位置（泛型实例化时重新解析）
+    // 代码生成的借用分析：函数（连同它调用的函数）是否不会改写任何字段、元素、全局变量或容器，
+    // 因而不会释放调用方已有的对象。-1 未知，0 否，1 是，2 正在分析
+    mutable int keepsObjects = -1;
 
     Func(std::unique_ptr<IdentExpr> name, std::unique_ptr<ParamList> params, std::unique_ptr<StmtList> stmts, std::unique_ptr<Expr> return_value, TypeInfo returnType = TypeInfo{ SymbolKind::Int, {} });
 

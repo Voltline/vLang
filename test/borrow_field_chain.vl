@@ -1,0 +1,37 @@
+// 借用分析：只读的被调函数不再为字段链实参临时持有引用；会改写字段的被调函数仍要持有
+class Node {
+    let next: Node;
+    let value: int;
+}
+
+func sum(n: Node) -> int {
+    if (n == nil) { return 0; }
+    return n.value + sum(n.next);
+}
+
+// 先断开 holder.next，再读 n：n 若只是借来的就已被释放
+func detach_then_read(n: Node, holder: Node) -> int {
+    holder.next = nil;
+    return n.value;
+}
+
+func through(n: Node, holder: Node) -> int { return detach_then_read(n, holder); }
+
+func main() {
+    let head = new Node();
+    head.value = 1;
+    let p = head;
+    for (let i = 2; i <= 5; i += 1) {
+        let q = new Node();
+        q.value = i;
+        p.next = q;
+        p = q;
+    }
+    println(sum(head));
+    println(sum(head.next.next));
+    println(detach_then_read(head.next, head));
+    head.next = new Node();
+    head.next.value = 7;
+    println(through(head.next, head));
+    println(sum(head));
+}
