@@ -14,11 +14,41 @@
 #define RT_ADD(var, n) __atomic_add_fetch(&(var), (n), __ATOMIC_RELAXED)
 #define RT_LOAD(var)   __atomic_load_n(&(var), __ATOMIC_RELAXED)
 
+#ifdef VLANG_NO_STATS
+#define VLANG_STATS_ENABLED 0
+#else
+#define VLANG_STATS_ENABLED 1
+#endif
+
+#if defined(VLANG_FREESTANDING_NO_TLS)
+#define VLANG_HAVE_TLS 0
+#else
+#define VLANG_HAVE_TLS 1
+#endif
+
 /* ===== Memory (through the installed allocator) ===== */
+void* vlang__mem_alloc_raw(uint64_t size);          /* uninitialized; panics when out of memory */
 void* vlang__mem_alloc(uint64_t size);              /* zeroed; panics when out of memory */
 void  vlang__mem_free(void* ptr, uint64_t size);
 
+/* ===== Per-thread statistics shards ===== */
+typedef struct VlangStats {
+    int64_t            live_objects;
+    int64_t            live_bytes;
+    int64_t            total_allocs;
+    int64_t            total_freed;
+    struct VlangStats* next;
+    uint8_t            heap_owned;
+    uint8_t            pad[23];
+} VlangStats;
+
+extern VlangStats* (*vlang__stats_alloc_hook)(void);
+extern void        (*vlang__stats_free_hook)(VlangStats* s);
+extern void        (*vlang__stats_thread_hook)(VlangStats* s); /* register TLS cleanup on exit */
+void vlang__stats_detach(VlangStats* s);
+
 /* ===== Objects ===== */
+void*    vlang__alloc_uninit(const VlangType* type, uint64_t size);
 uint64_t vlang__object_size(const VlangHeader* h);  /* header + payload bytes */
 void     vlang__free_object(VlangHeader* h);
 void     vlang__drop_object(VlangHeader* h);        /* detach weak cells and run drop once */

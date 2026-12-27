@@ -250,18 +250,110 @@ void vlang_memory_stats(void) {
             (long long)vlang_total_freed(), (long long)total_collections);
 }
 
-/* ===== Hosted setup: malloc allocator, panic output, the collector ===== */
+/* ===== Hosted setup: segregated TLS slab cache + malloc, panic output, collector ===== */
+
+#define SLAB_CLASSES  8
+#define SLAB_MAX_SIZE (SLAB_CLASSES * 16)
+#define SLAB_CAP      256
+#define SLAB_FLUSH    128
+
+typedef struct TlsHost {
+    void*       lists[SLAB_CLASSES];
+    uint16_t    counts[SLAB_CLASSES];
+    VlangStats* stats;
+} TlsHost;
+
+static pthread_key_t tls_host_key;
+static pthread_once_t tls_host_once = PTHREAD_ONCE_INIT;
+static __thread TlsHost* tls_host;
+
+static void tls_host_drain(TlsHost* h) {
+    for (int i = 0; i < SLAB_CLASSES; i++) {
+        void* p = h->lists[i];
+        while (p) {
+            void* next = *(void**)p;
+            free(p);
+            p = next;
+        }
+        h->lists[i] = NULL;
+        h->counts[i] = 0;
+    }
+}
+
+static void tls_host_destroy(void* ptr) {
+    TlsHost* h = (TlsHost*)ptr;
+    if (!h) return;
+    tls_host_drain(h);
+    if (h->stats) vlang__stats_detach(h->stats);
+    tls_host = NULL;
+    free(h);
+}
+
+static void tls_host_key_init(void) {
+    pthread_key_create(&tls_host_key, tls_host_destroy);
+}
+
+static TlsHost* get_tls_host(void) {
+    TlsHost* h = tls_host;
+    if (__builtin_expect(h != NULL, 1)) return h;
+    pthread_once(&tls_host_once, tls_host_key_init);
+    h = (TlsHost*)calloc(1, sizeof(TlsHost));
+    if (!h) return NULL;
+    tls_host = h;
+    pthread_setspecific(tls_host_key, h);
+    return h;
+}
 
 static void* host_alloc(uint64_t size, uint64_t align, void* ctx) {
-    (void)align;
     (void)ctx;
+    if (size <= SLAB_MAX_SIZE && align <= 16) {
+        uint32_t cls = size ? (uint32_t)((size - 1) >> 4) : 0;
+        TlsHost* h = get_tls_host();
+        if (h && h->lists[cls]) {
+            void* p = h->lists[cls];
+            h->lists[cls] = *(void**)p;
+            h->counts[cls]--;
+            return p;
+        }
+        return malloc((size_t)(cls + 1) * 16);
+    }
     return malloc((size_t)size); /* malloc aligns to 16 bytes on supported hosts */
 }
 
 static void host_free(void* ptr, uint64_t size, void* ctx) {
-    (void)size;
     (void)ctx;
+    if (size <= SLAB_MAX_SIZE) {
+        uint32_t cls = size ? (uint32_t)((size - 1) >> 4) : 0;
+        TlsHost* h = tls_host;
+        if (h) {
+            if (h->counts[cls] >= SLAB_CAP) {
+                for (int i = 0; i < SLAB_FLUSH && h->lists[cls]; i++) {
+                    void* old = h->lists[cls];
+                    h->lists[cls] = *(void**)old;
+                    h->counts[cls]--;
+                    free(old);
+                }
+            }
+            *(void**)ptr = h->lists[cls];
+            h->lists[cls] = ptr;
+            h->counts[cls]++;
+            return;
+        }
+    }
     free(ptr);
+}
+
+static VlangStats* stats_alloc_host(void) {
+    return (VlangStats*)calloc(1, sizeof(VlangStats));
+}
+
+static void stats_free_host(VlangStats* s) {
+    free(s);
+}
+
+static void stats_thread_host(VlangStats* s) {
+    TlsHost* h = get_tls_host();
+    if (h) h->stats = s;
 }
 
 static void host_panic_writer(const char* message) {
@@ -274,6 +366,9 @@ static void host_abort(void) { abort(); }
 void vlang_runtime_init(void) {
     static const VlangAllocator host = {host_alloc, host_free, 0};
     vlang_set_allocator(&host);
+    vlang__stats_alloc_hook = stats_alloc_host;
+    vlang__stats_free_hook = stats_free_host;
+    vlang__stats_thread_hook = stats_thread_host;
     vlang__panic_writer = host_panic_writer;
     vlang__abort = host_abort;
     main_thread = pthread_self();
@@ -292,4 +387,5 @@ void vlang_runtime_shutdown(void) {
         fprintf(stderr, "vlang: %lld objects (%lld bytes) still alive at exit\n",
                 (long long)vlang_live_objects(), (long long)vlang_live_bytes());
     }
+    if (tls_host) tls_host_drain(tls_host);
 }

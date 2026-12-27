@@ -14,8 +14,11 @@ static uint64_t len_of(const void* s) { return s ? str_of(s)->len : 0; }
 static const char* data_of(const void* s) { return s ? str_of(s)->data : ""; }
 
 void* vlang__string_with_capacity(uint64_t cap) {
-    VlangString* s = (VlangString*)vlang_alloc(&vlang_type_string, sizeof(VlangString) + cap + 1);
+    VlangString* s = (VlangString*)vlang__alloc_uninit(&vlang_type_string, sizeof(VlangString) + cap + 1);
+    s->len = 0;
     s->cap = cap;
+    s->data[0] = '\0';
+    s->data[cap] = '\0';
     return s;
 }
 
@@ -23,6 +26,7 @@ void* vlang_string_new(const char* data, uint64_t len) {
     VlangString* s = (VlangString*)vlang__string_with_capacity(len);
     if (len) __builtin_memcpy(s->data, data, (size_t)len);
     s->len = len;
+    s->data[len] = '\0';
     return s;
 }
 
@@ -45,6 +49,7 @@ void* vlang__string_reserve(void* s, uint64_t extra) {
     VlangString* grown = (VlangString*)vlang__string_with_capacity(cap);
     if (len) __builtin_memcpy(grown->data, str_of(s)->data, (size_t)len);
     grown->len = len;
+    grown->data[len] = '\0';
     vlang_release(s);
     return grown;
 }
@@ -65,6 +70,7 @@ void* vlang_string_concat(const void* a, const void* b) {
     if (na) __builtin_memcpy(r->data, data_of(a), (size_t)na);
     if (nb) __builtin_memcpy(r->data + na, data_of(b), (size_t)nb);
     r->len = na + nb;
+    r->data[na + nb] = '\0';
     return r;
 }
 
@@ -182,6 +188,7 @@ void* vlang_string_replace(const void* s, const void* from, const void* to) {
     __builtin_memcpy(r->data + at, data_of(to), (size_t)nt);
     __builtin_memcpy(r->data + at + nt, data_of(s) + at + nf, (size_t)(n - (uint64_t)at - nf));
     r->len = n - nf + nt;
+    r->data[r->len] = '\0';
     return r;
 }
 

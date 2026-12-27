@@ -18,10 +18,15 @@ void vlang_set_allocator(const VlangAllocator* a) {
     allocator = *a;
 }
 
-void* vlang__mem_alloc(uint64_t size) {
+void* vlang__mem_alloc_raw(uint64_t size) {
     if (!allocator.alloc) vlang_panic("no allocator installed");
     void* p = allocator.alloc(size ? size : 1, 16, allocator.ctx);
     if (!p) vlang_panic("out of memory");
+    return p;
+}
+
+void* vlang__mem_alloc(uint64_t size) {
+    void* p = vlang__mem_alloc_raw(size);
     __builtin_memset(p, 0, (size_t)size);
     return p;
 }
@@ -74,12 +79,172 @@ void vlang__panic_index(const char* what, int64_t index, int64_t length) {
 
 /* ===== Statistics ===== */
 
+VlangStats* (*vlang__stats_alloc_hook)(void) = 0;
+void        (*vlang__stats_free_hook)(VlangStats* s) = 0;
+void        (*vlang__stats_thread_hook)(VlangStats* s) = 0;
+
+#if !VLANG_STATS_ENABLED
+
+static inline void stats_on_alloc(uint64_t bytes) { (void)bytes; }
+static inline void stats_on_free(uint64_t bytes)  { (void)bytes; }
+void vlang__stats_detach(VlangStats* s)           { (void)s; }
+int64_t vlang_live_objects(void) { return 0; }
+int64_t vlang_live_bytes(void)   { return 0; }
+int64_t vlang_total_allocs(void) { return 0; }
+int64_t vlang_total_freed(void)  { return 0; }
+
+#elif !VLANG_HAVE_TLS
+
 static int64_t live_objects, live_bytes, total_allocs, total_freed;
 
+static inline void stats_on_alloc(uint64_t bytes) {
+    RT_ADD(live_objects, 1);
+    RT_ADD(live_bytes, (int64_t)bytes);
+    RT_ADD(total_allocs, 1);
+}
+static inline void stats_on_free(uint64_t bytes) {
+    RT_ADD(live_objects, -1);
+    RT_ADD(live_bytes, -(int64_t)bytes);
+    RT_ADD(total_freed, 1);
+}
+void vlang__stats_detach(VlangStats* s) { (void)s; }
 int64_t vlang_live_objects(void) { return RT_LOAD(live_objects); }
 int64_t vlang_live_bytes(void)   { return RT_LOAD(live_bytes); }
 int64_t vlang_total_allocs(void) { return RT_LOAD(total_allocs); }
 int64_t vlang_total_freed(void)  { return RT_LOAD(total_freed); }
+
+#else
+
+_Static_assert(sizeof(VlangStats) == 64, "VlangStats must be 64 bytes");
+
+#define STATIC_STATS_SHARDS 64
+static VlangStats static_shards[STATIC_STATS_SHARDS] __attribute__((aligned(64)));
+static uint32_t static_shards_used;
+static VlangStats* free_shards;
+static VlangStats* stats_list;
+static VlangStats retired_stats;
+static int stats_lock_word;
+static __thread VlangStats* tls_stats;
+
+static void stats_lock(void) {
+    while (__atomic_exchange_n(&stats_lock_word, 1, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&stats_lock_word, __ATOMIC_RELAXED)) {
+        }
+    }
+}
+
+static void stats_unlock(void) {
+    __atomic_store_n(&stats_lock_word, 0, __ATOMIC_RELEASE);
+}
+
+static VlangStats* init_thread_stats(void) {
+    VlangStats* s = 0;
+    stats_lock();
+    if (free_shards) {
+        s = free_shards;
+        free_shards = s->next;
+        s->next = 0;
+    } else if (static_shards_used < STATIC_STATS_SHARDS) {
+        s = &static_shards[static_shards_used++];
+        __builtin_memset(s, 0, sizeof(*s));
+    }
+    if (s) {
+        s->next = stats_list;
+        stats_list = s;
+        stats_unlock();
+    } else {
+        stats_unlock();
+        if (vlang__stats_alloc_hook) s = vlang__stats_alloc_hook();
+        if (s) {
+            __builtin_memset(s, 0, sizeof(*s));
+            s->heap_owned = 1;
+            stats_lock();
+            s->next = stats_list;
+            stats_list = s;
+            stats_unlock();
+        } else {
+            s = &retired_stats;
+        }
+    }
+    tls_stats = s;
+    if (vlang__stats_thread_hook && s != &retired_stats) {
+        vlang__stats_thread_hook(s);
+    }
+    return s;
+}
+
+void vlang__stats_detach(VlangStats* s) {
+    if (!s || s == &retired_stats) return;
+    if (tls_stats == s) tls_stats = 0;
+    stats_lock();
+    RT_ADD(retired_stats.live_objects, __atomic_load_n(&s->live_objects, __ATOMIC_RELAXED));
+    RT_ADD(retired_stats.live_bytes,   __atomic_load_n(&s->live_bytes,   __ATOMIC_RELAXED));
+    RT_ADD(retired_stats.total_allocs, __atomic_load_n(&s->total_allocs, __ATOMIC_RELAXED));
+    RT_ADD(retired_stats.total_freed,  __atomic_load_n(&s->total_freed,  __ATOMIC_RELAXED));
+    VlangStats** pp = &stats_list;
+    while (*pp) {
+        if (*pp == s) {
+            *pp = s->next;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    int heap = s->heap_owned;
+    if (!heap) {
+        __builtin_memset(s, 0, sizeof(*s));
+        s->next = free_shards;
+        free_shards = s;
+    }
+    stats_unlock();
+    if (heap && vlang__stats_free_hook) vlang__stats_free_hook(s);
+}
+
+static inline void stats_on_alloc(uint64_t bytes) {
+    VlangStats* s = tls_stats;
+    if (__builtin_expect(!s, 0)) s = init_thread_stats();
+    if (__builtin_expect(s == &retired_stats, 0)) {
+        RT_ADD(retired_stats.live_objects, 1);
+        RT_ADD(retired_stats.live_bytes, (int64_t)bytes);
+        RT_ADD(retired_stats.total_allocs, 1);
+        return;
+    }
+    __atomic_store_n(&s->live_objects, s->live_objects + 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->live_bytes,   s->live_bytes + (int64_t)bytes, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->total_allocs, s->total_allocs + 1, __ATOMIC_RELAXED);
+}
+
+static inline void stats_on_free(uint64_t bytes) {
+    VlangStats* s = tls_stats;
+    if (__builtin_expect(!s, 0)) s = init_thread_stats();
+    if (__builtin_expect(s == &retired_stats, 0)) {
+        RT_ADD(retired_stats.live_objects, -1);
+        RT_ADD(retired_stats.live_bytes, -(int64_t)bytes);
+        RT_ADD(retired_stats.total_freed, 1);
+        return;
+    }
+    __atomic_store_n(&s->live_objects, s->live_objects - 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->live_bytes,   s->live_bytes - (int64_t)bytes, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->total_freed,  s->total_freed + 1, __ATOMIC_RELAXED);
+}
+
+#define STATS_SUM(field)                                                                      \
+    do {                                                                                      \
+        int64_t sum = 0;                                                                      \
+        stats_lock();                                                                         \
+        sum = RT_LOAD(retired_stats.field);                                                   \
+        for (VlangStats* s = stats_list; s; s = s->next) {                                    \
+            sum += __atomic_load_n(&s->field, __ATOMIC_RELAXED);                              \
+        }                                                                                     \
+        stats_unlock();                                                                       \
+        return sum;                                                                           \
+    } while (0)
+
+int64_t vlang_live_objects(void) { STATS_SUM(live_objects); }
+int64_t vlang_live_bytes(void)   { STATS_SUM(live_bytes); }
+int64_t vlang_total_allocs(void) { STATS_SUM(total_allocs); }
+int64_t vlang_total_freed(void)  { STATS_SUM(total_freed); }
+
+#endif
 
 /* ===== Objects ===== */
 
@@ -94,22 +259,32 @@ uint64_t vlang__object_size(const VlangHeader* h) {
     return sizeof(VlangHeader) + payload;
 }
 
+void* vlang__alloc_uninit(const VlangType* type, uint64_t size) {
+    if (size == 0) size = type->size;
+    uint64_t total = sizeof(VlangHeader) + size;
+    VlangHeader* h = (VlangHeader*)vlang__mem_alloc_raw(total);
+    h->strong = 1;
+    h->flags = 0;
+    h->type = type;
+    stats_on_alloc(total);
+    return h + 1;
+}
+
 void* vlang_alloc(const VlangType* type, uint64_t size) {
     if (size == 0) size = type->size;
-    VlangHeader* h = (VlangHeader*)vlang__mem_alloc(sizeof(VlangHeader) + size);
-    h->strong = 1;
-    h->type = type;
-    RT_ADD(live_objects, 1);
-    RT_ADD(live_bytes, (int64_t)(sizeof(VlangHeader) + size));
-    RT_ADD(total_allocs, 1);
-    return h + 1;
+    void* payload = vlang__alloc_uninit(type, size);
+    if (size <= 64 && (size & 7u) == 0) {
+        uint64_t* p = (uint64_t*)payload;
+        for (uint64_t i = 0; i < size / 8; i++) p[i] = 0;
+    } else if (size > 0) {
+        __builtin_memset(payload, 0, (size_t)size);
+    }
+    return payload;
 }
 
 void vlang__free_object(VlangHeader* h) {
     uint64_t bytes = vlang__object_size(h);
-    RT_ADD(live_objects, -1);
-    RT_ADD(live_bytes, -(int64_t)bytes);
-    RT_ADD(total_freed, 1);
+    stats_on_free(bytes);
     vlang__mem_free(h, bytes);
 }
 
@@ -118,8 +293,8 @@ void vlang__free_object(VlangHeader* h) {
 void vlang_retain(void* ref) {
     if (!ref) return;
     VlangHeader* h = VLANG_HEADER(ref);
-    if (vlang__flags(h) & VLANG_F_IMMORTAL) return;
-    if (__atomic_fetch_add(&h->strong, 1, __ATOMIC_RELAXED) >= SATURATED) {
+    if (__builtin_expect(__atomic_load_n(&h->flags, __ATOMIC_RELAXED) & VLANG_F_IMMORTAL, 0)) return;
+    if (__builtin_expect(__atomic_fetch_add(&h->strong, 1, __ATOMIC_RELAXED) >= SATURATED, 0)) {
         /* Too many references to count: the object lives until the process ends */
         __atomic_or_fetch(&h->flags, VLANG_F_IMMORTAL, __ATOMIC_ACQ_REL);
     }
@@ -165,15 +340,46 @@ static void destroy(VlangHeader* h) {
     vlang__free_object(h);
 }
 
+/* Fast path when we hold the sole reference and no weak/buffered/immortal flags are set */
+static void destroy_unshared(VlangHeader* h) {
+    h->strong = 0;
+    h->flags = VLANG_F_DROPPED;
+    void (*drop)(void*) = h->type->drop;
+    if (drop) {
+        h->strong = 1;
+        drop(h + 1);
+        if (__builtin_expect(__atomic_load_n(&h->strong, __ATOMIC_ACQUIRE) != 1, 0)) {
+            vlang_panic("an object was stored somewhere by its own destructor");
+        }
+        h->strong = 0;
+        uint32_t post_flags = __atomic_load_n(&h->flags, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(post_flags & (VLANG_F_WEAK | VLANG_F_BUFFERED), 0)) {
+            if (post_flags & VLANG_F_WEAK) weak_detach(h);
+            if (post_flags & VLANG_F_BUFFERED) {
+                __atomic_or_fetch(&h->flags, VLANG_F_DEAD, __ATOMIC_RELEASE);
+                return;
+            }
+        }
+    }
+    vlang__free_object(h);
+}
+
 void vlang_release(void* ref) {
     if (!ref) return;
     VlangHeader* h = VLANG_HEADER(ref);
-    uint32_t flags = vlang__flags(h);
-    if (flags & VLANG_F_IMMORTAL) return;
+    /* Acquire load of strong synchronizes-with any prior ACQ_REL decrement to 1, ensuring
+     * all payload writes and flag updates (VLANG_F_WEAK / VLANG_F_BUFFERED) are visible. */
+    uint32_t strong = __atomic_load_n(&h->strong, __ATOMIC_ACQUIRE);
+    uint32_t flags  = __atomic_load_n(&h->flags, __ATOMIC_RELAXED);
+    if (__builtin_expect(strong == 1 && flags == 0, 1)) {
+        destroy_unshared(h);
+        return;
+    }
+    if (__builtin_expect(flags & VLANG_F_IMMORTAL, 0)) return;
     /* Offer the object before decrementing: afterwards another thread may free it */
     int full = 0;
     if (h->type->trace && vlang__candidate_hook && !(flags & (VLANG_F_BUFFERED | VLANG_F_DROPPED))
-        && __atomic_load_n(&h->strong, __ATOMIC_ACQUIRE) > 1) {
+        && strong > 1) {
         full = vlang__candidate_hook(h);
     }
     if (__atomic_sub_fetch(&h->strong, 1, __ATOMIC_ACQ_REL) == 0) destroy(h);

@@ -1,0 +1,121 @@
+// Unit tests for per-thread allocation statistics, slab cache, and unshared destroy fast path.
+#include "../vlang_runtime.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+
+typedef struct Small {
+    uint64_t a;
+    uint64_t b;
+    void*    weak_out;
+} Small;
+
+typedef struct Big {
+    uint8_t data[512];
+} Big;
+
+static void small_drop_make_weak(void* p) {
+    Small* s = (Small*)p;
+    if (s->weak_out) {
+        *(void**)s->weak_out = vlang_weak_new(s);
+    }
+}
+
+static const VlangType small_type = {
+    VLANG_ABI_VERSION, VLANG_KIND_OBJECT, sizeof(Small), 8, 0, 0, 0, "Small", 0, 0, 0, 0, {0}
+};
+static const VlangType small_weak_drop_type = {
+    VLANG_ABI_VERSION, VLANG_KIND_OBJECT, sizeof(Small), 8, small_drop_make_weak, 0, 0, "SmallWeak", 0, 0, 0, 0, {0}
+};
+static const VlangType big_type = {
+    VLANG_ABI_VERSION, VLANG_KIND_OBJECT, sizeof(Big), 8, 0, 0, 0, "Big", 0, 0, 0, 0, {0}
+};
+
+#define N_THREADS 8
+#define N_ITEMS   2000
+
+typedef struct WorkerArgs {
+    int   id;
+    void* handoff[N_ITEMS];
+} WorkerArgs;
+
+static void* producer(void* arg) {
+    WorkerArgs* w = (WorkerArgs*)arg;
+    for (int i = 0; i < N_ITEMS; i++) {
+        Small* s = (Small*)vlang_alloc(&small_type, 0);
+        assert(s->a == 0 && s->b == 0);
+        s->a = (uint64_t)w->id;
+        s->b = (uint64_t)i;
+        vlang_release(s);
+
+        Big* b = (Big*)vlang_alloc(&big_type, 0);
+        assert(b->data[0] == 0 && b->data[511] == 0);
+        b->data[0] = (uint8_t)i;
+        vlang_release(b);
+
+        Small* h = (Small*)vlang_alloc(&small_type, 0);
+        h->a = (uint64_t)i;
+        w->handoff[i] = h;
+    }
+    return NULL;
+}
+
+static void* consumer(void* arg) {
+    WorkerArgs* w = (WorkerArgs*)arg;
+    for (int i = 0; i < N_ITEMS; i++) {
+        Small* h = (Small*)w->handoff[i];
+        assert(h->a == (uint64_t)i);
+        vlang_release(h);
+        w->handoff[i] = NULL;
+    }
+    return NULL;
+}
+
+int main(void) {
+    vlang_runtime_init();
+    int64_t base_objs = vlang_live_objects();
+    int64_t base_bytes = vlang_live_bytes();
+
+    /* 1. Multi-threaded alloc/free + cross-thread handoff + thread exit stats folding */
+    static WorkerArgs args[N_THREADS];
+    pthread_t prod[N_THREADS], cons[N_THREADS];
+    for (int i = 0; i < N_THREADS; i++) {
+        args[i].id = i;
+        assert(pthread_create(&prod[i], NULL, producer, &args[i]) == 0);
+    }
+    for (int i = 0; i < N_THREADS; i++) {
+        assert(pthread_join(prod[i], NULL) == 0);
+    }
+    for (int i = 0; i < N_THREADS; i++) {
+        assert(pthread_create(&cons[i], NULL, consumer, &args[i]) == 0);
+    }
+    for (int i = 0; i < N_THREADS; i++) {
+        assert(pthread_join(cons[i], NULL) == 0);
+    }
+    assert(vlang_live_objects() == base_objs);
+    assert(vlang_live_bytes() == base_bytes);
+    assert(vlang_total_allocs() - vlang_total_freed() == vlang_live_objects());
+
+    /* 2. Weak ref created before unshared release */
+    Small* sw = (Small*)vlang_alloc(&small_type, 0);
+    void* wc = vlang_weak_new(sw);
+    vlang_release(sw);
+    assert(vlang_weak_load(wc) == NULL);
+    vlang_release(wc);
+
+    /* 3. Destructor creates a weak ref to `this` during unshared destroy fast path */
+    void* captured_weak = NULL;
+    Small* sd = (Small*)vlang_alloc(&small_weak_drop_type, 0);
+    sd->weak_out = &captured_weak;
+    vlang_release(sd);
+    assert(captured_weak != NULL);
+    assert(vlang_weak_load(captured_weak) == NULL);
+    vlang_release(captured_weak);
+
+    assert(vlang_live_objects() == base_objs);
+    assert(vlang_live_bytes() == base_bytes);
+    vlang_runtime_shutdown();
+    puts("stats_alloc_test: PASS");
+    return 0;
+}
