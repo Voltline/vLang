@@ -1,0 +1,2 @@
+func f(s: span<readonly f32>) { simd<f32, 4>.splat(1.0).store(s, 0); }
+func main() { }

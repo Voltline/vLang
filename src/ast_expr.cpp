@@ -114,6 +114,7 @@ llvm::Value* BoolExpr::codeGen(CodeGenContext& ctx) const
         reportError("布尔表达式左右子表达式生成失败");
         return nullptr;
     }
+    if (isSimdType(lhsType) || isSimdType(rhsType)) return emitSimdCompare(*this, symbol, lhsVal, rhsVal, lhsType, rhsType, ctx);
 
     llvm::Type* lhsTy = lhsVal->getType();
     llvm::Type* rhsTy = rhsVal->getType();
@@ -266,6 +267,7 @@ llvm::Value* UnaryExpr::codeGen(CodeGenContext& ctx) const
     if (overload) return overload->codeGen(ctx);
     llvm::Value* val = rhs->codeGen(ctx);
     if (!val) return nullptr;
+    if (const TypeInfo t = evaluateExprType(rhs.get()); isSimdType(t)) return emitSimdUnary(*this, op, val, t, ctx);
     if (val->getType()->isAggregateType() || val->getType()->isPointerTy()) {
         reportError("一元运算仅支持数值类型");
         return nullptr;
@@ -385,6 +387,7 @@ llvm::Value* ArraySubscriptExpr::codeGen(CodeGenContext& ctx) const
 {
     if (overload) return overload->codeGen(ctx);
     const TypeInfo type = evaluateExprType(array.get());
+    if (isSimdType(type)) return emitSimdLane(*this, array->codeGen(ctx), type, subscript[0].get(), ctx);
     if (!isStringType(type)) return loadValue(getAddress(ctx), evaluateExprType(this), ctx);
 
     // 字符串下标得到该位置的字节
@@ -892,6 +895,7 @@ llvm::Value* MethodCallExpr::codeGen(CodeGenContext& ctx) const
     if (fieldCallee) return emitValueCall(*this, fieldCallee.get(), args.get(), ctx);
 
     const TypeInfo type = evaluateExprType(target.get());
+    if (isSimdType(type)) return emitSimdMethod(*this, type, ctx);
     if (type.kind == SymbolKind::Array) {
         auto& b = ctx.builder;
         if (method->ident == "len") {

@@ -1,0 +1,1 @@
+.sqrt() 只用于浮点 simd，simd<int, 4> 不是

@@ -1,0 +1,1 @@
+func main() { let a = simd<f32, 4>.splat(1.0); let s = a.summ(); }

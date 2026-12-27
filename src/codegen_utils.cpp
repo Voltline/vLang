@@ -325,6 +325,12 @@ static llvm::Type* scalarLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& c
     return llvm::Type::getIntNTy(ctx, typeInfo.intBits);
 }
 
+llvm::Type* simdLLVMType(const TypeInfo& type, llvm::LLVMContext& ctx)
+{
+    if (type.typeParams.empty() || type.lanes < 1) return nullptr;
+    return llvm::FixedVectorType::get(scalarLLVMType(type.typeParams[0], ctx), static_cast<unsigned>(type.lanes));
+}
+
 llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx, bool decayArrayToPointer)
 {
     if (typeInfo.isVoid && typeInfo.pointerLevel == 0) {
@@ -354,6 +360,8 @@ llvm::Type* typeInfoToLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& ctx,
         baseType = isTaggedEnumType(typeInfo) ? static_cast<llvm::Type*>(getTaggedEnumStructType(typeInfo.className, ctx)) : scalarType;
     } else if (typeInfo.kind == SymbolKind::Span) {
         baseType = vlangSpanType(ctx);
+    } else if (typeInfo.kind == SymbolKind::Simd) {
+        baseType = simdLLVMType(typeInfo, ctx);
     } else if (typeInfo.kind == SymbolKind::RawPtr) {
         baseType = llvm::PointerType::getUnqual(ctx);
     } else if (typeInfo.kind == SymbolKind::String || typeInfo.kind == SymbolKind::Weak
@@ -396,6 +404,8 @@ llvm::Type* typeInfoToLLVMValueType(const TypeInfo& typeInfo, llvm::LLVMContext&
         baseType = isTaggedEnumType(typeInfo) ? static_cast<llvm::Type*>(getTaggedEnumStructType(typeInfo.className, ctx)) : scalarType;
     } else if (typeInfo.kind == SymbolKind::Span) {
         baseType = vlangSpanType(ctx);
+    } else if (typeInfo.kind == SymbolKind::Simd) {
+        baseType = simdLLVMType(typeInfo, ctx);
     } else if (typeInfo.kind == SymbolKind::RawPtr) {
         baseType = llvm::PointerType::getUnqual(ctx);
     } else if (typeInfo.kind == SymbolKind::String || typeInfo.kind == SymbolKind::Weak
@@ -513,6 +523,7 @@ TypeInfo typeInfoFromSymbol(const SymbolInfo* symbol)
     if (symbol->kind == SymbolKind::Function) return makeFuncType(symbol->returnType, symbol->paramTypes);
     TypeInfo ti{ symbol->kind, symbol->dimensions, symbol->pointerLevel, symbol->isFloat, symbol->className };
     ti.typeParams = symbol->typeParams;
+    ti.lanes = symbol->lanes;
     ti.intBits = symbol->intBits;
     ti.isUnsigned = symbol->isUnsigned;
     ti.floatBits = symbol->floatBits;
@@ -613,6 +624,7 @@ TypeInfo evaluateExprType(const Expr* expr)
     if (auto* cinit = dynamic_cast<const ContainerInitExpr*>(expr)) return cinit->type;
     if (auto* castExpr = dynamic_cast<const CastExpr*>(expr)) return castExpr->targetType;
     if (auto* sinit = dynamic_cast<const StructInitExpr*>(expr)) return sinit->resolvedType;
+    if (auto* sx = dynamic_cast<const SimdExpr*>(expr)) return sx->type;
     if (dynamic_cast<const LayoutQueryExpr*>(expr)) {
         TypeInfo usizeTy{ SymbolKind::Int, {}, 0 };
         usizeTy.intBits = 64;
@@ -647,6 +659,11 @@ TypeInfo evaluateExprType(const Expr* expr)
     }
     if (auto arrayExpr = dynamic_cast<const ArraySubscriptExpr*>(expr)) {
         return subscriptElemType(evaluateExprType(arrayExpr->array.get()));
+    }
+    if (auto* cond = dynamic_cast<const BoolExpr*>(expr); cond && cond->lhs) {
+        const TypeInfo l = evaluateExprType(cond->lhs.get());
+        const TypeInfo r = cond->rhs ? evaluateExprType(cond->rhs.get()) : l;
+        if (isSimdType(l) || isSimdType(r)) return simdMaskType(isSimdType(l) ? l.lanes : r.lanes);
     }
     if (dynamic_cast<const BoolExpr*>(expr)) {
         TypeInfo type{ SymbolKind::Int, {}, 0 };
@@ -696,6 +713,7 @@ TypeInfo evaluateExprType(const Expr* expr)
     if (auto binary = dynamic_cast<const BinaryExpr*>(expr)) {
         TypeInfo lhsType = evaluateExprType(binary->lhs.get());
         TypeInfo rhsType = evaluateExprType(binary->rhs.get());
+        if (isSimdType(lhsType) || isSimdType(rhsType)) return simdResultType(lhsType, rhsType);
         // 字符串拼接结果为 String
         if (lhsType.kind == SymbolKind::String || rhsType.kind == SymbolKind::String) {
             return TypeInfo{ SymbolKind::String, {}, 0, false };
@@ -724,6 +742,7 @@ TypeInfo evaluateExprType(const Expr* expr)
     }
     if (auto unary = dynamic_cast<const UnaryExpr*>(expr)) {
         TypeInfo rhsType = evaluateExprType(unary->rhs.get());
+        if (isSimdType(rhsType)) return simdResultType(rhsType, rhsType);
         if (rhsType.isFloat || rhsType.kind == SymbolKind::Float) {
             TypeInfo result{ SymbolKind::Float, {}, rhsType.pointerLevel, true };
             result.floatBits = rhsType.floatBits;
@@ -764,6 +783,7 @@ TypeInfo evaluateExprType(const Expr* expr)
         }
         if (methodCall->fieldCallee) return evaluateExprType(methodCall->fieldCallee.get()).typeParams[0];
         TypeInfo targetType = evaluateExprType(methodCall->target.get());
+        if (isSimdType(targetType)) return simdMethodType(*methodCall, targetType);
         if (isSyncType(targetType)) {
             const std::string& mname = methodCall->method->ident;
             TypeInfo boolType{ SymbolKind::Int, {}, 0 };
@@ -948,6 +968,7 @@ TypeInfo subscriptElemType(const TypeInfo& base)
     }
     if (base.kind == SymbolKind::Array) return arrayElemType(base);
     if (isSpanType(base)) return spanElemType(base);
+    if (isSimdType(base)) return simdElemType(base);
     TypeInfo elem{ base.isFloat ? SymbolKind::Float : SymbolKind::Int, {}, 0, base.isFloat };
     elem.intBits = base.intBits;
     elem.isUnsigned = base.isUnsigned;
@@ -2065,6 +2086,10 @@ std::string describeType(const TypeInfo& type)
     if (type.kind == SymbolKind::Weak) {
         return "weak " + (type.typeParams.empty() ? std::string("?") : describeType(type.typeParams[0]));
     }
+    if (type.kind == SymbolKind::Simd) {
+        return "simd<" + (type.typeParams.empty() ? std::string("?") : describeType(type.typeParams[0])) + ", "
+               + std::to_string(type.lanes) + ">";
+    }
     if (type.kind == SymbolKind::Span) {
         if (type.typeParams.empty()) return "span<?>";
         const TypeInfo& e = type.typeParams[0];
@@ -2588,6 +2613,7 @@ llvm::Value* emitArithmetic(const ASTNode& node, char op, llvm::Value* lhs, llvm
 {
     auto& b = ctx.builder;
     if (!lhs || !rhs) return nullptr;
+    if (isSimdType(lhsType) || isSimdType(rhsType)) return emitSimdBinary(node, op, lhs, rhs, lhsType, rhsType, ctx);
     if (isStringType(lhsType) || isStringType(rhsType)) {
         if (op != '+') {
             node.reportError("字符串仅支持 + 运算（拼接）");

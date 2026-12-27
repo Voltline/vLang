@@ -435,6 +435,14 @@ void SemanticAnalyzer::importBuiltinModule(const std::string& name)
         }
         declareBuiltin("std.rand",     "vlang_rand",     {},        intType);
         declareBuiltin("std.srand",    "vlang_srand",    {intType}, voidType);
+        {
+            // std.parallel_for(lo, hi, grain) func(a: int, b: int) { ... }：[lo, hi) 按 grain 切成块并行执行
+            TypeInfo body = makeFuncType(voidType, { intType, intType });
+            declareBuiltin("std.parallel_for", "vlang_parallel_for", {intType, intType, intType, body}, voidType);
+            // parallel_chunks / parallel_reduce 是内建源码里的泛型函数
+            if (SymbolInfo* f = moduleScope->lookup("__parallel_chunks")) moduleScope->alias("std.parallel_chunks", f);
+            if (SymbolInfo* f = moduleScope->lookup("__parallel_reduce")) moduleScope->alias("std.parallel_reduce", f);
+        }
     } else if (name == "net") {
         declareBuiltin("net.tcp_listen",  "vlang_net_tcp_listen",  {intType},               intType);
         declareBuiltin("net.tcp_accept",  "vlang_net_tcp_accept",  {intType},               intType);
@@ -824,6 +832,9 @@ void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool all
             reportError(node, "channel 不能传递可变容器 " + found
                               + "；多个任务共享同一容器会产生数据竞争，请改用 mutex<" + found + "> 或在 unsafe 块中使用");
         }
+    }
+    if (type.kind == SymbolKind::Simd) {
+        if (const std::string why = simdTypeProblem(type); !why.empty()) reportError(node, why);
     }
     if (type.kind == SymbolKind::Sync && type.className == "atomic" && !type.typeParams.empty()) {
         const TypeInfo& value = type.typeParams[0];
@@ -1808,6 +1819,8 @@ void SemanticAnalyzer::analyzeBody(Scope*& bodyScope, std::vector<SymbolInfo*>& 
                                    const ASTNode* owner)
 {
     bodyScope = enterScope();
+    const bool parallel = std::exchange(parallelPending, false);
+    if (parallel) parallelFrames.push_back({ bodyScope, owner, {} });
     captureFrames.push_back({ currentScope, &captures, shared });
     const int outerLoopDepth = std::exchange(loopDepth, 0);
     const ReturnKind outerReturnKind = std::exchange(returnKind, kind);
@@ -1821,6 +1834,10 @@ void SemanticAnalyzer::analyzeBody(Scope*& bodyScope, std::vector<SymbolInfo*>& 
     returnKind = outerReturnKind;
     loopDepth = outerLoopDepth;
     captureFrames.pop_back();
+    if (parallel) {
+        finishParallel(parallelFrames.back());
+        parallelFrames.pop_back();
+    }
     exitScope();
 }
 
@@ -1863,6 +1880,7 @@ bool SemanticAnalyzer::isShareable(const TypeInfo& type, std::string& why)
 {
     const std::string name = describeType(type);
     if (isSyncType(type)) return true;
+    if (isSimdType(type)) return true;  // 按值存放的数
     if (isStringType(type)) return true; // 字符串不可变
     if (isFuncValueType(type)) {
         why = "函数值可能捕获可变状态；请把需要的值直接写在 spawn 块里";
@@ -2007,6 +2025,10 @@ void SemanticAnalyzer::analyzeLambda(LambdaExpr& lambda)
     resolveParams(lambda.params.get());
     resolveDefaults(lambda.params.get(), "匿名函数");
     resolveType(lambda, lambda.returnType, true);
+    if (&lambda == parallelLambda) {
+        parallelLambda = nullptr;
+        parallelPending = true;
+    }
     analyzeBody(lambda.bodyScope, lambda.captures, true, lambda.params.get(), lambda.body.get(),
                 ReturnKind::Value, lambda.returnType, &lambda);
 }
@@ -2166,6 +2188,19 @@ void SemanticAnalyzer::checkReadonlyField(Expr& target)
 void SemanticAnalyzer::analyzeTarget(Expr& target, const std::string& message)
 {
     analyzeExpr(target);
+    if (!parallelFrames.empty()) {
+        const Expr* root = &target;
+        for (;;) {
+            if (auto* m = dynamic_cast<const MemberAccessExpr*>(root)) root = m->target.get();
+            else if (auto* s = dynamic_cast<const ArraySubscriptExpr*>(root)) root = s->array.get();
+            else break;
+        }
+        auto* id = dynamic_cast<const IdentExpr*>(root);
+        if (id && id->symbol && parallelFrames.back().uses.count(id->symbol)) {
+            reportError(target, "并行执行的代码不能修改外部的 " + id->ident + "：几个线程会同时写它；"
+                                "结果请写进 std.parallel_chunks 分给这一块的 span，或用 std.parallel_reduce 汇总");
+        }
+    }
     if (!isLValue(&target)) {
         reportError(target, message);
         return;
@@ -2173,6 +2208,9 @@ void SemanticAnalyzer::analyzeTarget(Expr& target, const std::string& message)
     checkReadonlyField(target);
     if (auto* sub = dynamic_cast<ArraySubscriptExpr*>(&target)) {
         TypeInfo baseType = evaluateExprType(sub->array.get());
+        if (isSimdType(baseType)) {
+            reportError(target, "simd 的通道不能单独赋值；用 v = v.with(i, x) 得到改了一个通道的新值");
+        }
         if (isSpanType(baseType) && spanElemType(baseType).isReadonly) {
             reportError(target, "不能修改只读视图 " + describeType(baseType) + " 的元素");
         }
@@ -2290,6 +2328,7 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
         }
     } else if (auto ifStmt = dynamic_cast<IfStmt*>(&stmt)) {
         analyzeBoolExpr(*ifStmt->condition);
+        checkScalarCondition(*ifStmt->condition);
         ifStmt->ifScope = enterScope();
         analyzeStmts(ifStmt->if_body.get());
         exitScope();
@@ -2300,6 +2339,7 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
         }
     } else if (auto whileStmt = dynamic_cast<WhileStmt*>(&stmt)) {
         analyzeBoolExpr(*whileStmt->condition);
+        checkScalarCondition(*whileStmt->condition);
         whileStmt->loopBodyScope = enterScope();
         loopDepth++;
         analyzeStmts(whileStmt->loop_body.get());
@@ -2309,6 +2349,7 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
         forStmt->loopBodyScope = enterScope();
         if (forStmt->init) analyzeStmt(*forStmt->init);
         analyzeBoolExpr(*forStmt->condition);
+        checkScalarCondition(*forStmt->condition);
         if (forStmt->step) analyzeStmt(*forStmt->step);
         loopDepth++;
         analyzeStmts(forStmt->loop_body.get());
@@ -2431,6 +2472,10 @@ void SemanticAnalyzer::analyzePrintable(std::unique_ptr<Expr>& expr, const Forma
         call->scope = currentScope;
         expr = std::move(call);
         type = stringType;
+    }
+    if (isSimdType(type)) {
+        reportError(*expr, describeType(type) + " 不能直接打印；请打印各个通道，例如 v[0]");
+        return;
     }
     const bool isPointer = (type.pointerLevel > 0 && !isFuncValueType(type)) || isRawPtrType(type);
     const bool isNumber = !isPointer && (type.kind == SymbolKind::Int || type.kind == SymbolKind::Float || type.kind == SymbolKind::Enum);
@@ -2848,6 +2893,7 @@ void SemanticAnalyzer::analyzeIdent(IdentExpr& ident)
             }
         }
         addCapture(captureFrames, ident.symbol, declScope);
+        if (!parallelFrames.empty() && outsideParallel(declScope)) parallelFrames.back().uses[ident.symbol].first++;
     }
 }
 
@@ -3772,6 +3818,11 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
 {
     if (gToolRefs) gToolRefs->push_back(&call);
     const std::string name = call.method->ident;
+    if (unsafeDepth == 0 && call.args && !call.args->args.empty()
+        && (name == "parallel_for" || name == "parallel_chunks" || name == "parallel_reduce")) {
+        auto* module = dynamic_cast<IdentExpr*>(call.target.get());
+        if (module && module->ident == "std") parallelLambda = dynamic_cast<LambdaExpr*>(call.args->args.back().get());
+    }
     // 模块中的函数或枚举转换（如 std.rand()、utils.trim(s)、os.Kind(2)）
     if (SymbolInfo* function = moduleMember(call.target.get(), name); function && isGenericFunc(function)) {
         if (!normalizeCall(call, call.args, function->funcDef->params.get(),
@@ -3818,6 +3869,7 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
     if (reportUnknownMember(call, call.target.get(), name)) return;
 
     analyzeExpr(*call.target);
+    if (name == "len") parallelRead(call.target.get());
     TypeInfo targetType = evaluateExprType(call.target.get());
     if (targetType.kind == SymbolKind::Class && targetType.pointerLevel == 0) {
         if (auto* id = dynamic_cast<IdentExpr*>(call.target.get()); id && id->symbol) {
@@ -3828,6 +3880,10 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
 
     if (isSyncType(targetType)) {
         analyzeSyncMethod(call, targetType);
+        return;
+    }
+    if (isSimdType(targetType)) {
+        analyzeSimdMethod(call, targetType);
         return;
     }
 
@@ -3981,6 +4037,8 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         for (auto& value : printExpr->values) analyzePrintable(value, {});
     } else if (auto list = dynamic_cast<ListExpr*>(&expr)) {
         analyzeList(*list);
+    } else if (auto sx = dynamic_cast<SimdExpr*>(&expr)) {
+        analyzeSimdExpr(*sx);
     } else if (auto cinit = dynamic_cast<ContainerInitExpr*>(&expr)) {
         resolveType(*cinit, cinit->type);
         if (evalComptimeFlag("freestanding") && cinit->type.kind == SymbolKind::Channel) {
@@ -4039,6 +4097,11 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         const TypeInfo lhsType = evaluateExprType(binary->lhs.get());
         const TypeInfo rhsType = evaluateExprType(binary->rhs.get());
         if (rejectTupleOperand(*binary->lhs, lhsType) || rejectTupleOperand(*binary->rhs, rhsType)) return;
+        if (isSimdType(lhsType) || isSimdType(rhsType)) {
+            const std::string op = binary->op == 'l' ? "<<" : binary->op == 'r' ? ">>" : symbol;
+            if (const std::string why = simdOperandProblem(op, lhsType, rhsType); !why.empty()) reportError(*binary, why);
+            return;
+        }
         if (std::string("+-*/%").find(binary->op) != std::string::npos) {
             if (hasOperators(lhsType, symbol)) {
                 const std::string method = findOperator(*binary, lhsType, symbol, { binary->rhs.get() }, true);
@@ -4073,6 +4136,13 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
     } else if (auto unary = dynamic_cast<UnaryExpr*>(&expr)) {
         analyzeExpr(*unary->rhs);
         if (rejectTupleOperand(*unary->rhs, evaluateExprType(unary->rhs.get()))) return;
+        if (const TypeInfo t = evaluateExprType(unary->rhs.get()); isSimdType(t)) {
+            const TypeInfo e = simdElemType(t);
+            const bool flt = e.kind == SymbolKind::Float || e.isFloat;
+            if (unary->op == '~' && flt) reportError(*unary, "浮点 " + describeType(t) + " 不支持运算符 ~");
+            if (unary->op == '-' && e.intBits == 1 && !flt) reportError(*unary, "simd<bool, N> 不支持取负，取反用 ~");
+            return;
+        }
         if (unary->op == '-' && hasOperators(evaluateExprType(unary->rhs.get()), "-")) {
             const TypeInfo type = evaluateExprType(unary->rhs.get());
             const std::string method = findOperator(*unary, type, "-", {}, true);
@@ -4082,7 +4152,13 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         analyzeCall(*funcCallExpr);
     } else if (auto subscript = dynamic_cast<ArraySubscriptExpr*>(&expr)) {
         analyzeExpr(*subscript->array);
+        parallelRead(subscript->array.get());
         for (const auto& index : subscript->subscript) analyzeExpr(*index);
+        if (const TypeInfo base = evaluateExprType(subscript->array.get()); isSimdType(base)) {
+            if (subscript->subscript.size() != 1) reportError(*subscript, "simd 的通道只有一个下标");
+            else expectType(*subscript, i64Type, subscript->subscript[0].get());
+            return;
+        }
         if (const TypeInfo base = evaluateExprType(subscript->array.get()); hasOperators(base, "[]") || hasOperators(base, "[]=")) {
             if (subscript->subscript.size() != 1) {
                 reportError(*subscript, "operator [] 只接受一个下标");
@@ -4638,19 +4714,222 @@ void SemanticAnalyzer::analyzeBoolExpr(BoolExpr& boolExpr)
         // 逻辑二元运算：递归分析两个子布尔表达式
         if (boolExpr.bool_lhs) analyzeBoolExpr(*boolExpr.bool_lhs);
         if (boolExpr.bool_rhs) analyzeBoolExpr(*boolExpr.bool_rhs);
+        if (boolExpr.bool_lhs) checkScalarCondition(*boolExpr.bool_lhs);
+        if (boolExpr.bool_rhs) checkScalarCondition(*boolExpr.bool_rhs);
     } else if (boolExpr.symbol == "!") {
         // 逻辑非：递归分析操作数
         if (boolExpr.bool_lhs) analyzeBoolExpr(*boolExpr.bool_lhs);
+        if (boolExpr.bool_lhs) checkScalarCondition(*boolExpr.bool_lhs);
     } else {
         // 比较运算：分析左右表达式
         if (boolExpr.lhs) analyzeExpr(*boolExpr.lhs);
         if (boolExpr.rhs) analyzeExpr(*boolExpr.rhs);
         if (boolExpr.lhs && rejectTupleOperand(*boolExpr.lhs, evaluateExprType(boolExpr.lhs.get()))) return;
         if (boolExpr.rhs) rejectTupleOperand(*boolExpr.rhs, evaluateExprType(boolExpr.rhs.get()));
+        if (boolExpr.lhs && boolExpr.rhs) {
+            const TypeInfo l = evaluateExprType(boolExpr.lhs.get()), r = evaluateExprType(boolExpr.rhs.get());
+            if (isSimdType(l) || isSimdType(r)) {
+                if (const std::string why = simdOperandProblem(boolExpr.symbol, l, r); !why.empty()) reportError(boolExpr, why);
+            }
+        }
     }
 }
 
 void SemanticAnalyzer::reportError(const ASTNode& node, const std::string& msg)
 {
     reportErrorAt(node, "语义分析", msg);
+}
+// ===== simd<T, N> =====
+
+void SemanticAnalyzer::checkScalarCondition(const BoolExpr& condition)
+{
+    const TypeInfo t = evaluateExprType(&condition);
+    if (isSimdType(t)) {
+        reportError(condition, "条件需要一个 bool；simd 的比较得到每个通道的结果 " + describeType(t)
+                               + "，请用 .any() 或 .all()");
+    }
+}
+
+static bool simdFloat(const TypeInfo& e) { return e.kind == SymbolKind::Float || e.isFloat; }
+static bool simdBool(const TypeInfo& e) { return !simdFloat(e) && e.kind == SymbolKind::Int && e.intBits == 1; }
+
+// load / store 的内存：元素为 T 的 span 或 vector
+static std::string simdMemoryProblem(const TypeInfo& simd, const TypeInfo& src, bool writes)
+{
+    TypeInfo elem = simdElemType(simd);
+    TypeInfo got;
+    if (isSpanType(src)) {
+        got = spanElemType(src);
+        if (writes && got.isReadonly) return "不能写入只读视图 " + describeType(src);
+    } else if (src.kind == SymbolKind::Vector && src.pointerLevel == 0 && !src.typeParams.empty()) {
+        got = src.typeParams[0];
+    } else {
+        return "需要 span<" + describeType(elem) + "> 或 vector<" + describeType(elem) + ">，实际为 " + describeType(src);
+    }
+    got.isReadonly = got.isConst = false;
+    if (describeType(got) != describeType(elem)) {
+        return describeType(simd) + " 需要元素为 " + describeType(elem) + " 的内存，实际为 " + describeType(src);
+    }
+    return "";
+}
+
+void SemanticAnalyzer::analyzeSimdExpr(SimdExpr& expr)
+{
+    resolveType(expr, expr.type);
+    if (!simdTypeProblem(expr.type).empty()) {
+        analyzeArgs(expr, expr.args.get(), nullptr);
+        return;
+    }
+    const TypeInfo elem = simdElemType(expr.type);
+    const size_t n = expr.args->args.size();
+    const std::string name = describeType(expr.type);
+    const auto count = [&](size_t want) {
+        if (n == want) return true;
+        reportError(expr, name + (expr.op.empty() ? "(...)" : "." + expr.op + "()") + " 需要 " + std::to_string(want)
+                          + " 个参数，实际为 " + std::to_string(n) + " 个");
+        return false;
+    };
+    if (expr.op.empty()) {
+        std::vector<TypeInfo> types(n, elem);
+        analyzeArgs(expr, expr.args.get(), &types);
+        if (n != static_cast<size_t>(expr.type.lanes)) {
+            reportError(expr, name + "(...) 需要每个通道一个值，共 " + std::to_string(expr.type.lanes) + " 个，实际为 "
+                              + std::to_string(n) + " 个；所有通道相同时用 " + name + ".splat(x)");
+        }
+        return;
+    }
+    if (expr.op == "splat") {
+        std::vector<TypeInfo> types{ elem };
+        if (count(1)) analyzeArgs(expr, expr.args.get(), &types);
+        else analyzeArgs(expr, expr.args.get(), nullptr);
+        return;
+    }
+    analyzeArgs(expr, expr.args.get(), nullptr);
+    if (expr.op == "load") {
+        if (!count(2)) return;
+        parallelRead(expr.args->args[0].get()); // 只读：并行代码里可以直接 load 外部的 vector
+        const std::string why = simdMemoryProblem(expr.type, evaluateExprType(expr.args->args[0].get()), false);
+        if (!why.empty()) reportError(*expr.args->args[0], why);
+        expectType(expr, i64Type, expr.args->args[1].get());
+        return;
+    }
+    if (expr.op == "from") {
+        if (!count(1)) return;
+        const TypeInfo src = evaluateExprType(expr.args->args[0].get());
+        if (!isSimdType(src) || src.lanes != expr.type.lanes) {
+            reportError(*expr.args->args[0], name + ".from() 需要通道数同为 " + std::to_string(expr.type.lanes)
+                                             + " 的 simd，实际为 " + describeType(src));
+        }
+        return;
+    }
+    reportError(expr, name + " 没有 ." + expr.op + "()；可用 splat(x)、load(s, i) 和 from(v)");
+}
+
+void SemanticAnalyzer::analyzeSimdMethod(MethodCallExpr& call, const TypeInfo& type)
+{
+    const std::string& name = call.method->ident;
+    const TypeInfo elem = simdElemType(type);
+    const std::string tname = describeType(type);
+    const size_t n = call.args ? call.args->args.size() : 0;
+    const bool flt = simdFloat(elem), mask = simdBool(elem);
+    struct Shape { size_t args; int kind; }; // kind: 0 数值, 1 浮点, 2 掩码, 3 任意
+    static const std::map<std::string, Shape> methods{
+        { "sum", { 0, 0 } }, { "reduce_min", { 0, 0 } }, { "reduce_max", { 0, 0 } }, { "min", { 1, 0 } }, { "max", { 1, 0 } },
+        { "abs", { 0, 0 } }, { "sqrt", { 0, 1 } }, { "floor", { 0, 1 } }, { "ceil", { 0, 1 } }, { "round", { 0, 1 } },
+        { "fma", { 2, 1 } }, { "any", { 0, 2 } }, { "all", { 0, 2 } }, { "select", { 2, 2 } },
+        { "store", { 2, 3 } }, { "with", { 2, 3 } },
+    };
+    auto it = methods.find(name);
+    if (it == methods.end()) {
+        analyzeArgs(call, call.args.get(), nullptr);
+        std::vector<std::string> names;
+        for (const auto& kv : methods) names.push_back(kv.first);
+        const std::string sug = bestSuggestion(name, names);
+        if (!sug.empty()) {
+            reportErrorWithFixIt(*call.method, "语义分析", tname + " 没有方法：" + name + "（您是否想写 '" + sug + "'？）", sug);
+        } else {
+            reportError(*call.method, tname + " 没有方法：" + name);
+        }
+        return;
+    }
+    const Shape shape = it->second;
+    if (name == "with") {
+        std::vector<TypeInfo> types{ i64Type, elem };
+        analyzeArgs(call, call.args.get(), n == 2 ? &types : nullptr);
+    } else {
+        analyzeArgs(call, call.args.get(), nullptr);
+    }
+    if (n != shape.args) {
+        reportError(call, tname + "." + name + "() 需要 " + std::to_string(shape.args) + " 个参数，实际为 " + std::to_string(n) + " 个");
+        return;
+    }
+    if (shape.kind == 0 && mask) { reportError(call, "掩码 " + tname + " 没有 ." + name + "()"); return; }
+    if (shape.kind == 1 && !flt) { reportError(call, "." + name + "() 只用于浮点 simd，" + tname + " 不是"); return; }
+    if (shape.kind == 2 && !mask) { reportError(call, "." + name + "() 只用于掩码 simd<bool, N>，" + tname + " 不是"); return; }
+    const auto arg = [&](size_t i) { return call.args->args[i].get(); };
+    if (name == "min" || name == "max" || name == "fma") {
+        for (size_t i = 0; i < n; ++i) {
+            if (const std::string why = simdOperandProblem("+", type, evaluateExprType(arg(i))); !why.empty()) reportError(*arg(i), why);
+        }
+    } else if (name == "store") {
+        const std::string why = simdMemoryProblem(type, evaluateExprType(arg(0)), true);
+        if (!why.empty()) reportError(*arg(0), why);
+        expectType(call, i64Type, arg(1));
+    } else if (name == "select") {
+        const TypeInfo a = evaluateExprType(arg(0)), b = evaluateExprType(arg(1));
+        const TypeInfo& v = isSimdType(a) ? a : b;
+        if (!isSimdType(v)) {
+            reportError(call, ".select(a, b) 至少有一个参数要是 simd，这样才能确定结果的类型");
+        } else if (v.lanes != type.lanes) {
+            reportError(call, tname + " 有 " + std::to_string(type.lanes) + " 个通道，" + describeType(v) + " 有 "
+                              + std::to_string(v.lanes) + " 个");
+        } else if (const std::string why = simdOperandProblem("+", a, b); !why.empty()) {
+            reportError(call, why);
+        }
+    }
+}
+
+// ===== 并行函数体的检查 =====
+
+bool SemanticAnalyzer::outsideParallel(Scope* declScope) const
+{
+    for (Scope* walk = declScope; walk; walk = walk->getParent()) {
+        if (walk == parallelFrames.back().scope) return false;
+    }
+    return true;
+}
+
+// v[i] 读和 v.len()：外部容器在并行代码里允许的用法
+void SemanticAnalyzer::parallelRead(const Expr* target)
+{
+    if (parallelFrames.empty()) return;
+    auto* id = dynamic_cast<const IdentExpr*>(target);
+    if (!id || !id->symbol) return;
+    auto it = parallelFrames.back().uses.find(id->symbol);
+    if (it != parallelFrames.back().uses.end()) it->second.second++;
+}
+
+void SemanticAnalyzer::finishParallel(const ParallelFrame& frame)
+{
+    for (const auto& [symbol, count] : frame.uses) {
+        const TypeInfo type = typeInfoFromSymbol(symbol);
+        const bool vec = type.kind == SymbolKind::Vector && type.pointerLevel == 0 && !type.typeParams.empty();
+        const bool arr = type.kind == SymbolKind::Array && type.pointerLevel == 0;
+        if (vec || arr) {
+            const TypeInfo elem = vec ? type.typeParams[0] : arrayElemType(type);
+            std::string why;
+            if (!isShareable(elem, why)) {
+                reportError(*frame.node, "并行执行的代码不能使用外部的 " + symbol->name + "（" + describeType(type)
+                                         + "）：它的元素不能在线程间共享：" + why);
+            } else if (count.second < count.first) {
+                reportError(*frame.node, "外部的 " + symbol->name + " 在并行执行的代码里只能用 " + symbol->name + "[i] 读和 "
+                                         + symbol->name + ".len()；要写入，请用 std.parallel_chunks 分给每一块的 span");
+            }
+            continue;
+        }
+        std::string why;
+        if (!isShareable(type, why)) {
+            reportError(*frame.node, "并行执行的代码不能使用外部的 " + symbol->name + "（" + describeType(type) + "）：" + why);
+        }
+    }
 }

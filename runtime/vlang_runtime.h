@@ -168,6 +168,7 @@ void*   vlang_after(int64_t ms);                       /* channel<bool>: true on
 
 void    vlang_thread_pool_init(void);
 void    vlang_thread_spawn(void (*fn)(void*), void* arg);
+void    vlang_parallel_for(int32_t lo, int32_t hi, int32_t grain, void* body); /* std.parallel_for */
 void    vlang_thread_pool_shutdown(void);
 
 /* ===== Networking ===== */

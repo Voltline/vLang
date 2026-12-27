@@ -1,0 +1,51 @@
+// simd<T, N>：构造、运算、比较与掩码、方法、load/store、通道
+struct Particle {
+    let pos: simd<f32, 4>;
+    let id: int;
+}
+
+func scale(v: simd<f32, 4>, k: f32) -> simd<f32, 4> { return v * k; }
+
+func main() {
+    let a = simd<f32, 4>(1.0, 2.0, 3.0, 4.0);
+    let b = simd<f32, 4>.splat(0.5);
+    let c = a * b + 1.0;
+    println(c[0], c[1], c[2], c[3]);
+    println((a - 2.0 * b).sum(), a.reduce_max(), a.reduce_min());
+
+    let m = a > 2.0;
+    println(m.any(), m.all(), m[0], m[3]);
+    let picked = m.select(a, 0.0);
+    println(picked[0], picked[2], picked[3]);
+    let both = (a >= 2.0) & (a < 4.0);
+    println(both[0], both[1], both[2], both[3]);
+
+    let src: vector<f32> = [1.0, 4.0, 9.0, 16.0, 25.0, 36.0, 49.0, 64.0];
+    let dst = vector<f32>(8, 0.0);
+    for (let i = 0; i < 8; i += 4) {
+        let v = simd<f32, 4>.load(src.span(), i);
+        v.sqrt().store(dst.span(), i);
+    }
+    println(dst[0], dst[3], dst[7]);
+
+    let i = simd<i32, 8>(1, -2, 3, -4, 5, -6, 7, -8);
+    let j = i.abs() << 1;
+    println(j[1], j[7], (i / 2)[3], (i % 3)[1], (i >> 1)[1]);
+    let u = simd<u8, 16>.splat(250);
+    let w = u + simd<u8, 16>.splat(10);   // 回绕
+    println(w[0], u.max(simd<u8, 16>.splat(255))[5]);
+
+    let f = simd<f32, 4>.from(simd<i32, 4>(1, 2, 3, -4));
+    let back = simd<i32, 4>.from(f * 1.5);
+    println(f[3], back[0], back[3]);
+
+    let p = Particle(pos: scale(a, 2.0), id: 7);
+    let moved = p.pos.with(1, 0.0);
+    println(p.pos[1], moved[1], p.id);
+    let n = -a;
+    println(n[0], a.fma(b, b)[1], (a / 0.0)[0] > 1.0e30);
+    let lanes: vector<simd<f32, 4>> = [];
+    lanes.push(a);
+    lanes.push(b);
+    println(lanes[1][2], (lanes[0] + lanes[1]).sum());
+}

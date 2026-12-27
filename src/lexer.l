@@ -35,7 +35,7 @@ static int builtinGeneric(const char* text)
     static const std::unordered_map<std::string, int> tokens{
         { "vector", VECTOR }, { "map", MAP }, { "deque", DEQUE }, { "queue", QUEUE },
         { "channel", CHANNEL }, { "span", SPAN_KW }, { "rawptr", RAWPTR_KW },
-        { "atomic", SYNC_KW }, { "mutex", SYNC_KW }, { "rwlock", SYNC_KW },
+        { "atomic", SYNC_KW }, { "mutex", SYNC_KW }, { "rwlock", SYNC_KW }, { "simd", SIMD_KW },
     };
     auto it = tokens.find(text);
     if (it == tokens.end()) return 0;
@@ -177,7 +177,7 @@ ident {letter}({letter}|[0-9])*
 "invoke"  { updateLocationAndColumn(); return INVOKE; }
     /* 内建的泛型类型名不是关键字：只有后面跟着类型实参时（vector<int>）才是类型，
        否则是普通名字（变量、字段、方法 map、span、queue 等）。不带类型参数的 mutex、condvar 等在语义分析中识别 */
-("vector"|"map"|"deque"|"queue"|"channel"|"span"|"rawptr"|"atomic"|"mutex"|"rwlock")/[ \t]*"<"[A-Za-z0-9_ \t,.:\[\]<>()\-]*">" {
+("vector"|"map"|"deque"|"queue"|"channel"|"span"|"rawptr"|"atomic"|"mutex"|"rwlock"|"simd")/[ \t]*"<"[A-Za-z0-9_ \t,.:\[\]<>()\-]*">" {
                 updateLocationAndColumn();
                 genericPending = true;
                 return builtinGeneric(yytext);
@@ -335,7 +335,15 @@ f\"         { updateLocationAndColumn(); BEGIN(FSTRING); return FSTR_BEGIN; }
                 yylval.ident = new std::string{ yytext };
                 return GENERIC_IDENT;
             }
-{ident}     { updateLocationAndColumn(); if (!strcmp(yytext, "error") || !strcmp(yytext, "parse_int") || !strcmp(yytext, "readln")) usesPrelude = true; yylval.ident = new std::string{ yytext }; return IDENT; }
+{ident}     {
+                updateLocationAndColumn();
+                if (!strcmp(yytext, "error") || !strcmp(yytext, "parse_int") || !strcmp(yytext, "readln")
+                    || !strcmp(yytext, "parallel_chunks") || !strcmp(yytext, "parallel_reduce")) {
+                    usesPrelude = true;
+                }
+                yylval.ident = new std::string{ yytext };
+                return IDENT;
+            }
 
 "&&"        { updateLocationAndColumn(); return AND; }
 "||"        { updateLocationAndColumn(); return OR; }

@@ -52,7 +52,7 @@ test: all
 	./test.sh
 
 # AST 拆分后的目标文件
-AST_OBJS = codegen_utils.o debuginfo.o testrunner.o incremental.o lsp.o ast_node.o ast_class.o ast_func.o ast_stmt.o ast_expr.o ast_string.o ast_reflect.o ast_spawn.o
+AST_OBJS = codegen_utils.o debuginfo.o testrunner.o incremental.o lsp.o ast_node.o ast_class.o ast_func.o ast_stmt.o ast_expr.o ast_string.o ast_reflect.o ast_spawn.o simd.o
 # 每个目标都依赖全部头文件：结构体布局变化时必须全部重编（例如 SemanticAnalyzer 在 main.cpp 中构造）
 AST_HEADERS = $(wildcard $(INCDIR)/*.h)
 
@@ -120,6 +120,9 @@ ast_reflect.o: $(SRCDIR)/ast_reflect.cpp $(AST_HEADERS)
 
 ast_spawn.o: $(SRCDIR)/ast_spawn.cpp $(AST_HEADERS)
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/ast_spawn.cpp
+
+simd.o: $(SRCDIR)/simd.cpp $(AST_HEADERS)
+	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/simd.cpp
 
 # 其他模块编译
 symbol.o: $(SRCDIR)/symbol.cpp $(AST_HEADERS) $(INCDIR)/symbol.h

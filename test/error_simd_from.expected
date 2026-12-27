@@ -1,0 +1,1 @@
+simd<float, 4>.from() 需要通道数同为 4 的 simd，实际为 simd<int, 8>

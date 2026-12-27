@@ -1,0 +1,1 @@
+func main() { let a = simd<f32, 4>.from(simd<i32, 8>.splat(1)); }

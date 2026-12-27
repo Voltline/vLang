@@ -48,6 +48,19 @@ private:
     ReturnKind returnKind = ReturnKind::None;
     TypeInfo returnType; // 当前函数的返回类型，仅 ReturnKind::Value 时有意义
     std::vector<CaptureFrame> captureFrames;
+    // std.parallel_for / parallel_chunks / parallel_reduce 的函数体：会在多个线程上同时执行。
+    // uses 记录用到的外部变量：(用到的次数, 其中 v[i] 读与 v.len() 的次数)
+    struct ParallelFrame {
+        Scope* scope;
+        const ASTNode* node;
+        std::map<SymbolInfo*, std::pair<int, int>> uses;
+    };
+    std::vector<ParallelFrame> parallelFrames;
+    const LambdaExpr* parallelLambda = nullptr; // 下一个要分析的并行函数体
+    bool parallelPending = false;
+    bool outsideParallel(Scope* declScope) const;
+    void parallelRead(const Expr* target);
+    void finishParallel(const ParallelFrame& frame);
     std::vector<CallSite> callSites;
     std::vector<FunctionUse> functionUses;
     std::unordered_map<SymbolInfo*, Scope*> capturedFrom; // 被捕获符号的声明作用域
@@ -93,6 +106,9 @@ private:
     const FieldDecl* findFieldDecl(const std::string& className, const std::string& name, std::string* owner = nullptr);
     void checkReadonlyField(Expr& target);
     void analyzeSyncMethod(MethodCallExpr& call, const TypeInfo& type);
+    void analyzeSimdExpr(SimdExpr& expr);
+    void analyzeSimdMethod(MethodCallExpr& call, const TypeInfo& type);
+    void checkScalarCondition(const BoolExpr& condition);
     bool isShareable(const TypeInfo& type, std::string& why);
     bool isShareableClass(const std::string& className, std::string& why);
     bool containsMutableContainer(const TypeInfo& type, std::string& found);

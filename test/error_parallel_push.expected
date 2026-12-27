@@ -1,0 +1,1 @@
+外部的 v 在并行执行的代码里只能用 v[i] 读和 v.len()；要写入，请用 std.parallel_chunks 分给每一块的 span

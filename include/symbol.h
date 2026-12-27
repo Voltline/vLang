@@ -32,10 +32,11 @@ enum class SymbolKind {
     Program,
     Invalid,
     TypeAlias,  // 泛型实例里的类型参数，returnType 为代入的类型
+    Simd,       // simd<T, N>：N 个 T 的定长向量，按值存放；typeParams[0] 为 T，lanes 为 N
 };
 
 const char* const SymbolName[] {
-    "Int", "Float", "String", "Enum", "Array", "Pointer", "Class", "Vector", "Map", "Deque", "Queue", "Channel", "Weak", "Span", "RawPtr", "Sync", "Function", "Program", "Invalid", "TypeAlias"
+    "Int", "Float", "String", "Enum", "Array", "Pointer", "Class", "Vector", "Map", "Deque", "Queue", "Channel", "Weak", "Span", "RawPtr", "Sync", "Function", "Program", "Invalid", "TypeAlias", "Simd"
 };
 
 struct TypeInfo
@@ -47,6 +48,7 @@ struct TypeInfo
     std::string className; // 类名（仅用于类/类指针类型）
     std::vector<TypeInfo> typeParams; // 泛型参数（vector<int> → [Int], map<string,int> → [String, Int]）
     int channelCapacity = 0; // channel 缓冲区容量（0 = 无缓冲，同步 rendezvous）
+    int lanes = 0;           // simd<T, N> 的通道数 N
     int intBits = 32;        // 整数位宽：1=bool, 8=i8/u8/byte, 16=i16/u16, 32=i32/u32/int, 64=i64/u64/isize/usize
     bool isUnsigned = false; // 是否为无符号整数（bool, byte/u8, u16, u32, u64, usize）
     int floatBits = 32;      // 浮点位宽：32=float/f32, 64=f64
@@ -87,6 +89,7 @@ struct SymbolInfo
     bool isAssigned = false;            // 声明之后是否被重新赋值（参数据此决定是否需要私有副本）
     bool escapes = false;               // 是否被取地址或被嵌套函数按引用捕获
     std::vector<TypeInfo> typeParams;   // 泛型参数（Vector/Map）
+    int lanes = 0;                      // simd<T, N> 的 N
     // 类专用信息
     std::vector<std::pair<std::string, TypeInfo>> classFields; // 记录字段布局
     std::unordered_map<std::string, std::vector<TypeInfo>> methodParamTypes; // 方法参数类型

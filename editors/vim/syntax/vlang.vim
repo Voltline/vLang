@@ -15,7 +15,7 @@ syn keyword vlangKeyword      func let import extern export extends implements o
 syn keyword vlangStorage      pub const readonly
 syn keyword vlangStructure    class struct union enum interface nextgroup=vlangTypeName skipwhite
 syn keyword vlangType         int i8 i16 i32 i64 isize u8 u16 u32 u64 usize bool byte void float f32 f64 string
-syn keyword vlangContainer    vector map deque queue channel span rawptr atomic mutex rwlock condvar once cancel_token
+syn keyword vlangContainer    vector map deque queue channel span rawptr atomic mutex rwlock condvar once cancel_token simd
 syn keyword vlangBoolean      true false
 syn keyword vlangConstant     nil
 syn keyword vlangSelf         this super

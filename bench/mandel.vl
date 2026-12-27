@@ -1,0 +1,94 @@
+// Mandelbrot 迭代次数：标量、simd<f32, 8>、simd 加 std.parallel_for 三种写法
+import std;
+
+const W = 1024;
+const H = 768;
+const LIMIT = 200;
+
+func scalar_rows(out: span<int>, y0: int, y1: int) {
+    for (let y = y0; y < y1; y += 1) {
+        let ci = f32(y) * 2.4 / f32(H) - 1.2;
+        for (let x = 0; x < W; x += 1) {
+            let cr = f32(x) * 3.2 / f32(W) - 2.2;
+            let zr: f32 = 0.0;
+            let zi: f32 = 0.0;
+            let n = 0;
+            while (n < LIMIT && zr * zr + zi * zi <= 4.0) {
+                let t = zr * zr - zi * zi + cr;
+                zi = 2.0 * zr * zi + ci;
+                zr = t;
+                n += 1;
+            }
+            out[y * W + x] = n;
+        }
+    }
+}
+
+func simd_rows(out: span<int>, y0: int, y1: int) {
+    let lane = simd<f32, 8>(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0);
+    for (let y = y0; y < y1; y += 1) {
+        let ci = simd<f32, 8>.splat(f32(y) * 2.4 / f32(H) - 1.2);
+        for (let x = 0; x < W; x += 8) {
+            let cr = (lane + f32(x)) * (3.2 / f32(W)) - 2.2;
+            let zr = simd<f32, 8>.splat(0.0);
+            let zi = simd<f32, 8>.splat(0.0);
+            let n = simd<i32, 8>.splat(0);
+            let k = 0;
+            while (k < LIMIT) {
+                let inside = zr * zr + zi * zi <= 4.0;
+                if (!inside.any()) { break; }
+                n = n + inside.select(simd<i32, 8>.splat(1), 0);
+                let t = zr * zr - zi * zi + cr;
+                zi = 2.0 * zr * zi + ci;
+                zr = t;
+                k += 1;
+            }
+            n.store(out, y * W + x);
+        }
+    }
+}
+
+func checksum(v: vector<int>) -> i64 {
+    let s: i64 = 0;
+    for (let i = 0; i < v.len(); i += 1) { s += i64(v[i]); }
+    return s;
+}
+
+func main() {
+    let a = vector<int>(W * H, 0);
+    let b = vector<int>(W * H, 0);
+    let c = vector<int>(W * H, 0);
+    let t0 = std.clock_ms();
+    scalar_rows(a.span(), 0, H);
+    let t1 = std.clock_ms();
+    simd_rows(b.span(), 0, H);
+    let t2 = std.clock_ms();
+    std.parallel_chunks(c.span(), W * 16) func(rows: span<int>, start: int) {
+        // 每块 16 行；块内的下标从 0 开始
+        let y0 = start / W;
+        let lane = simd<f32, 8>(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0);
+        for (let y = y0; y < y0 + rows.len() / W; y += 1) {
+            let ci = simd<f32, 8>.splat(f32(y) * 2.4 / f32(H) - 1.2);
+            for (let x = 0; x < W; x += 8) {
+                let cr = (lane + f32(x)) * (3.2 / f32(W)) - 2.2;
+                let zr = simd<f32, 8>.splat(0.0);
+                let zi = simd<f32, 8>.splat(0.0);
+                let n = simd<i32, 8>.splat(0);
+                let k = 0;
+                while (k < LIMIT) {
+                    let inside = zr * zr + zi * zi <= 4.0;
+                    if (!inside.any()) { break; }
+                    n = n + inside.select(simd<i32, 8>.splat(1), 0);
+                    let t = zr * zr - zi * zi + cr;
+                    zi = 2.0 * zr * zi + ci;
+                    zr = t;
+                    k += 1;
+                }
+                n.store(rows, (y - y0) * W + x);
+            }
+        }
+    };
+    let t3 = std.clock_ms();
+    println(f"scalar {t1 - t0:.0f} ms, simd<f32, 8> {t2 - t1:.0f} ms, simd + parallel_chunks {t3 - t2:.0f} ms");
+    println(f"checksums {checksum(a)} {checksum(b)} {checksum(c)}");
+}

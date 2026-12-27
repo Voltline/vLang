@@ -156,6 +156,7 @@
 { "vlang_after", 'p', "l" },
 { "vlang_thread_pool_init", 'v', "" },
 { "vlang_thread_spawn", 'v', "pp" },
+{ "vlang_parallel_for", 'v', "iiip" },
 { "vlang_thread_pool_shutdown", 'v', "" },
 { "vlang_net_tcp_listen", 'i', "i" },
 { "vlang_net_tcp_accept", 'i', "i" },

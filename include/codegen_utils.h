@@ -132,6 +132,24 @@ TypeInfo rawPtrElemType(const TypeInfo& type);
 bool isStringType(const TypeInfo& type);
 bool isContainerType(const TypeInfo& type);
 bool isSyncType(const TypeInfo& type);
+
+// ===== simd<T, N>（src/simd.cpp） =====
+bool isSimdType(const TypeInfo& type);
+TypeInfo simdElemType(const TypeInfo& type);
+TypeInfo makeSimdType(const TypeInfo& elem, int lanes);
+TypeInfo simdMaskType(int lanes);
+llvm::Type* simdLLVMType(const TypeInfo& type, llvm::LLVMContext& ctx);
+std::string simdTypeProblem(const TypeInfo& type);
+TypeInfo simdResultType(const TypeInfo& lhs, const TypeInfo& rhs);
+TypeInfo simdMethodType(const MethodCallExpr& call, const TypeInfo& type);
+std::string simdOperandProblem(const std::string& op, const TypeInfo& lhs, const TypeInfo& rhs);
+llvm::Value* emitSimdBinary(const ASTNode& node, char op, llvm::Value* lhs, llvm::Value* rhs,
+                            const TypeInfo& lhsType, const TypeInfo& rhsType, CodeGenContext& ctx);
+llvm::Value* emitSimdCompare(const ASTNode& node, const std::string& op, llvm::Value* lhs, llvm::Value* rhs,
+                             const TypeInfo& lhsType, const TypeInfo& rhsType, CodeGenContext& ctx);
+llvm::Value* emitSimdUnary(const ASTNode& node, char op, llvm::Value* value, const TypeInfo& type, CodeGenContext& ctx);
+llvm::Value* emitSimdLane(const ASTNode& node, llvm::Value* vec, const TypeInfo& type, const Expr* index, CodeGenContext& ctx);
+llvm::Value* emitSimdMethod(const MethodCallExpr& call, const TypeInfo& type, CodeGenContext& ctx);
 // 接口类型的值是对象引用；类（含父类）声明了 implements 才实现接口
 bool isInterfaceType(const TypeInfo& type);
 llvm::Constant* interfaceId(const std::string& iface, CodeGenContext& ctx);

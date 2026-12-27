@@ -193,7 +193,60 @@ initialized once
 count 3
 ```
 
-## 9.6 原子类型
+## 9.6 数据并行
+
+`std.parallel_for`、`std.parallel_chunks` 和 `std.parallel_reduce` 把一段下标切成块，在 spawn 用的线程池上同时执行，所有块做完才返回。调用方也参与执行，所以在线程池很忙时、或者嵌套使用时，也不会卡住。
+
+| 函数 | 说明 |
+|---|---|
+| `std.parallel_for(lo, hi, grain) func(a: int, b: int) { ... }` | 对 `[lo, hi)` 的每一块 `[a, b)` 调用一次，块长为 grain（最后一块可能更短） |
+| `std.parallel_chunks(out, grain) func(chunk: span<T>, start: int) { ... }` | 把 `out: span<T>` 切成块，每块拿到自己的 `chunk` 和它在 `out` 中的起点 |
+| `std.parallel_reduce(lo, hi, grain, init, combine) func(a: int, b: int) -> T { ... }` | 每块算出一个 T，再从 init 起按块的顺序用 combine 合并，结果与线程数无关 |
+
+函数体会在几个线程上同时运行，所以编译器检查它对外部变量的使用：
+
+- 不能给外部的变量、外部对象的字段或外部容器的元素赋值。结果写进 `parallel_chunks` 分给这一块的 `chunk`，或者由 `parallel_reduce` 汇总。
+- 外部的 `vector` 和定长数组只能用 `v[i]` 读、`v.len()` 取长度和 `simd<T, N>.load(v, i)` 读入；元素必须可以共享（见 [9.2](#92-可共享类型)）。
+- 其他外部的值必须可以共享，和 `spawn` 捕获的值一样。
+
+`unsafe` 块中的调用不做这些检查。
+
+```vlang
+import std;
+
+func main() {
+    let n = 1000;
+    let src = vector<f32>(n, 0.0);
+    for (let i = 0; i < n; i += 1) { src[i] = f32(i); }
+    let doubled = vector<f32>(n, 0.0);
+    std.parallel_chunks(doubled.span(), 128) func(chunk: span<f32>, start: int) {
+        for (let i = 0; i < chunk.len(); i += 1) { chunk[i] = src[start + i] * 2.0; }
+    };
+    let total = std.parallel_reduce(0, n, 100, f64(0.0), func(a: f64, b: f64) -> f64 { return a + b; }) func(a: int, b: int) -> f64 {
+        let s: f64 = 0.0;
+        for (let i = a; i < b; i += 1) { s += f64(doubled[i]); }
+        return s;
+    };
+    println(doubled[999], total);
+}
+```
+```text
+1998.000000 999000.000000
+```
+
+```vlang error
+import std;
+
+func main() {
+    let count = 0;
+    std.parallel_for(0, 100, 10) func(a: int, b: int) { count += b - a; };
+}
+```
+```text
+并行执行的代码不能修改外部的 count
+```
+
+## 9.7 原子类型
 
 `atomic<T>`（T 为整数或 `bool`）提供不需要加锁的读写：
 

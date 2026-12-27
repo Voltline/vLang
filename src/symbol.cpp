@@ -26,6 +26,7 @@ SymbolInfo::SymbolInfo(const std::string& name, const TypeInfo& type)
         dimensions = type.dims; // 保存维度信息
     }
     typeParams = type.typeParams; // 容器的元素类型 / 函数值的签名
+    lanes = type.lanes;
 }
 
 SymbolInfo::SymbolInfo(const std::string& name, const Func& func)

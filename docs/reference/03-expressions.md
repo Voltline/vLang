@@ -157,4 +157,4 @@ nonzero is true
 
 ## 3.7 编译期查询与反射
 
-`sizeof(T)`、`alignof(T)`、`offsetof(T, f)` 是编译期常量，见 [2.9 布局查询](02-types.md#29-布局查询)。`typename(x)`、`fieldcount(x)` 等反射表达式见 [6.8 运行时反射](06-user-types.md#68-运行时反射)。
+`sizeof(T)`、`alignof(T)`、`offsetof(T, f)` 是编译期常量，见 [2.9 布局查询](02-types.md#210-布局查询)。`typename(x)`、`fieldcount(x)` 等反射表达式见 [6.8 运行时反射](06-user-types.md#68-运行时反射)。

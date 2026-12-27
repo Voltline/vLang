@@ -481,7 +481,7 @@ const char* const kKeywords[] = { "func", "let", "const", "readonly", "pub", "im
                                   "defer", "try", "spawn", "new", "delete", "weak", "this", "super", "nil", "true",
                                   "false", "unsafe", "extern", "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32",
                                   "u64", "isize", "usize", "bool", "byte", "float", "f32", "f64", "string", "void",
-                                  "vector", "map", "deque", "queue", "channel", "span", "println", "print", "eprintln" };
+                                  "vector", "map", "deque", "queue", "channel", "span", "simd", "println", "print", "eprintln" };
 
 // 补全：targetLine/targetCol（从 1 开始，按字节）是点号前的名字；为 0 时补全关键字与顶层名字
 std::string completionItems(const std::string& path, const std::vector<fs::path>& includeDirs, int targetLine, int targetCol)

@@ -1,0 +1,1 @@
+simd 的元素只能是整数、浮点数或 bool，不能是 string

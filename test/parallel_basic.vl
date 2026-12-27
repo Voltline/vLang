@@ -1,0 +1,35 @@
+// std.parallel_for / parallel_chunks / parallel_reduce
+import std;
+
+func main() {
+    let n = 100000;
+    let src = vector<f32>(n, 0.0);
+    for (let i = 0; i < n; i += 1) { src[i] = f32(i % 100); }
+    let dst = vector<f32>(n, 0.0);
+    std.parallel_chunks(dst.span(), 4096) func(chunk: span<f32>, start: int) {
+        for (let i = 0; i < chunk.len(); i += 1) { chunk[i] = src[start + i] * 2.0; }
+    };
+    println(dst[0], dst[99], dst[n - 1]);
+
+    let total = std.parallel_reduce(0, n, 1000, f64(0.0), func(a: f64, b: f64) -> f64 { return a + b; }) func(lo: int, hi: int) -> f64 {
+        let s: f64 = 0.0;
+        for (let i = lo; i < hi; i += 1) { s += f64(src[i]); }
+        return s;
+    };
+    println(total);
+
+    // simd 与并行一起：每块用 simd<f32, 8> 求和
+    let sum8 = std.parallel_reduce(0, n / 8, 64, 0.0, func(a: f32, b: f32) -> f32 { return a + b; }) func(lo: int, hi: int) -> f32 {
+        let acc = simd<f32, 8>.splat(0.0);
+        for (let i = lo; i < hi; i += 1) { acc = acc + simd<f32, 8>.load(src, i * 8); }
+        return acc.sum();
+    };
+    println(sum8);
+
+    let marks = vector<int>(64, 0);
+    std.parallel_chunks(marks.span(), 1) func(one: span<int>, at: int) { one[0] = at * at; };
+    println(marks[7], marks[63]);
+    let calls = std.parallel_reduce(0, 10, 3, 0, func(a: int, b: int) -> int { return a * 10 + b; }) func(lo: int, hi: int) -> int { return hi - lo; };
+    println(calls);
+    std.parallel_for(0, 0, 8) func(a: int, b: int) { println("never"); };
+}

@@ -1,0 +1,6 @@
+import std;
+class Counter { let n: int; }
+func main() {
+    let c = new Counter();
+    std.parallel_for(0, 10, 1) func(a: int, b: int) { println(c.n); };
+}

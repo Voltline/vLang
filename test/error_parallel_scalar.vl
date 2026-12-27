@@ -1,0 +1,5 @@
+import std;
+func main() {
+    let total = 0;
+    std.parallel_for(0, 10, 1) func(a: int, b: int) { total += a; };
+}

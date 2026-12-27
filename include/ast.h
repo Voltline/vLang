@@ -1124,6 +1124,17 @@ struct ContainerInitExpr: public Expr
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 
+// simd<T, N>(...) 逐通道构造，或 simd<T, N>.splat(x) / .load(s, i) / .from(v)
+struct SimdExpr: public Expr
+{
+    TypeInfo type;
+    std::string op;     // "" 为逐通道构造
+    std::unique_ptr<ArgList> args;
+    SimdExpr(TypeInfo type, std::string op, std::unique_ptr<ArgList> args);
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
 // readln 内建函数节点（从 stdin 读取一行，返回字符串）
 struct ReadlnExpr: public Expr
 {

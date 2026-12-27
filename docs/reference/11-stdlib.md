@@ -65,7 +65,7 @@ class error {
 
 ### 布局查询与反射
 
-`sizeof(T)`、`alignof(T)`、`offsetof(T, 字段)` 是编译期常量，见 [2.9 布局查询](02-types.md#29-布局查询)。`typename`、`fieldcount`、`fieldname`、`methodcount`、`methodname`、`invoke` 见 [6.8 运行时反射](06-user-types.md#68-运行时反射)。`addr_of(x)` 见 [10.2 裸指针](10-unsafe-ffi.md#102-裸指针-rawptrt)。
+`sizeof(T)`、`alignof(T)`、`offsetof(T, 字段)` 是编译期常量，见 [2.9 布局查询](02-types.md#210-布局查询)。`typename`、`fieldcount`、`fieldname`、`methodcount`、`methodname`、`invoke` 见 [6.8 运行时反射](06-user-types.md#68-运行时反射)。`addr_of(x)` 见 [10.2 裸指针](10-unsafe-ffi.md#102-裸指针-rawptrt)。
 
 ## 11.2 类型转换
 

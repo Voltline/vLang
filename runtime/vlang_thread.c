@@ -348,3 +348,82 @@ void vlang_thread_pool_shutdown(void) {
     free(pool);
     pool = NULL;
 }
+
+/* ===== std.parallel_for：把 [lo, hi) 按 grain 切块，调用方和线程池一起做 =====
+ *
+ * body 是 vLang 的函数值 func(int, int)：载荷第一个字段是代码地址，调用为 code(body, a, b)（ABI v1 第 6 节）。
+ * 调用方也领块来做，所以线程池忙（或在嵌套的 parallel_for 里）时也不会卡住；所有块做完才返回。
+ * 帮手任务可能在全部做完之后才开始运行：它只看一眼 next 就退出，共享状态由引用计数在最后释放。 */
+typedef struct ParallelRun {
+    void (*code)(void*, int32_t, int32_t);
+    void*   body;
+    int64_t lo, hi, grain, chunks;
+    int64_t next;  /* 下一个要领的块（原子） */
+    int64_t done;  /* 做完的块数（原子） */
+    int     refs;  /* 调用方 + 帮手任务（原子） */
+    pthread_mutex_t mutex;
+    pthread_cond_t  finished;
+} ParallelRun;
+
+static void parallel_release(ParallelRun* run) {
+    if (__atomic_sub_fetch(&run->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        pthread_mutex_destroy(&run->mutex);
+        pthread_cond_destroy(&run->finished);
+        free(run);
+    }
+}
+
+static void parallel_work(ParallelRun* run) {
+    for (;;) {
+        int64_t k = __atomic_fetch_add(&run->next, 1, __ATOMIC_ACQ_REL);
+        if (k >= run->chunks) return;
+        int64_t a = run->lo + k * run->grain;
+        int64_t b = a + run->grain < run->hi ? a + run->grain : run->hi;
+        run->code(run->body, (int32_t)a, (int32_t)b);
+        if (__atomic_add_fetch(&run->done, 1, __ATOMIC_ACQ_REL) == run->chunks) {
+            pthread_mutex_lock(&run->mutex);
+            pthread_cond_broadcast(&run->finished);
+            pthread_mutex_unlock(&run->mutex);
+        }
+    }
+}
+
+static void parallel_helper(void* arg) {
+    parallel_work((ParallelRun*)arg);
+    parallel_release((ParallelRun*)arg);
+}
+
+void vlang_parallel_for(int32_t lo, int32_t hi, int32_t grain, void* body) {
+    if (hi <= lo || !body) return;
+    if (grain < 1) grain = 1;
+    void (*code)(void*, int32_t, int32_t) = *(void (**)(void*, int32_t, int32_t))body;
+    const int64_t chunks = ((int64_t)hi - lo + grain - 1) / grain;
+    if (chunks == 1) {
+        code(body, lo, hi);
+        return;
+    }
+    if (!pool) vlang_thread_pool_init();
+    int64_t helpers = chunks - 1;
+    if (helpers > pool->max_running - 1) helpers = pool->max_running - 1;
+    ParallelRun* run = (ParallelRun*)calloc(1, sizeof(ParallelRun));
+    run->code = code;
+    run->body = body;
+    run->lo = lo;
+    run->hi = hi;
+    run->grain = grain;
+    run->chunks = chunks;
+    run->refs = (int)helpers + 1;
+    pthread_mutex_init(&run->mutex, NULL);
+    pthread_cond_init(&run->finished, NULL);
+    for (int64_t i = 0; i < helpers; ++i) vlang_thread_spawn(parallel_helper, run);
+    parallel_work(run);
+    if (__atomic_load_n(&run->done, __ATOMIC_ACQUIRE) < chunks) {
+        /* 等其他线程手上的块：算作阻塞，线程池可以补线程 */
+        if (vlang_block_begin_hook) vlang_block_begin_hook();
+        pthread_mutex_lock(&run->mutex);
+        while (__atomic_load_n(&run->done, __ATOMIC_ACQUIRE) < chunks) pthread_cond_wait(&run->finished, &run->mutex);
+        pthread_mutex_unlock(&run->mutex);
+        if (vlang_block_end_hook) vlang_block_end_hook();
+    }
+    parallel_release(run);
+}
