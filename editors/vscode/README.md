@@ -8,7 +8,7 @@ Highlighting for vLang (`.vl`) and the Vitra Shader Language (`.vsl`), snippets,
 ./install.sh
 ```
 
-This runs `npm install` and links this folder into `~/.vscode/extensions`. Restart VS Code. If `vlangc` is not on `PATH`, set `vlang.compilerPath`.
+This packages the folder with its runtime dependencies as `vlang-<version>.vsix` and installs it with `code --install-extension` (the `code` command must be on `PATH`). Run it again after pulling changes, then reload the VS Code window. If `vlangc` is not on `PATH`, set `vlang.compilerPath`.
 
 ## Settings
 

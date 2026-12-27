@@ -174,7 +174,7 @@ vOS ships it with its built-in Vim.
 
 ```sh
 cd editors/vscode
-./install.sh            # npm install, then link the folder into ~/.vscode/extensions
+./install.sh            # package a .vsix and install it with `code --install-extension`
 ```
 
 Then set `vlang.compilerPath` to your `vlangc` if it is not on `PATH`. `vlang.includePaths` adds module directories; the workspace folders are always searched. `npm test` in that directory checks the grammar against every program in `test/` and the extension against a stand-in for the VS Code API.
