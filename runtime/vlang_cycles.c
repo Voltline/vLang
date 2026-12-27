@@ -252,14 +252,23 @@ void vlang_memory_stats(void) {
 
 /* ===== Hosted setup: segregated TLS slab cache + malloc, panic output, collector ===== */
 
-#define SLAB_CLASSES  8
+/* Small objects (up to SLAB_MAX_SIZE bytes, in 16-byte classes) are cut from 64 KiB chunks and
+ * never given back to malloc: a freed one goes on its thread's list for that class, and the next
+ * allocation of the class takes it. Lists longer than SLAB_CAP move a batch of SLAB_BATCH to a
+ * shared pool, where threads short of objects look before cutting a new chunk; a thread that
+ * exits leaves its lists there. A program that frees a large structure therefore allocates the
+ * next one without calling malloc at all (bench/trees.vl). */
+#define SLAB_CLASSES  16
 #define SLAB_MAX_SIZE (SLAB_CLASSES * 16)
-#define SLAB_CAP      256
-#define SLAB_FLUSH    128
+#define SLAB_CAP      8192
+#define SLAB_BATCH    4096
+#define SLAB_CHUNK    (64 * 1024)
 
 typedef struct TlsHost {
     void*       lists[SLAB_CLASSES];
-    uint16_t    counts[SLAB_CLASSES];
+    uint32_t    counts[SLAB_CLASSES];
+    char*       bump[SLAB_CLASSES];     /* the rest of the class's current chunk */
+    char*       bump_end[SLAB_CLASSES];
     VlangStats* stats;
 } TlsHost;
 
@@ -267,16 +276,45 @@ static pthread_key_t tls_host_key;
 static pthread_once_t tls_host_once = PTHREAD_ONCE_INIT;
 static __thread TlsHost* tls_host;
 
+/* The shared pool: per class, batches of objects linked through their second word */
+static int pool_lock_word;
+static void* pool_batches[SLAB_CLASSES];
+
+static void pool_lock(void) {
+    while (__atomic_exchange_n(&pool_lock_word, 1, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&pool_lock_word, __ATOMIC_RELAXED)) {
+        }
+    }
+}
+
+static void pool_unlock(void) {
+    __atomic_store_n(&pool_lock_word, 0, __ATOMIC_RELEASE);
+}
+
+/* Hand `head`, a list of objects of class cls, to the pool (its first object carries the link) */
+static void pool_put(uint32_t cls, void* head) {
+    if (!head) return;
+    pool_lock();
+    ((void**)head)[1] = pool_batches[cls];
+    pool_batches[cls] = head;
+    pool_unlock();
+}
+
+static void* pool_take(uint32_t cls) {
+    if (!__atomic_load_n(&pool_batches[cls], __ATOMIC_RELAXED)) return NULL;
+    pool_lock();
+    void* head = pool_batches[cls];
+    if (head) pool_batches[cls] = ((void**)head)[1];
+    pool_unlock();
+    return head;
+}
+
 static void tls_host_drain(TlsHost* h) {
     for (int i = 0; i < SLAB_CLASSES; i++) {
-        void* p = h->lists[i];
-        while (p) {
-            void* next = *(void**)p;
-            free(p);
-            p = next;
-        }
+        pool_put((uint32_t)i, h->lists[i]);
         h->lists[i] = NULL;
         h->counts[i] = 0;
+        h->bump[i] = h->bump_end[i] = NULL;  /* the rest of a chunk is left unused */
     }
 }
 
@@ -304,18 +342,45 @@ static TlsHost* get_tls_host(void) {
     return h;
 }
 
+/* A new object of class cls when the thread's list is empty: a batch from the pool, else the
+ * current chunk, else a new chunk */
+static void* __attribute__((noinline)) slab_refill(TlsHost* h, uint32_t cls) {
+    void* batch = pool_take(cls);
+    if (batch) {
+        uint32_t n = 0;
+        for (void* p = batch; p; p = *(void**)p) n++;
+        h->lists[cls] = *(void**)batch;
+        h->counts[cls] = n - 1;
+        return batch;
+    }
+    uint64_t size = (uint64_t)(cls + 1) * 16;
+    if (h->bump[cls] + size > h->bump_end[cls] || !h->bump[cls]) {
+        char* chunk = (char*)malloc(SLAB_CHUNK);
+        if (!chunk) return NULL;
+        h->bump[cls] = chunk;
+        h->bump_end[cls] = chunk + SLAB_CHUNK - (SLAB_CHUNK % size);
+    }
+    void* p = h->bump[cls];
+    h->bump[cls] += size;
+    return p;
+}
+
 static void* host_alloc(uint64_t size, uint64_t align, void* ctx) {
     (void)ctx;
     if (size <= SLAB_MAX_SIZE && align <= 16) {
         uint32_t cls = size ? (uint32_t)((size - 1) >> 4) : 0;
         TlsHost* h = get_tls_host();
-        if (h && h->lists[cls]) {
+        if (__builtin_expect(h != NULL, 1)) {
             void* p = h->lists[cls];
-            h->lists[cls] = *(void**)p;
-            h->counts[cls]--;
-            return p;
+            if (__builtin_expect(p != NULL, 1)) {
+                h->lists[cls] = *(void**)p;
+                h->counts[cls]--;
+                return p;
+            }
+            p = slab_refill(h, cls);
+            if (p) return p;
         }
-        return malloc((size_t)(cls + 1) * 16);
+        return NULL;
     }
     return malloc((size_t)size); /* malloc aligns to 16 bytes on supported hosts */
 }
@@ -324,21 +389,22 @@ static void host_free(void* ptr, uint64_t size, void* ctx) {
     (void)ctx;
     if (size <= SLAB_MAX_SIZE) {
         uint32_t cls = size ? (uint32_t)((size - 1) >> 4) : 0;
-        TlsHost* h = tls_host;
-        if (h) {
-            if (h->counts[cls] >= SLAB_CAP) {
-                for (int i = 0; i < SLAB_FLUSH && h->lists[cls]; i++) {
-                    void* old = h->lists[cls];
-                    h->lists[cls] = *(void**)old;
-                    h->counts[cls]--;
-                    free(old);
-                }
-            }
-            *(void**)ptr = h->lists[cls];
-            h->lists[cls] = ptr;
-            h->counts[cls]++;
-            return;
+        TlsHost* h = get_tls_host();
+        if (__builtin_expect(h == NULL, 0)) return;  /* out of memory for the thread's lists: kept */
+        if (__builtin_expect(h->counts[cls] >= SLAB_CAP, 0)) {
+            /* Keep SLAB_CAP - SLAB_BATCH here, give the oldest SLAB_BATCH to the pool */
+            void* keep = h->lists[cls];
+            void* p = keep;
+            for (uint32_t i = 1; i < SLAB_CAP - SLAB_BATCH; i++) p = *(void**)p;
+            void* rest = *(void**)p;
+            *(void**)p = NULL;
+            h->counts[cls] = SLAB_CAP - SLAB_BATCH;
+            pool_put(cls, rest);
         }
+        *(void**)ptr = h->lists[cls];
+        h->lists[cls] = ptr;
+        h->counts[cls]++;
+        return;
     }
     free(ptr);
 }
