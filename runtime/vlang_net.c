@@ -89,6 +89,7 @@ int32_t vlang_net_tcp_send(int32_t fd, const void* data_ref)
 
 static char* vlang_net_tcp_recv__c(int32_t fd, int32_t max_len, int32_t* out_len)
 {
+    if (max_len < 0) max_len = 0;
     char* buf = (char*)malloc((size_t)max_len + 1);
     if (!buf) { *out_len = 0; return (char*)malloc(1); }
     VLANG_BLOCK_BEGIN();
@@ -162,6 +163,7 @@ int32_t vlang_net_udp_sendto(int32_t fd, const void* host_ref, int32_t port, con
 
 static char* vlang_net_udp_recvfrom__c(int32_t fd, int32_t max_len, int32_t* out_len)
 {
+    if (max_len < 0) max_len = 0;
     char* buf = (char*)malloc((size_t)max_len + 1);
     if (!buf) { *out_len = 0; return (char*)malloc(1); }
 

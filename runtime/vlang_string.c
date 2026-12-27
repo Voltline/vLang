@@ -124,7 +124,8 @@ static int64_t find_from(const void* s, const void* needle, uint64_t from) {
     const char* d = data_of(s);
     const char* k = data_of(needle);
     if (m == 0) return from <= n ? (int64_t)from : -1;
-    for (uint64_t i = from; i + m <= n; i++) {
+    if (m > n) return -1;
+    for (uint64_t i = from; i <= n - m; i++) {
         if (d[i] == k[0] && __builtin_memcmp(d + i, k, (size_t)m) == 0) return (int64_t)i;
     }
     return -1;

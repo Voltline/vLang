@@ -369,14 +369,19 @@ static char* vlang_os_file_readln__c(int64_t handle, int32_t* out_len)
     if (!file) return empty_result(0, out_len);
     if (file == &g_stdio[0]) fflush(stdout);  /* 使未换行的提示先显示出来 */
     char* line = NULL;
-    size_t len = 0;
+    size_t len = 0, cap = 0;
     int found = 0;
     while (!found && file_fill(file) > 0) {
         const char* start = file->buffer + file->pos;
         size_t size = file->len - file->pos;
         const char* newline = (const char*)memchr(start, '\n', size);
         if (newline) size = (size_t)(newline - start);
-        line = (char*)realloc(line, len + size + 1);
+        if (len + size + 1 > cap) {
+            /* 按倍数增长：很长的一行不再是 O(L²) 的复制 */
+            cap = cap ? cap * 2 : 128;
+            if (cap < len + size + 1) cap = len + size + 1;
+            line = (char*)realloc(line, cap);
+        }
         memcpy(line + len, start, size);
         len += size;
         file->pos += size + (newline != NULL);
@@ -640,6 +645,7 @@ int64_t vlang_os_pipe_writer(void) { return g_pipe_writer; }
 int32_t vlang_os_start(void* command, int64_t input, int64_t output)
 {
     const int64_t count = vlang_vector_len(command);
+    if (count <= 0) { g_errno = EINVAL; return -1; }   /* posix_spawnp needs argv[0] */
     char** argv = (char**)calloc((size_t)count + 1, sizeof(char*));
     for (int64_t i = 0; i < count; ++i) {
         argv[i] = (char*)vlang_string_cstr(*(void**)vlang_vector_get(command, i));
