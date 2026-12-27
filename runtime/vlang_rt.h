@@ -51,6 +51,7 @@ extern void        (*vlang__stats_thread_hook)(VlangStats* s); /* register TLS c
 void vlang__stats_detach(VlangStats* s);
 
 /* ===== Objects ===== */
+extern void* (*vlang__retained_alloc_hook)(uint64_t bytes);
 void*    vlang__alloc_uninit(const VlangType* type, uint64_t size);
 uint64_t vlang__object_size(const VlangHeader* h);  /* header + payload bytes */
 void     vlang__free_object(VlangHeader* h);

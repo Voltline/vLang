@@ -264,8 +264,9 @@ void vlang_memory_stats(void) {
  * shared pool, where threads short of objects look before cutting a new chunk; a thread that
  * exits leaves its lists there. A program that frees a large structure therefore allocates the
  * next one without calling malloc at all (bench/trees.vl). */
-#define SLAB_CLASSES  16
-#define SLAB_MAX_SIZE (SLAB_CLASSES * 16)
+#define SLAB_SIZES    16
+#define SLAB_CLASSES  (2 * SLAB_SIZES)  /* regular and retained */
+#define SLAB_MAX_SIZE (SLAB_SIZES * 16)
 #define SLAB_CAP      8192
 #define SLAB_BATCH    4096
 #define SLAB_CHUNK    (64 * 1024)
@@ -288,13 +289,17 @@ static __thread TlsHost* tls_host;
 typedef struct Slab {
     struct Slab* next;
     void* slots;
-    size_t count;
-    size_t reserved;
+    uint32_t count;
+    uint32_t cls; // immutable, including while another thread trims the slab
+    void* tail;
 } Slab;
 
 static pthread_mutex_t trim_lock = PTHREAD_MUTEX_INITIALIZER;
 static int pool_lock_word;
 static void* pool_batches[SLAB_CLASSES];
+// The unissued suffix of a slab is a single range. Linking every slot
+// would fault in otherwise untouched pages just as we try to release them.
+static void* pool_tails[SLAB_CLASSES];
 
 static void pool_lock(void) {
     while (__atomic_exchange_n(&pool_lock_word, 1, __ATOMIC_ACQUIRE)) {
@@ -325,16 +330,33 @@ static void* pool_take(uint32_t cls) {
     return head;
 }
 
+static Slab* slab_of(void* p) {
+    return (Slab*)((uintptr_t)p & ~(uintptr_t)(SLAB_CHUNK - 1));
+}
+
+static size_t tail_slots(void* p, size_t size) {
+    return (SLAB_CHUNK - ((uintptr_t)p & (SLAB_CHUNK - 1))) / size;
+}
+
+static void tail_put(uint32_t cls, void* tail) {
+    if (!tail) return;
+    pool_lock();
+    *(void**)tail = pool_tails[cls];
+    pool_tails[cls] = tail;
+    pool_unlock();
+}
+
+static void* tail_take(uint32_t cls) {
+    pool_lock();
+    void* tail = pool_tails[cls];
+    if (tail) pool_tails[cls] = *(void**)tail;
+    pool_unlock();
+    return tail;
+}
+
 static void tls_host_drain(TlsHost* h) {
     for (int i = 0; i < SLAB_CLASSES; i++) {
-        // Account for unissued slots too, so a partial last chunk can be
-        // reclaimed when a thread exits or explicitly drains its cache.
-        while (h->bump[i] != h->bump_end[i]) {
-            void* slot = h->bump[i];
-            h->bump[i] += (i + 1) * 16;
-            *(void**)slot = h->lists[i];
-            h->lists[i] = slot;
-        }
+        if (h->bump[i] != h->bump_end[i]) tail_put(i, h->bump[i]);
         pool_put((uint32_t)i, h->lists[i]);
         h->lists[i] = NULL;
         h->counts[i] = 0;
@@ -352,14 +374,28 @@ uint64_t vlang_trim_slabs(void) {
     for (uint32_t i = 0; i < SLAB_CLASSES; ++i) {
         pool_lock();
         void* batches = __atomic_exchange_n(&pool_batches[i], NULL, __ATOMIC_RELAXED);
+        void* tails = pool_tails[i];
+        pool_tails[i] = NULL;
         pool_unlock();
         Slab* slabs = NULL;
+        size_t size = (i % SLAB_SIZES + 1) * 16;
+        // Each slab has at most one unissued suffix. Attach it before
+        // counting individual slots that other threads returned.
+        while (tails) {
+            void* tail = tails;
+            tails = *(void**)tail;
+            Slab* s = slab_of(tail);
+            s->tail = tail;
+            s->count = tail_slots(tail, size);
+            s->next = slabs;
+            slabs = s;
+        }
         while (batches) {
             void* p = batches;
             batches = ((void**)p)[1];
             while (p) {
                 void* next = *(void**)p;
-                Slab* s = (Slab*)((uintptr_t)p & ~(uintptr_t)(SLAB_CHUNK - 1));
+                Slab* s = slab_of(p);
                 if (s->count++ == 0) {
                     s->next = slabs;
                     slabs = s;
@@ -372,13 +408,18 @@ uint64_t vlang_trim_slabs(void) {
         while (slabs) {
             Slab* s = slabs;
             slabs = s->next;
-            if (s->count == (SLAB_CHUNK - sizeof(Slab)) / ((i + 1) * 16)) {
+            if (s->count == (SLAB_CHUNK - sizeof(Slab)) / size) {
                 free(s);
                 released += SLAB_CHUNK;
             } else {
                 void* slots = s->slots;
-                *s = (Slab){0};
+                void* tail = s->tail;
+                s->next = NULL;
+                s->slots = NULL;
+                s->count = 0;
+                s->tail = NULL;
                 pool_put(i, slots);
+                tail_put(i, tail);
             }
         }
     }
@@ -443,26 +484,29 @@ static void* __attribute__((noinline)) slab_refill(TlsHost* h, uint32_t cls) {
         h->counts[cls] = n - 1;
         return batch;
     }
-    uint64_t size = (uint64_t)(cls + 1) * 16;
+    uint64_t size = (uint64_t)(cls % SLAB_SIZES + 1) * 16;
     if (h->bump[cls] == h->bump_end[cls]) {
+        void* tail = tail_take(cls);
+        if (!tail) {
 #ifdef VLANG_VOS
-        trim_under_pressure();
+            trim_under_pressure();
 #endif
-        void* chunk = NULL;
-        if (posix_memalign(&chunk, SLAB_CHUNK, SLAB_CHUNK) != 0) return NULL;
-        *(Slab*)chunk = (Slab){0};
-        h->bump[cls] = (char*)chunk + sizeof(Slab);
-        h->bump_end[cls] = h->bump[cls] + (SLAB_CHUNK - sizeof(Slab)) / size * size;
+            void* chunk = NULL;
+            if (posix_memalign(&chunk, SLAB_CHUNK, SLAB_CHUNK) != 0) return NULL;
+            *(Slab*)chunk = (Slab){.cls = cls};
+            tail = (char*)chunk + sizeof(Slab);
+        }
+        h->bump[cls] = tail;
+        h->bump_end[cls] = h->bump[cls] + tail_slots(tail, size) * size;
     }
     void* p = h->bump[cls];
     h->bump[cls] += size;
     return p;
 }
 
-static void* host_alloc(uint64_t size, uint64_t align, void* ctx) {
-    (void)ctx;
+static void* alloc_in_band(uint64_t size, uint64_t align, uint32_t band) {
     if (size <= SLAB_MAX_SIZE && align <= 16) {
-        uint32_t cls = size ? (uint32_t)((size - 1) >> 4) : 0;
+        uint32_t cls = band + (size ? (uint32_t)((size - 1) >> 4) : 0);
         TlsHost* h = get_tls_host();
         if (__builtin_expect(h != NULL, 1)) {
             void* p = h->lists[cls];
@@ -479,10 +523,19 @@ static void* host_alloc(uint64_t size, uint64_t align, void* ctx) {
     return malloc((size_t)size); /* malloc aligns to 16 bytes on supported hosts */
 }
 
+static void* host_alloc(uint64_t size, uint64_t align, void* ctx) {
+    (void)ctx;
+    return alloc_in_band(size, align, 0);
+}
+
+static void* host_alloc_retained(uint64_t size) {
+    return alloc_in_band(size, 16, SLAB_SIZES);
+}
+
 static void host_free(void* ptr, uint64_t size, void* ctx) {
     (void)ctx;
     if (size <= SLAB_MAX_SIZE) {
-        uint32_t cls = size ? (uint32_t)((size - 1) >> 4) : 0;
+        uint32_t cls = slab_of(ptr)->cls;
         TlsHost* h = get_tls_host();
         if (__builtin_expect(h == NULL, 0)) return;  /* out of memory for the thread's lists: kept */
         if (__builtin_expect(h->counts[cls] >= SLAB_CAP, 0)) {
@@ -526,6 +579,7 @@ static void host_abort(void) { abort(); }
 void vlang_runtime_init(void) {
     static const VlangAllocator host = {host_alloc, host_free, 0};
     vlang_set_allocator(&host);
+    vlang__retained_alloc_hook = host_alloc_retained;
     vlang__stats_alloc_hook = stats_alloc_host;
     vlang__stats_free_hook = stats_free_host;
     vlang__stats_thread_hook = stats_thread_host;

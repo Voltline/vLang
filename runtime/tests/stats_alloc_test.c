@@ -54,7 +54,7 @@ static void* producer(void* arg) {
         b->data[0] = (uint8_t)i;
         vlang_release(b);
 
-        Small* h = (Small*)vlang_alloc(&small_type, 0);
+        Small* h = (i & 1) ? vlang_alloc_retained(&small_type, 0) : vlang_alloc(&small_type, 0);
         h->a = (uint64_t)i;
         w->handoff[i] = h;
         // Trim while other threads use their own free lists. Every handoff
@@ -75,8 +75,51 @@ static void* consumer(void* arg) {
     return NULL;
 }
 
+// Keep the first slot live while trimming, then consume the entire
+// remaining range, including classes with a short unusable suffix.
+static void test_slab_tails(void) {
+    static uint8_t* slots[4096];
+    for (size_t size = 16; size <= 256; size += 16) {
+        size_t count = (65536 - 32) / size;
+        for (size_t i = 0; i < count; ++i) {
+            slots[i] = vlang__mem_alloc_raw(size);
+            slots[i][0] = (uint8_t)i;
+            slots[i][size - 1] = (uint8_t)(i >> 8);
+            if (i == 0 || i + 2 == count) assert(vlang_trim_slabs() == 0);
+        }
+        for (size_t i = 0; i < count; ++i) {
+            assert(slots[i][0] == (uint8_t)i && slots[i][size - 1] == (uint8_t)(i >> 8));
+            vlang__mem_free(slots[i], size);
+        }
+        assert(vlang_trim_slabs() == 65536);
+    }
+}
+
+// Keep one object per 128 while dropping the other band. Every regular
+// slab must be releasable, and the retained contents must survive a trim.
+static void test_placement(void) {
+    Small* values[4096];
+    for (int i = 0; i < 4096; i++) {
+        values[i] = i % 128 ? vlang_alloc(&small_type, 0) : vlang_alloc_retained(&small_type, 0);
+        assert(!values[i]->a && !values[i]->weak_out);
+        values[i]->a = (uint64_t)i;
+    }
+    for (int i = 0; i < 4096; i++) if (i % 128) vlang_release(values[i]);
+    assert(vlang_trim_slabs() >= 2 * 65536);
+    for (int i = 0; i < 4096; i += 128) {
+        assert(values[i]->a == (uint64_t)i);
+        vlang_release(values[i]);
+    }
+    assert(vlang_trim_slabs() == 65536);
+    Big* big = vlang_alloc_retained(&big_type, 0);
+    assert(!big->data[511]);
+    vlang_release(big);
+}
+
 int main(void) {
     vlang_runtime_init();
+    test_slab_tails();
+    test_placement();
     int64_t base_objs = vlang_live_objects();
     int64_t base_bytes = vlang_live_bytes();
 

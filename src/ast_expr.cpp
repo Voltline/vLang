@@ -590,7 +590,7 @@ static llvm::Value* emitContainerMethod(const MethodCallExpr& call, const TypeIn
 
     // 求值元素并取得其所有权，交给容器
     auto ownedElement = [&](size_t i) -> llvm::Value* {
-        llvm::Value* val = emitConvertedValue(call, arg(i), elem, ctx);
+        llvm::Value* val = emitConvertedValue(call, arg(i), elem, ctx, true);
         return val ? takeOwned(val, elem, ctx) : nullptr;
     };
     auto spill = [&](llvm::Value* val) {

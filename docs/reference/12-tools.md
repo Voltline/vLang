@@ -21,6 +21,7 @@ vlangc [run | test | lsp | bindgen] <源文件.vl | 头文件.h> [选项] [-- �
 | `-g` | 生成调试信息，见 12.5 |
 | `--target 三元组` | 交叉编译，例如 `riscv64-unknown-linux-musl` |
 | `--freestanding`、`--no-alloc` | 见 [10.6](10-unsafe-ffi.md#106-freestanding-与无堆分配) |
+| `--lifetime-placement` | 实验性对象分区，默认关闭，仅在宿主模式下生效 |
 | `--cache-dir 目录`、`--no-cache` | 增量编译的缓存，见 12.6 |
 | `-I 目录` | 模块搜索目录，见 [7.1](07-modules.md#71-import) |
 | `-D 名字`、`-D 名字=值` | 条件编译标志，见 [4.9](04-statements.md#49-条件编译-if) |
@@ -31,6 +32,15 @@ vlangc [run | test | lsp | bindgen] <源文件.vl | 头文件.h> [选项] [-- �
 | `--color=auto\|always\|never` | 诊断的颜色 |
 | `-v`、`--verbose` | 显示执行的后端命令和各阶段耗时 |
 | `-V`、`--version`、`-h`、`--help` | 版本、帮助 |
+
+**对象分区**。启用 `--lifetime-placement` 时，编译器为 `return new Item()` 和
+`items.push(new Item())` 等直接移交对象的表达式提供分配提示。通过局部变量间接移交的对象仍走普通分配路径。
+宿主运行时按尺寸和提示分别管理小对象，引用计数、析构时机和对象地址语义不变。
+对象含头部超过 256 字节时仍使用原来的大对象分配路径。使用此选项时，链接配套版本的运行时。
+
+如需比较，可分别运行 `vlangc run bench/placement.vl` 和
+`vlangc run --lifetime-placement bench/placement.vl`。输出依次是清空临时容器和保留容器后两次归还分配器的字节数，以及保留对象的校验和。
+若两组对象的实际寿命相近，分区可能增加未用空间，建议先用目标负载验证。
 
 **诊断**的格式是 `文件:行:列: error: [阶段] 消息`，下面一行显示源码并用 `^~~~` 标出位置，有时附带修改建议。阶段是词法分析、语法分析、语义分析或代码生成。
 

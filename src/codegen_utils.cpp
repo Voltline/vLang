@@ -2359,7 +2359,7 @@ llvm::Value* emitExprAsDouble(const Expr* expr, CodeGenContext& ctx)
     return castTypedValue(v, evaluateExprType(expr), doubleType, ctx);
 }
 
-llvm::Value* emitConvertedValue(const ASTNode& node, const Expr* expr, const TypeInfo& type, CodeGenContext& ctx)
+llvm::Value* emitConvertedValue(const ASTNode& node, const Expr* expr, const TypeInfo& type, CodeGenContext& ctx, bool escapes)
 {
     if (isCFuncType(type)) {
         bool handled = false;
@@ -2368,6 +2368,15 @@ llvm::Value* emitConvertedValue(const ASTNode& node, const Expr* expr, const Typ
     }
     if (isDoubleType(type) && isPromotableToDouble(expr)) return emitExprAsDouble(expr, ctx);
     llvm::Value* val = expr->codeGen(ctx);
+    // Only the directly transferred allocation gets a hint. Constructor
+    // arguments, conversions and calls that return existing objects keep
+    // their own placement and normal reference counting.
+    if (val && escapes && ctx.lifetimePlacement && dynamic_cast<const NewExpr*>(expr)) {
+        auto* alloc = llvm::dyn_cast<llvm::CallInst>(val);
+        if (alloc && alloc->getCalledFunction() == ctx.module.getFunction("vlang_alloc")) {
+            alloc->setCalledFunction(ctx.module.getFunction("vlang_alloc_retained"));
+        }
+    }
     return val ? convertValue(node, expr, val, type, ctx) : nullptr;
 }
 
@@ -2854,7 +2863,7 @@ void emitReturn(const ASTNode& node, const Expr* value, CodeGenContext& ctx)
     if (value) {
         if (ctx.retAlloca) {
             const TypeInfo& type = ctx.returnType;
-            llvm::Value* val = emitConvertedValue(node, value, type, ctx);
+            llvm::Value* val = emitConvertedValue(node, value, type, ctx, true);
             if (!val) return;
             // 返回本函数拥有的变量：直接移出，避免复制
             if (!moveLocal(value, val, type, ctx)) val = takeOwned(val, type, ctx);

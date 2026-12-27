@@ -1,0 +1,33 @@
+// Compare the bytes returned by the first and second trims with and
+// without --lifetime-placement. The order of allocations is identical.
+extern "C" func vlang_trim_slabs() -> u64;
+
+class Sample {
+    let id: i64;
+    let data: [3]i64;
+    Sample(i: int) { this.id = i64(i); }
+}
+
+func main() {
+    let saved: vector<Sample> = [];
+    let scratch: vector<Sample> = [];
+    saved.reserve(512);
+    scratch.reserve(65536);
+    for (let i = 0; i < 65536; i += 1) {
+        if (i % 128 == 0) {
+            saved.push(new Sample(i));
+        } else {
+            let item = new Sample(i);
+            scratch.push(item);
+        }
+    }
+    scratch.clear();
+    let first: u64;
+    let last: u64;
+    unsafe { first = vlang_trim_slabs(); }
+    let sum = i64(0);
+    for item in saved { sum += item.id; }
+    saved.clear();
+    unsafe { last = vlang_trim_slabs(); }
+    println(first, last, sum);
+}

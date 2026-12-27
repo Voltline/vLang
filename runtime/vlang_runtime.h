@@ -18,6 +18,9 @@ extern "C" {
 void    vlang_runtime_init(void);      /* allocator, panic output, cycle collector */
 void    vlang_runtime_shutdown(void);  /* final cycle collection */
 
+/* Placement hint only. Ownership and initialization match vlang_alloc. */
+void*   vlang_alloc_retained(const VlangType* type, uint64_t size);
+
 /* ===== Strings ===== */
 void*   vlang_string_concat(const void* a, const void* b);
 void*   vlang_string_append(void* a, const void* b);   /* a + b, taking over the reference to a */

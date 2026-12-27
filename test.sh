@@ -62,6 +62,20 @@ for f in test/*.vl; do
     fi
 done
 
+# 生命周期分区仅影响直接转移的 new 表达式，默认编译不产生新调用。
+placement="$OUT_DIR/placement.ll"
+if "$COMPILER" --lifetime-placement test/lifetime_placement.vl -emit-ir -o "$placement" &&
+   [ "$(grep -c 'call .*@vlang_alloc_retained(' "$placement")" = 2 ] &&
+   [ "$(grep -c 'call .*@vlang_alloc(' "$placement")" = 1 ] &&
+   [ "$(grep -c 'call .*@vlang_alloc(' "$OUT_DIR/lifetime_placement.ll")" = 3 ] &&
+   run_case "$placement" test/lifetime_placement.expected; then
+    echo "[PASS] --lifetime-placement"
+    PASS=$((PASS + 1))
+else
+    echo "[FAIL] --lifetime-placement"
+    FAIL=$((FAIL + 1))
+fi
+
 # 调试信息：用 -g 编译覆盖面较广的用例，生成的调试信息必须通过 LLVM 校验（vlangc 在 -g 时校验模块）
 DEBUG_CASES="test_debuginfo test_generic_class test_interface test_operator_overload test_closure test_spawn test_span_return test_struct_this_value"
 debug_fail=""
