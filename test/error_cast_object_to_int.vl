@@ -1,0 +1,10 @@
+// A number conversion of an object is an error, in unsafe too: os.start returns a Process, and
+// i32(process) used to compile to its address (a wrong pid for waitpid, which then did not wait)
+class Process { let pid: int; }
+
+func main() -> int {
+    let p = new Process();
+    let n = 0;
+    unsafe { n = int(p); }
+    return n;
+}

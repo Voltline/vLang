@@ -4420,6 +4420,19 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
                                        + "；把值转成文字请写 f\"{x}\"");
             }
         }
+        // A number from a number: an object, a container or a function value is not one (its address
+        // is not a number either; rawptr<void>(...) in unsafe is the way to an address)
+        if ((castExpr->targetType.kind == SymbolKind::Int || castExpr->targetType.kind == SymbolKind::Float)
+            && castExpr->targetType.pointerLevel == 0 && castExpr->value) {
+            TypeInfo src = evaluateExprType(castExpr->value.get());
+            bool numeric = src.kind == SymbolKind::Int || src.kind == SymbolKind::Float || src.kind == SymbolKind::Enum
+                           || src.kind == SymbolKind::RawPtr || src.kind == SymbolKind::TypeAlias
+                           || src.kind == SymbolKind::Invalid || src.kind == SymbolKind::Pointer;
+            if (!numeric) {
+                src.isInferred = src.isConst = src.isReadonly = false;
+                reportError(*castExpr, describeType(castExpr->targetType) + "(...) 只接受数值，实际为 " + describeType(src));
+            }
+        }
         if (isRawPtrType(castExpr->targetType)) {
             if (unsafeDepth == 0) {
                 reportError(*castExpr, "裸指针转换 " + describeType(castExpr->targetType) + "(...) 只能在 unsafe 块中使用");
