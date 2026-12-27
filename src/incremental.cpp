@@ -100,9 +100,33 @@ bool splitModule(llvm::Module& whole, const Program& program, std::vector<SplitP
     const llvm::Triple triple(whole.getTargetTriple());
     const bool comdats = triple.isOSBinFormatELF() || triple.isOSBinFormatCOFF();
     for (int file : files) {
-        std::unique_ptr<llvm::Module> part = llvm::CloneModule(whole);
+#ifdef VOS_NATIVE_DRIVER
+        // Native vOS uses llc directly and its LLVM is built without RTTI.
+        // Avoid instantiating CallbackVH via ValueToValueMapTy there.
+        auto part = llvm::CloneModule(whole);
+#else
+        // Materialize foreign functions as declarations. Keep shared helpers and
+        // globals intact: their initializers and linkage are handled below.
+        llvm::ValueToValueMapTy values;
+        auto part = llvm::CloneModule(whole, values, [&](const llvm::GlobalValue* gv) {
+            if (!llvm::isa<llvm::Function>(gv) || gv->getName().starts_with("llvm.")) return true;
+            auto owner = owners.find(gv->getName().str());
+            return owner == owners.end() || owner->second == file;
+        });
+#endif
         for (auto& gv : part->global_values()) {
-            if (gv.isDeclaration() || gv.getName().starts_with("llvm.")) continue;
+            if (gv.getName().starts_with("llvm.")) continue;
+            if (gv.isDeclaration()) {
+                if (owners.count(gv.getName().str())) {
+                    auto* original = whole.getNamedValue(gv.getName());
+                    if (original->hasLocalLinkage()) gv.setVisibility(llvm::GlobalValue::HiddenVisibility);
+                    if (auto* obj = llvm::dyn_cast<llvm::GlobalObject>(&gv)) {
+                        obj->setComdat(nullptr);
+                        obj->setSection("");
+                    }
+                }
+                continue;
+            }
             auto it = owners.find(gv.getName().str());
             if (it != owners.end()) {
                 const bool local = gv.hasLocalLinkage();
