@@ -1,0 +1,17 @@
+class Entry {
+    let value: int;
+}
+
+func make_entry() -> Entry {
+    return new Entry();
+}
+
+func main() {
+    let local = new Entry();
+    local.value = 19;
+    let saved: vector<Entry> = [];
+    saved.push(new Entry());
+    saved.push(make_entry());
+    saved[0].value = local.value;
+    println(saved[0].value, saved[1].value, saved.len());
+}

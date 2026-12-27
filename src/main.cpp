@@ -153,6 +153,7 @@ void printHelp()
               << "  -emit-interface         输出各模块的接口元数据（JSON，vlm 第 1 版）\n"
               << "  --target <triple>       指定目标平台 Triple（交叉编译）\n"
               << "  --freestanding          独立/无宿主模式（仅链接 libvlangrt-core，无 libc/线程）\n"
+              << "  --lifetime-placement    实验性地分开分配直接返回或存入容器的对象\n"
               << "  --no-alloc              编译期禁止一切隐式堆分配\n"
               << "  -o <file>               指定输出文件名\n"
               << "\n模块路径与链接:\n"
@@ -457,6 +458,7 @@ int main(int argc, const char* argv[])
     bool sharedLink = false;
     bool freestanding = false;
     bool noAlloc = false;
+    bool lifetimePlacement = false;
     bool emitInterface = false;
     std::string cacheDir;     // 空：默认目录；"off"：不用缓存
     bool testHarness = false; // vlangc test 内部使用：给测试文件加上运行测试的 main
@@ -545,6 +547,7 @@ int main(int argc, const char* argv[])
         else if (arg == "-static") staticLink = true;
         else if (arg == "-shared") sharedLink = true;
         else if (arg == "--freestanding") freestanding = true;
+        else if (arg == "--lifetime-placement") lifetimePlacement = true;
         else if (arg == "--no-alloc") noAlloc = true;
         else if (arg == "-Werror") setWarningsAsErrors(true);
         else if (arg == "-w") setSuppressWarnings(true);
@@ -722,6 +725,7 @@ int main(int argc, const char* argv[])
 #endif
     module.setDataLayout("e-i64:64-i128:128-n32:64-S128");
     CodeGenContext ctx{ context, module, builder };
+    ctx.lifetimePlacement = lifetimePlacement && !freestanding;
     if (checkOnly) {
         // 有些类型错误要到代码生成时才报告：--check 也生成一遍 IR（不调用后端）
         program->codeGen(ctx);

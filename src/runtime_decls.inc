@@ -25,6 +25,7 @@
 { "vlang_memory_stats", 'v', "" },
 { "vlang_runtime_init", 'v', "" },
 { "vlang_runtime_shutdown", 'v', "" },
+{ "vlang_alloc_retained", 'p', "pl" },
 { "vlang_string_concat", 'p', "pp" },
 { "vlang_string_append", 'p', "pp" },
 { "vlang_string_eq", 'i', "pp" },

@@ -113,6 +113,7 @@ struct CodeGenContext: public FunctionState
     llvm::IRBuilder<>& builder;
     llvm::Function* currentFunction;
     llvm::BasicBlock* currentBlock = nullptr;
+    bool lifetimePlacement = false;
 
     void pushCleanupScope() { cleanupStack.emplace_back(); }
     void popCleanupScope()  { if (!cleanupStack.empty()) cleanupStack.pop_back(); }

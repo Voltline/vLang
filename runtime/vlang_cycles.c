@@ -264,8 +264,9 @@ void vlang_memory_stats(void) {
  * shared pool, where threads short of objects look before cutting a new chunk; a thread that
  * exits leaves its lists there. A program that frees a large structure therefore allocates the
  * next one without calling malloc at all (bench/trees.vl). */
-#define SLAB_CLASSES  16
-#define SLAB_MAX_SIZE (SLAB_CLASSES * 16)
+#define SLAB_SIZES    16
+#define SLAB_CLASSES  (2 * SLAB_SIZES)  /* regular and retained */
+#define SLAB_MAX_SIZE (SLAB_SIZES * 16)
 #define SLAB_CAP      8192
 #define SLAB_BATCH    4096
 #define SLAB_CHUNK    (64 * 1024)
@@ -288,7 +289,8 @@ static __thread TlsHost* tls_host;
 typedef struct Slab {
     struct Slab* next;
     void* slots;
-    size_t count;
+    uint32_t count;
+    uint32_t cls; // immutable, including while another thread trims the slab
     void* tail;
 } Slab;
 
@@ -376,7 +378,7 @@ uint64_t vlang_trim_slabs(void) {
         pool_tails[i] = NULL;
         pool_unlock();
         Slab* slabs = NULL;
-        size_t size = (i + 1) * 16;
+        size_t size = (i % SLAB_SIZES + 1) * 16;
         // Each slab has at most one unissued suffix. Attach it before
         // counting individual slots that other threads returned.
         while (tails) {
@@ -412,7 +414,10 @@ uint64_t vlang_trim_slabs(void) {
             } else {
                 void* slots = s->slots;
                 void* tail = s->tail;
-                *s = (Slab){0};
+                s->next = NULL;
+                s->slots = NULL;
+                s->count = 0;
+                s->tail = NULL;
                 pool_put(i, slots);
                 tail_put(i, tail);
             }
@@ -479,7 +484,7 @@ static void* __attribute__((noinline)) slab_refill(TlsHost* h, uint32_t cls) {
         h->counts[cls] = n - 1;
         return batch;
     }
-    uint64_t size = (uint64_t)(cls + 1) * 16;
+    uint64_t size = (uint64_t)(cls % SLAB_SIZES + 1) * 16;
     if (h->bump[cls] == h->bump_end[cls]) {
         void* tail = tail_take(cls);
         if (!tail) {
@@ -488,7 +493,7 @@ static void* __attribute__((noinline)) slab_refill(TlsHost* h, uint32_t cls) {
 #endif
             void* chunk = NULL;
             if (posix_memalign(&chunk, SLAB_CHUNK, SLAB_CHUNK) != 0) return NULL;
-            *(Slab*)chunk = (Slab){0};
+            *(Slab*)chunk = (Slab){.cls = cls};
             tail = (char*)chunk + sizeof(Slab);
         }
         h->bump[cls] = tail;
@@ -499,10 +504,9 @@ static void* __attribute__((noinline)) slab_refill(TlsHost* h, uint32_t cls) {
     return p;
 }
 
-static void* host_alloc(uint64_t size, uint64_t align, void* ctx) {
-    (void)ctx;
+static void* alloc_in_band(uint64_t size, uint64_t align, uint32_t band) {
     if (size <= SLAB_MAX_SIZE && align <= 16) {
-        uint32_t cls = size ? (uint32_t)((size - 1) >> 4) : 0;
+        uint32_t cls = band + (size ? (uint32_t)((size - 1) >> 4) : 0);
         TlsHost* h = get_tls_host();
         if (__builtin_expect(h != NULL, 1)) {
             void* p = h->lists[cls];
@@ -519,10 +523,19 @@ static void* host_alloc(uint64_t size, uint64_t align, void* ctx) {
     return malloc((size_t)size); /* malloc aligns to 16 bytes on supported hosts */
 }
 
+static void* host_alloc(uint64_t size, uint64_t align, void* ctx) {
+    (void)ctx;
+    return alloc_in_band(size, align, 0);
+}
+
+static void* host_alloc_retained(uint64_t size) {
+    return alloc_in_band(size, 16, SLAB_SIZES);
+}
+
 static void host_free(void* ptr, uint64_t size, void* ctx) {
     (void)ctx;
     if (size <= SLAB_MAX_SIZE) {
-        uint32_t cls = size ? (uint32_t)((size - 1) >> 4) : 0;
+        uint32_t cls = slab_of(ptr)->cls;
         TlsHost* h = get_tls_host();
         if (__builtin_expect(h == NULL, 0)) return;  /* out of memory for the thread's lists: kept */
         if (__builtin_expect(h->counts[cls] >= SLAB_CAP, 0)) {
@@ -566,6 +579,7 @@ static void host_abort(void) { abort(); }
 void vlang_runtime_init(void) {
     static const VlangAllocator host = {host_alloc, host_free, 0};
     vlang_set_allocator(&host);
+    vlang__retained_alloc_hook = host_alloc_retained;
     vlang__stats_alloc_hook = stats_alloc_host;
     vlang__stats_free_hook = stats_free_host;
     vlang__stats_thread_hook = stats_thread_host;

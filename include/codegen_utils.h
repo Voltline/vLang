@@ -202,7 +202,7 @@ llvm::Value* convertValue(const ASTNode& node, const TypeInfo& source, llvm::Val
 bool isDoubleType(const TypeInfo& type);
 bool isPromotableToDouble(const Expr* expr);
 llvm::Value* emitExprAsDouble(const Expr* expr, CodeGenContext& ctx);
-llvm::Value* emitConvertedValue(const ASTNode& node, const Expr* expr, const TypeInfo& type, CodeGenContext& ctx);
+llvm::Value* emitConvertedValue(const ASTNode& node, const Expr* expr, const TypeInfo& type, CodeGenContext& ctx, bool escapes = false);
 
 // ===== 左值 =====
 SymbolInfo* identSymbol(const IdentExpr* ident);

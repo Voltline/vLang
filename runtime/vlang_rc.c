@@ -13,9 +13,11 @@ const int __vlang_abi_v1 = VLANG_ABI_VERSION;
 /* ===== Allocator ===== */
 
 static VlangAllocator allocator;
+void* (*vlang__retained_alloc_hook)(uint64_t bytes);
 
 void vlang_set_allocator(const VlangAllocator* a) {
     allocator = *a;
+    vlang__retained_alloc_hook = NULL; // never bypass a custom allocator
 }
 
 void* vlang__mem_alloc_raw(uint64_t size) {
@@ -259,15 +261,28 @@ uint64_t vlang__object_size(const VlangHeader* h) {
     return sizeof(VlangHeader) + payload;
 }
 
-void* vlang__alloc_uninit(const VlangType* type, uint64_t size) {
-    if (size == 0) size = type->size;
-    uint64_t total = sizeof(VlangHeader) + size;
-    VlangHeader* h = (VlangHeader*)vlang__mem_alloc_raw(total);
+static inline void* init_header(VlangHeader* h, const VlangType* type, uint64_t total) {
     h->strong = 1;
     h->flags = 0;
     h->type = type;
     stats_on_alloc(total);
     return h + 1;
+}
+
+void* vlang__alloc_uninit(const VlangType* type, uint64_t size) {
+    uint64_t total = sizeof(VlangHeader) + (size ? size : type->size);
+    return init_header(vlang__mem_alloc_raw(total), type, total);
+}
+
+void* vlang_alloc_retained(const VlangType* type, uint64_t size) {
+    if (!vlang__retained_alloc_hook) return vlang_alloc(type, size);
+    if (!size) size = type->size;
+    uint64_t total = sizeof(VlangHeader) + size;
+    VlangHeader* h = vlang__retained_alloc_hook(total);
+    if (!h) vlang_panic("out of memory");
+    void* payload = init_header(h, type, total);
+    __builtin_memset(payload, 0, (size_t)size);
+    return payload;
 }
 
 void* vlang_alloc(const VlangType* type, uint64_t size) {
