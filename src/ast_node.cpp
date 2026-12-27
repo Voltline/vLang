@@ -245,6 +245,20 @@ llvm::Value* Program::codeGen(CodeGenContext& ctx) const
             if (isNarrow(arg.getType())) arg.addAttr(extension(arg.getType()));
         }
     }
+    // vlang_vector_len 只是读 VlangVector 的 len 字段（ABI v1 偏移 16）：就地展开，循环条件才能被优化
+    if (llvm::Function* vecLen = ctx.module.getFunction("vlang_vector_len")) {
+        std::vector<llvm::CallInst*> calls;
+        for (llvm::User* user : vecLen->users()) {
+            if (auto* call = llvm::dyn_cast<llvm::CallInst>(user); call && call->getCalledFunction() == vecLen) calls.push_back(call);
+        }
+        for (llvm::CallInst* call : calls) {
+            llvm::IRBuilder<> b(call);
+            llvm::Value* field = b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), call->getArgOperand(0), 16);
+            llvm::Value* len = b.CreateLoad(b.getInt64Ty(), field, "vec.len");
+            call->replaceAllUsesWith(len);
+            call->eraseFromParent();
+        }
+    }
     return resultVal;
 }
 

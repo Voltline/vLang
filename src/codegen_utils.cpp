@@ -2427,6 +2427,31 @@ llvm::Value* emitElementPointer(llvm::Value* containerPtr, const TypeInfo& conta
 {
     ensureContainerRuntimeDeclared(ctx);
     auto& b = ctx.builder;
+    if (container.kind == SymbolKind::Vector && index->getType()->isIntegerTy(64)) {
+        // 内联的 vlang_vector_get（ABI v1 的 VlangVector / VlangBuffer 布局）：在界内时直接算出槽位，
+        // 越界时仍调用运行时，由它报错。这样循环里的下标访问可以被优化器内联、外提和向量化
+        const uint64_t size = getTypeAllocSize(containerElemType(container), ctx);
+        llvm::Function* fn = b.GetInsertBlock()->getParent();
+        auto* fastBB = llvm::BasicBlock::Create(ctx.context, "vec.in", fn);
+        auto* slowBB = llvm::BasicBlock::Create(ctx.context, "vec.out", fn);
+        auto* doneBB = llvm::BasicBlock::Create(ctx.context, "vec.slot", fn);
+        llvm::Value* len = b.CreateLoad(i64Ty(ctx), b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), containerPtr, 16), "vec.len");
+        b.CreateCondBr(b.CreateICmpULT(index, len), fastBB, slowBB,
+                       llvm::MDBuilder(ctx.context).createBranchWeights(1000, 1));
+        b.SetInsertPoint(fastBB);
+        llvm::Value* buf = b.CreateLoad(ptrTy(ctx), b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), containerPtr, 8), "vec.buf");
+        llvm::Value* offset = b.CreateAdd(b.CreateMul(index, b.getInt64(size), "", true, true), b.getInt64(32), "", true, true);
+        llvm::Value* fast = b.CreateInBoundsGEP(b.getInt8Ty(), buf, offset, "vec.elem");
+        b.CreateBr(doneBB);
+        b.SetInsertPoint(slowBB);
+        llvm::Value* slow = b.CreateCall(ctx.module.getFunction("vlang_vector_get"), { containerPtr, index }, "elem.ptr");
+        b.CreateBr(doneBB);
+        b.SetInsertPoint(doneBB);
+        auto* phi = b.CreatePHI(ptrTy(ctx), 2, "elem.ptr");
+        phi->addIncoming(fast, fastBB);
+        phi->addIncoming(slow, slowBB);
+        return phi;
+    }
     bool isMap = container.kind == SymbolKind::Map;
     llvm::Value* slot = b.CreateCall(ctx.module.getFunction(containerPrefix(container) + "get"),
                                      { containerPtr, isMap ? spill(index, ctx) : index }, "elem.ptr");
@@ -2448,6 +2473,12 @@ llvm::Value* emitElementPointer(llvm::Value* containerPtr, const TypeInfo& conta
 void emitElementStore(llvm::Value* containerPtr, const TypeInfo& container, llvm::Value* index, llvm::Value* ownedVal, CodeGenContext& ctx)
 {
     ensureContainerRuntimeDeclared(ctx);
+    if (container.kind == SymbolKind::Vector && !ownsResource(containerElemType(container))
+        && index->getType()->isIntegerTy(64)) {
+        // 元素不持有资源：没有旧值要释放，直接写进槽位
+        ctx.builder.CreateStore(ownedVal, emitElementPointer(containerPtr, container, index, ctx));
+        return;
+    }
     bool isMap = container.kind == SymbolKind::Map;
     ctx.builder.CreateCall(ctx.module.getFunction(containerPrefix(container) + "set"),
                            { containerPtr, isMap ? spill(index, ctx) : index, spill(ownedVal, ctx) });
