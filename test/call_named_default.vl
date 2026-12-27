@@ -1,0 +1,90 @@
+// 具名实参、默认值与尾随闭包
+
+const GAP = 8;
+const LABEL = "ok";
+
+func box(width: int, height: int = 10, title: string = "box", scale: f64 = 1.5) -> string {
+    return f"{title} {width}x{height} @{scale}";
+}
+
+func pad(text: string, left: int = GAP, right: int = -2, fill: string = LABEL, on: bool = true) -> string {
+    return f"{text}:{left}:{right}:{fill}:{on}";
+}
+
+func repeat(times: int, body: func(int)) {
+    for (let i = 0; i < times; i += 1) { body(i); }
+}
+
+func each(items: vector<string>, sep: string = ",", visit: func(string) -> string) -> string {
+    let out = "";
+    for s in items {
+        if (out != "") { out += sep; }
+        out += visit(s);
+    }
+    return out;
+}
+
+class Button {
+    let label: string;
+    let action: func();
+    init(label: string) { this.label = label; }
+    func style(primary: bool = false, size: int = 13) -> string {
+        return f"{this.label} primary={primary} size={size}";
+    }
+    func on_click(name: string = "click", f: func()) -> Button {
+        this.action = f;
+        println(f"{this.label} {name}");
+        return this;
+    }
+}
+
+class Fancy extends Button {
+    init(label: string) { super(label); }
+}
+
+func make(label: string, primary: bool = false, action: func() = nil) -> Button {
+    let b = new Button(label);
+    if (action != nil) { b.action = action; }
+    println(f"make {label} {primary} {action != nil}");
+    return b;
+}
+
+class Counter { let n: int; }
+
+func twice<T>(value: T, times: int = 2) -> vector<T> {
+    let out = vector<T>();
+    for (let i = 0; i < times; i += 1) { out.push(value); }
+    return out;
+}
+
+func main() -> int {
+    println(box(4));
+    println(box(4, 5));
+    println(box(4, title: "named"));
+    println(box(4, height: 2, scale: 3.0));
+    println(box(width: 7, title: "all"));
+    println(pad("p"));
+    println(pad("p", on: false));
+    let total = new Counter();
+    repeat(3) func(i: int) { total.n += i; };
+    println(f"total {total.n}");
+    println(each(["a", "b"]) func(s: string) -> string { return s + s; });
+    println(each(["a", "b"], sep: "+") func(s: string) -> string { return s; });
+    let b = new Button("Save");
+    println(b.style());
+    println(b.style(size: 20));
+    println(b.style(primary: true));
+    let hits = new Counter();
+    b.on_click() func() { hits.n += 1; };
+    b.on_click(name: "tap") func() { hits.n += 10; };
+    b.action();
+    println(f"hits {hits.n}");
+    println(twice("x").len());
+    println(twice(1, times: 3).len());
+    let fancy = new Fancy("Fancy");
+    println(fancy.style(size: 9));
+    let m = make("Go") func() {};
+    let n = make("Stop", primary: true);
+    println(f"{m.label} {n.label}");
+    return 0;
+}

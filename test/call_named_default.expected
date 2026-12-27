@@ -1,0 +1,22 @@
+box 4x10 @1.500000
+box 4x5 @1.500000
+named 4x10 @1.500000
+box 4x2 @3.000000
+all 7x10 @1.500000
+p:8:-2:ok:true
+p:8:-2:ok:false
+total 3
+aa,bb
+a+b
+Save primary=false size=13
+Save primary=false size=20
+Save primary=true size=13
+Save click
+Save tap
+hits 10
+2
+3
+Fancy primary=false size=9
+make Go false true
+make Stop true false
+Go Stop

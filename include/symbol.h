@@ -60,6 +60,7 @@ struct TypeInfo
 };
 struct Func;
 struct ClassDecl;
+struct ParamList;
 
 struct SymbolInfo
 {
@@ -89,6 +90,7 @@ struct SymbolInfo
     // 类专用信息
     std::vector<std::pair<std::string, TypeInfo>> classFields; // 记录字段布局
     std::unordered_map<std::string, std::vector<TypeInfo>> methodParamTypes; // 方法参数类型
+    std::unordered_map<std::string, const ParamList*> methodParamLists; // 方法形参（名字与默认值）
     std::unordered_map<std::string, TypeInfo> methodReturnTypes; // 方法返回类型
     bool isBuiltin = false;              // 是否为内置函数（skip arg count check for variadic builtins）
     bool isExtern = false;               // 是否为 extern C FFI 函数声明

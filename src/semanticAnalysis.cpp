@@ -873,6 +873,24 @@ void SemanticAnalyzer::resolveParams(const ParamList* params)
     for (const auto& param : params->params) resolveType(*param, param->type);
 }
 
+// 默认值在每个调用处复制一份：只能是字面量（调用方的作用域里看不到被调用者的名字）
+static std::unique_ptr<Expr> copyLiteral(const Expr* expr, const ASTNode& at)
+{
+    std::unique_ptr<Expr> copy;
+    if (auto* n = dynamic_cast<const NumberExpr*>(expr)) copy = std::make_unique<NumberExpr>(n->value, n->intBits);
+    else if (auto* f = dynamic_cast<const FloatNumberExpr*>(expr)) copy = std::make_unique<FloatNumberExpr>(f->value);
+    else if (auto* str = dynamic_cast<const StringLiteralExpr*>(expr)) copy = std::make_unique<StringLiteralExpr>(str->value);
+    else if (dynamic_cast<const NilExpr*>(expr)) copy = std::make_unique<NilExpr>();
+    if (copy) {
+        copy->fileId = at.fileId;
+        copy->lineno = at.lineno;
+        copy->column = at.column;
+        copy->endLine = at.endLine;
+        copy->endColumn = at.endColumn;
+    }
+    return copy;
+}
+
 // 解析继承关系，并按父类在前的顺序登记全部类
 void SemanticAnalyzer::registerClasses(const std::vector<Program*>& modules)
 {
@@ -885,6 +903,7 @@ void SemanticAnalyzer::registerClasses(const std::vector<Program*>& modules)
             auto& returns = classMethodReturnTypes[iface->name];
             for (auto& method : iface->methods) {
                 resolveParams(method->params.get());
+                resolveDefaults(method->params.get(), "接口方法");
                 resolveType(*method, method->returnType, true);
                 if (returns.count(method->name)) {
                     reportError(*method, "接口方法重定义：" + method->name);
@@ -999,6 +1018,7 @@ void SemanticAnalyzer::registerClass(ClassDecl& cls)
         const SymbolInfo& baseInfo = *classSymbols[base];
         info.classFields = baseInfo.classFields;
         info.methodParamTypes = baseInfo.methodParamTypes;
+        info.methodParamLists = baseInfo.methodParamLists;
         info.methodReturnTypes = baseInfo.methodReturnTypes;
         layout = classFieldLayouts[base];
         methodNames = classMethodNames[base];
@@ -1031,6 +1051,7 @@ void SemanticAnalyzer::registerClass(ClassDecl& cls)
     std::vector<std::string> ownMethods;
     for (auto& method : cls.methods) {
         resolveParams(method->params.get());
+        resolveDefaults(method->params.get());
         resolveType(*method, method->returnType, true);
         if (method->isOperator) checkOperatorDecl(*method);
         const std::string& methodName = method->name->ident;
@@ -1059,6 +1080,7 @@ void SemanticAnalyzer::registerClass(ClassDecl& cls)
         }
         impls[methodName] = name + "." + methodName;
         info.methodParamTypes[methodName] = params;
+        info.methodParamLists[methodName] = method->params.get();
         info.methodReturnTypes[methodName] = method->returnType;
     }
     classMethodReturnTypes[name] = info.methodReturnTypes;
@@ -1099,6 +1121,7 @@ void SemanticAnalyzer::registerClass(ClassDecl& cls)
     auto& arities = classCtorArities[name];
     for (auto& ctor : cls.ctors) {
         resolveParams(ctor->params.get());
+        resolveDefaults(ctor->params.get(), "构造函数");
         const std::vector<TypeInfo> params = paramTypesOf(ctor->params.get());
         if (std::find(arities.begin(), arities.end(), params.size()) != arities.end()) {
             reportError(*ctor, "参数数量相同的构造函数重定义：" + name);
@@ -1129,6 +1152,7 @@ void SemanticAnalyzer::resolveSignatures(Program& module)
     }
     for (auto& ext : module.externFuncs) {
         resolveParams(ext->params.get());
+        resolveDefaults(ext->params.get(), "外部函数");
         resolveType(*ext, ext->returnType);
         // vLang 的函数值是闭包对象，C 无法当函数指针调用：C 函数指针写作 extern "C" func(...)
         const std::string fix = "；C 函数指针写作 extern \"C\" func(...) -> R，要把闭包对象交给 C 则声明为 rawptr<void>，"
@@ -1152,6 +1176,7 @@ void SemanticAnalyzer::resolveSignatures(Program& module)
     for (auto& func : module.functions) {
         if (!func->typeParams.empty()) continue; // 泛型函数在实例化时解析
         resolveParams(func->params.get());
+        resolveDefaults(func->params.get());
         resolveType(*func, func->returnType, true);
         if (SymbolInfo* symbol = currentScope->lookupLocal(func->name->ident); symbol && symbol->funcDef == func.get()) {
             symbol->paramTypes = paramTypesOf(func->params.get());
@@ -1356,6 +1381,203 @@ static bool hasExplicitF32(const Expr* expr)
     }
     const TypeInfo t = evaluateExprType(expr);
     return (t.kind == SymbolKind::Float || t.isFloat) && t.pointerLevel == 0 && t.floatBits == 32;
+}
+
+// 默认值复制成调用处的字面量：字面量照抄，const 常量取它的值（常量的值在分析其模块时才求出）
+static std::unique_ptr<Expr> defaultLiteral(const Expr* value, const ASTNode& at)
+{
+    std::unique_ptr<Expr> literal = copyLiteral(value, at);
+    if (literal) return literal;
+    ConstEvalValue v;
+    if (!tryEvalConstExpr(value, v)) return nullptr;
+    if (v.kind == ConstEvalValue::Kind::String) literal = std::make_unique<StringLiteralExpr>(v.strVal);
+    else if (v.kind == ConstEvalValue::Kind::Float) literal = std::make_unique<FloatNumberExpr>(v.floatVal);
+    else {
+        const TypeInfo type = evaluateExprType(value);
+        const int bits = type.kind == SymbolKind::Int && (type.intBits == 1 || type.intBits == 8) ? type.intBits : 0;
+        literal = std::make_unique<NumberExpr>(v.intVal, bits);
+    }
+    literal->fileId = at.fileId;
+    literal->lineno = at.lineno;
+    literal->column = at.column;
+    literal->endLine = at.endLine;
+    literal->endColumn = at.endColumn;
+    return literal;
+}
+
+// 默认值是否为编译期常量：字面量（可带负号）、nil，或 const 常量（不含枚举值）
+static bool isConstDefault(const Expr* value)
+{
+    if (dynamic_cast<const NumberExpr*>(value) || dynamic_cast<const FloatNumberExpr*>(value)
+        || dynamic_cast<const StringLiteralExpr*>(value) || dynamic_cast<const NilExpr*>(value)) return true;
+    if (auto* u = dynamic_cast<const UnaryExpr*>(value)) {
+        return u->op == '-' && !u->overload
+            && (dynamic_cast<const NumberExpr*>(u->rhs.get()) || dynamic_cast<const FloatNumberExpr*>(u->rhs.get()));
+    }
+    const SymbolInfo* sym = nullptr;
+    if (auto* id = dynamic_cast<const IdentExpr*>(value)) sym = id->symbol;
+    else if (auto* m = dynamic_cast<const MemberAccessExpr*>(value)) sym = m->symbol;
+    return sym && sym->isConst && sym->kind != SymbolKind::Enum;
+}
+
+void SemanticAnalyzer::resolveDefaults(const ParamList* cparams, const char* forbidden)
+{
+    if (!cparams || cparams->defaults.empty()) return;
+    auto* params = const_cast<ParamList*>(cparams);
+    const Expr* lastDefault = nullptr;
+    const size_t n = params->params.size();
+    for (size_t i = 0; i < n; ++i) {
+        const IdentExpr& param = *params->params[i];
+        std::unique_ptr<Expr>* slot = i < params->defaults.size() ? &params->defaults[i] : nullptr;
+        if (!slot || !*slot) {
+            // 有默认值的参数之后只能再有最后一个函数参数（由尾随闭包给出）
+            const bool closure = i + 1 == n && (isFuncValueType(param.type) || isCFuncType(param.type));
+            if (lastDefault && !closure) {
+                reportError(*lastDefault, "参数 " + param.ident + " 没有默认值，不能写在有默认值的参数之后"
+                                          "（只有最后一个函数参数可以，由尾随闭包给出）");
+            }
+            continue;
+        }
+        Expr& value = **slot;
+        lastDefault = &value;
+        if (forbidden) {
+            reportError(value, std::string(forbidden) + "的参数不能有默认值");
+            continue;
+        }
+        analyzeExpr(value);
+        if (!isConstDefault(&value)) {
+            reportError(value, "参数 " + param.ident + " 的默认值必须是编译期常量：数字、字符串、true / false、nil 或 const 常量");
+            continue;
+        }
+        expectType(value, param.type, &value);
+        if (auto literal = defaultLiteral(&value, value)) *slot = std::move(literal);
+    }
+}
+
+static std::string bestSuggestion(const std::string& target, const std::vector<std::string>& candidates);
+
+bool SemanticAnalyzer::isNamedCall(StructInitExpr& init)
+{
+    if (!init.typeArgs.empty() || init.fields.empty()) return false;
+    auto isTypeName = [&](SymbolInfo* sym) {
+        return sym->kind == SymbolKind::Program
+            || (classSymbols.count(sym->className) && classSymbols[sym->className] == sym)
+            || (enumSymbols.count(sym->className) && enumSymbols[sym->className] == sym);
+    };
+    if (!init.target) {
+        SymbolInfo* sym = currentScope->lookup(init.name);
+        return sym && sym->kind == SymbolKind::Function;
+    }
+    if (SymbolInfo* member = moduleMember(init.target.get(), init.name)) return member->kind == SymbolKind::Function;
+    if (auto* id = dynamic_cast<IdentExpr*>(init.target.get())) {
+        // 未知的名字（多半是模块）交给 struct 构造报错
+        SymbolInfo* sym = currentScope->lookup(id->ident);
+        return sym && sym->kind != SymbolKind::Function && !isTypeName(sym);
+    }
+    if (auto* inner = dynamic_cast<MemberAccessExpr*>(init.target.get())) {
+        if (SymbolInfo* sym = moduleMember(inner->target.get(), inner->member->ident)) return !isTypeName(sym);
+    }
+    return true;
+}
+
+bool SemanticAnalyzer::normalizeCall(const ASTNode& node, std::unique_ptr<ArgList>& args, const ParamList* params,
+                                     const std::string& name)
+{
+    const bool named = args && !args->names.empty();
+    const bool defaults = params && !params->defaults.empty();
+    const bool trailingClosure = args && args->trailing;
+    if (!named && !defaults && !(trailingClosure && params)) {
+        if (args) args->trailing = false;
+        return true;
+    }
+    if (!params) {
+        reportError(node, name + " 不接受具名实参");
+        return false;
+    }
+    const size_t n = params->params.size();
+    std::vector<std::unique_ptr<Expr>> slots(n);
+    std::vector<std::unique_ptr<Expr>> extra; // 出错时仍要分析的多余实参
+    std::unique_ptr<Expr> trailing;
+    size_t count = args ? args->args.size() : 0;
+    if (args && args->trailing && count > 0) trailing = std::move(args->args[--count]);
+    bool ok = true;
+    size_t positional = 0;
+    int lastNamed = -1;
+    for (size_t i = 0; i < count; ++i) {
+        const std::string label = named ? args->names[i] : "";
+        size_t index = 0;
+        if (label.empty()) {
+            index = positional++;
+            if (index >= n) {
+                reportError(node, "函数调用参数数量不匹配：" + name + " 只有 " + std::to_string(n) + " 个参数");
+                ok = false;
+                extra.push_back(std::move(args->args[i]));
+                continue;
+            }
+        } else {
+            auto it = std::find_if(params->params.begin(), params->params.end(),
+                                   [&](const auto& p) { return p->ident == label; });
+            if (it == params->params.end()) {
+                std::vector<std::string> names;
+                for (const auto& p : params->params) names.push_back(p->ident);
+                const std::string sug = bestSuggestion(label, names);
+                reportError(*args->args[i], name + " 没有名为 " + label + " 的参数"
+                                            + (sug.empty() ? "" : "（您是否想写 '" + sug + "'？）"));
+                ok = false;
+                extra.push_back(std::move(args->args[i]));
+                continue;
+            }
+            index = static_cast<size_t>(it - params->params.begin());
+            if (slots[index]) {
+                reportError(*args->args[i], "参数 " + label + " 已经按位置给出");
+                ok = false;
+                extra.push_back(std::move(args->args[i]));
+                continue;
+            }
+            if (static_cast<int>(index) < lastNamed) {
+                reportError(*args->args[i], "具名实参要按参数的声明顺序书写：" + label + " 应写在 "
+                                            + params->params[lastNamed]->ident + " 之前");
+                ok = false;
+            }
+            lastNamed = static_cast<int>(index);
+        }
+        slots[index] = std::move(args->args[i]);
+    }
+    if (trailing) {
+        if (n == 0 || slots[n - 1]) {
+            reportError(*trailing, n == 0 ? name + " 没有参数，不能接尾随闭包"
+                                          : "尾随闭包对应最后一个参数 " + params->params[n - 1]->ident + "，它已经给出");
+            ok = false;
+            extra.push_back(std::move(trailing));
+        } else {
+            slots[n - 1] = std::move(trailing);
+        }
+    }
+    for (size_t i = 0; i < n; ++i) {
+        if (slots[i]) continue;
+        const Expr* def = i < params->defaults.size() ? params->defaults[i].get() : nullptr;
+        if (def) slots[i] = defaultLiteral(def, node);
+        if (def && !slots[i]) {
+            reportError(node, "参数 " + params->params[i]->ident + " 的默认值在这里还不能求值");
+            ok = false;
+        } else if (!def) {
+            reportError(node, "调用 " + name + " 缺少参数 " + params->params[i]->ident);
+            ok = false;
+        }
+    }
+    if (!args) args = std::make_unique<ArgList>(std::vector<std::unique_ptr<Expr>>());
+    args->args.clear();
+    for (auto& slot : slots) if (slot || ok) args->args.push_back(std::move(slot));
+    if (!ok) {
+        // 已报错：剩下的实参照常分析，以便报告其中的错误
+        for (auto& e : extra) args->args.push_back(std::move(e));
+        args->args.erase(std::remove(args->args.begin(), args->args.end(), nullptr), args->args.end());
+        for (auto& e : args->args) analyzeExpr(*e);
+        args->args.clear();
+    }
+    args->names.clear();
+    args->trailing = false;
+    return ok;
 }
 
 static void checkConstShift(const ASTNode& rhsNode, const TypeInfo& lhsType, const Expr* rhsExpr)
@@ -1765,6 +1987,7 @@ bool SemanticAnalyzer::containsMutableContainer(const TypeInfo& type, std::strin
 void SemanticAnalyzer::analyzeLambda(LambdaExpr& lambda)
 {
     resolveParams(lambda.params.get());
+    resolveDefaults(lambda.params.get(), "匿名函数");
     resolveType(lambda, lambda.returnType, true);
     analyzeBody(lambda.bodyScope, lambda.captures, true, lambda.params.get(), lambda.body.get(),
                 ReturnKind::Value, lambda.returnType, &lambda);
@@ -2084,6 +2307,7 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
             return;
         }
         resolveParams(funcDefStmt->params.get());
+        resolveDefaults(funcDefStmt->params.get());
         resolveType(*funcDefStmt, funcDefStmt->returnType, true);
         declareSymbol(funcName, SymbolInfo{ funcName, *funcDefStmt });
         analyzeFunc(*funcDefStmt);
@@ -2622,6 +2846,10 @@ void SemanticAnalyzer::useFunctionAsValue(const ASTNode& node, SymbolInfo& funct
 void SemanticAnalyzer::analyzeArgs(const ASTNode& node, const ArgList* args, const std::vector<TypeInfo>* paramTypes)
 {
     if (!args) return;
+    if (!args->names.empty()) {
+        reportError(node, "这里的调用不接受具名实参");
+        const_cast<ArgList*>(args)->names.clear();
+    }
     for (size_t i = 0; i < args->args.size(); ++i) {
         analyzeExpr(*args->args[i]);
         if (paramTypes && i < paramTypes->size()) expectType(node, (*paramTypes)[i], args->args[i].get());
@@ -2935,6 +3163,7 @@ void SemanticAnalyzer::analyzeCall(FuncCallExpr& call)
     call.name->scope = currentScope;
     SymbolInfo* function = currentScope->lookup(name);
     if (isGenericFunc(function)) {
+        if (!normalizeCall(call, call.args, function->funcDef->params.get(), name)) return;
         call.name->symbol = analyzeGenericCall(call, name, *function, call.args.get(), call.typeArgs);
         return;
     }
@@ -2949,6 +3178,7 @@ void SemanticAnalyzer::analyzeCall(FuncCallExpr& call)
     }
     if (function && function->kind == SymbolKind::Function) {
         call.name->symbol = function;
+        if (!normalizeCall(call, call.args, function->funcDef ? function->funcDef->params.get() : nullptr, name)) return;
         analyzeFunctionCall(call, *function, name, call.args.get());
         return;
     }
@@ -3526,6 +3756,8 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
     const std::string name = call.method->ident;
     // 模块中的函数或枚举转换（如 std.rand()、utils.trim(s)、os.Kind(2)）
     if (SymbolInfo* function = moduleMember(call.target.get(), name); function && isGenericFunc(function)) {
+        if (!normalizeCall(call, call.args, function->funcDef->params.get(),
+                           static_cast<IdentExpr*>(call.target.get())->ident + "." + name)) return;
         call.function = analyzeGenericCall(call, static_cast<IdentExpr*>(call.target.get())->ident + "." + name,
                                            *function, call.args.get(), call.typeArgs);
         return;
@@ -3538,7 +3770,9 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
     if (SymbolInfo* function = moduleMember(call.target.get(), name)) {
         if (function->kind == SymbolKind::Function) {
             call.function = function;
-            analyzeFunctionCall(call, *function, static_cast<IdentExpr*>(call.target.get())->ident + "." + name, call.args.get());
+            const std::string qualified = static_cast<IdentExpr*>(call.target.get())->ident + "." + name;
+            if (!normalizeCall(call, call.args, function->funcDef ? function->funcDef->params.get() : nullptr, qualified)) return;
+            analyzeFunctionCall(call, *function, qualified, call.args.get());
         } else if (function->kind == SymbolKind::Class && structTypeNames.count(function->className)) {
             call.function = function;
             const size_t argCount = call.args ? call.args->args.size() : 0;
@@ -3669,6 +3903,11 @@ void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
     auto method = cls ? cls->methodParamTypes.find(name) : decltype(cls->methodParamTypes.find(name)){};
     const bool isObject = targetType.kind == SymbolKind::Class && targetType.pointerLevel <= 1;
     const bool found = isObject && cls && cls->kind == SymbolKind::Class && method != cls->methodParamTypes.end();
+    if (found) {
+        auto list = cls->methodParamLists.find(name);
+        if (!normalizeCall(call, call.args, list == cls->methodParamLists.end() ? nullptr : list->second, name)) return;
+        argCount = call.args ? call.args->args.size() : 0;
+    }
     analyzeArgs(call, call.args.get(), found ? &method->second : nullptr);
     if (!isObject || targetType.className.empty() || isTupleType(targetType) || isFuncValueType(targetType)) {
         if (targetType.kind != SymbolKind::Invalid || !hasError) reportError(call, "方法调用目标不是类类型");
@@ -3942,6 +4181,37 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
                 }
             }
         }
+    } else if (auto named = dynamic_cast<StructInitExpr*>(&expr); named && (named->asCall || isNamedCall(*named))) {
+        // f(x: 1) / obj.m(x: 1)：名字是函数或方法，按全部实参具名的调用分析
+        if (!named->asCall) {
+            auto place = [&](ASTNode& n) {
+                n.fileId = named->fileId;
+                n.lineno = named->lineno;
+                n.column = named->column;
+                n.endLine = named->endLine;
+                n.endColumn = named->endColumn;
+            };
+            std::vector<std::unique_ptr<Expr>> values;
+            std::vector<std::string> names;
+            for (auto& [fieldName, value] : named->fields) {
+                names.push_back(fieldName);
+                values.push_back(std::move(value));
+            }
+            named->fields.clear();
+            auto args = std::make_unique<ArgList>(std::move(values));
+            args->names = std::move(names);
+            place(*args);
+            auto callee = std::make_unique<IdentExpr>(named->name);
+            place(*callee);
+            if (named->target) {
+                named->asCall = std::make_unique<MethodCallExpr>(std::move(named->target), std::move(callee), std::move(args));
+            } else {
+                named->asCall = std::make_unique<FuncCallExpr>(std::move(callee), std::move(args));
+            }
+            place(*named->asCall);
+        }
+        analyzeExpr(*named->asCall);
+        named->resolvedType = evaluateExprType(named->asCall.get());
     } else if (auto sinit = dynamic_cast<StructInitExpr*>(&expr)) {
         // 先检查是否为带负载枚举变体构造: Shape.Circle(radius: 1.0) 或 mod.Shape.Circle(radius: 1.0)
         SymbolInfo* enumSym = nullptr;

@@ -854,6 +854,7 @@ struct StructInitExpr: public Expr
     TypeInfo resolvedType;
     std::vector<TypeInfo> typeArgs; // Pair<int, string>(first: 1, second: "a")
     int64_t resolvedVariantTag = -1; // >= 0 时表示带负载枚举变体构造
+    std::unique_ptr<Expr> asCall;    // 名字是函数或方法时，这是全部实参都具名的调用 f(x: 1)
 
     StructInitExpr(std::unique_ptr<Expr> target, std::string name,
                    std::vector<std::pair<std::string, std::unique_ptr<Expr>>> fields);
@@ -1030,6 +1031,9 @@ struct TryExpr: public Expr
 struct ArgList: public ASTNode
 {
     std::vector<std::unique_ptr<Expr>> args;
+    // 具名实参 f(a, size: 2)：与 args 一一对应，位置实参为空串；没有具名实参时为空
+    std::vector<std::string> names;
+    bool trailing = false; // 最后一个实参是写在括号后的尾随闭包 f(a) func() { ... }
 
     ArgList(std::vector<std::unique_ptr<Expr>> args);
 
@@ -1042,6 +1046,8 @@ struct ArgList: public ASTNode
 struct ParamList: public ASTNode
 {
     std::vector<std::unique_ptr<IdentExpr>> params;
+    // 默认值 size: int = 8：与 params 一一对应，没有默认值的为空；一个都没有时整个为空
+    std::vector<std::unique_ptr<Expr>> defaults;
 
     ParamList(std::vector<std::unique_ptr<IdentExpr>> params);
     

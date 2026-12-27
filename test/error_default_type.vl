@@ -1,0 +1,3 @@
+// 默认值的类型与参数一致
+func f(a: int = "one") -> int { return a; }
+func main() -> int { return f(); }

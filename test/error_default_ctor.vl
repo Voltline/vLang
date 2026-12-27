@@ -1,0 +1,3 @@
+// 构造函数按参数个数重载，不能有默认值
+class C { let a: int; init(a: int = 1) { this.a = a; } }
+func main() -> int { return new C().a; }

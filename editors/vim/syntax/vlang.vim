@@ -29,6 +29,8 @@ syn match   vlangImportAs     "\%(\<import\s\+[A-Za-z0-9_.]\+\s\+\)\@<=as\>"
 syn match   vlangTypeName     "\h\w*" contained
 syn match   vlangFunction     "\<\h\w*\ze\s*("
 syn match   vlangFuncDecl     "\<func\s\+\zs\h\w*"
+" 具名实参与形参的名字：f(a, size: 2)、func f(size: int = 8)
+syn match   vlangLabel        "\%([(,]\s*\)\@<=\h\w*\ze\s*:[^:]"
 syn match   vlangOperator     "[-+*/%=<>!&|^~]=\?\|&&\|||\|<<=\?\|>>=\?\|->\|\.\.\."
 
 syn match   vlangNumber       "\<\d[0-9_]*\>"
@@ -72,6 +74,7 @@ hi def link vlangBuiltin      Function
 hi def link vlangReflect      Special
 hi def link vlangFunction     Function
 hi def link vlangFuncDecl     Function
+hi def link vlangLabel        Identifier
 hi def link vlangOperator     Operator
 hi def link vlangNumber       Number
 hi def link vlangFloat        Float

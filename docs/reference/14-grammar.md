@@ -28,7 +28,7 @@ func_decl       = { "@section" "(" STRING ")" | "@link_name" "(" STRING ")" | "e
 extern_decl     = [ "@link_name" "(" STRING ")" ]
                   "extern" STRING "func" IDENT "(" [ params [ "," "..." ] ] ")" [ "->" return_type ] ";" ;
 params          = param { "," param } ;
-param           = IDENT ":" type ;
+param           = IDENT ":" type [ "=" expr ] ;                  (* 默认值：编译期常量 *)
 return_type     = type | "(" type { "," type } ")" ;
 type_params     = "<" type_param { "," type_param } ">" ;
 type_param      = IDENT [ ":" type ] ;
@@ -101,7 +101,9 @@ expr            = expr binop expr | unop expr | postfix ;
 binop           = "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | ">="
                 | "|" | "^" | "&" | "<<" | ">>" | "+" | "-" | "*" | "/" | "%" ;
 unop            = "!" | "-" | "+" | "~" | "try" ;
-postfix         = primary { "(" [ args ] ")" | "[" expr { "," expr } "]" | "." member_name [ "<" types ">" ] } ;
+postfix         = primary { call | "[" expr { "," expr } "]" | "." member_name [ "<" types ">" ] } ;
+call            = "(" [ args [ "," named_args ] | named_args ] ")" [ trailing ] ;
+trailing        = "func" "(" [ params ] ")" [ "->" return_type ] block ;   (* 尾随闭包：最后一个参数 *)
 primary         = literal | IDENT [ "<" types ">" ] | "this" | "super" | "nil" | "(" expr ")"
                 | "new" type [ "(" [ args ] ")" ]
                 | type_name "(" [ args | named_args ] ")"         (* 转换、struct、容器 *)

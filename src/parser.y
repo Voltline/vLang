@@ -138,6 +138,67 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
     }
     return at(loc, new FuncCallExpr(std::move(ident), std::move(arguments)));
 }
+
+// callee(args)：按被调用者的形式生成函数调用、方法调用或函数值调用
+template <typename Location>
+static Expr* makeCallOf(const Location& loc, Expr* callee, ArgList* args)
+{
+    std::unique_ptr<ArgList> arguments(args);
+    if (auto* ident = dynamic_cast<IdentExpr*>(callee); ident && ident->ident != "this") {
+        Expr* result = makeCall(loc, new std::string(ident->ident), arguments.release());
+        if (auto* call = dynamic_cast<FuncCallExpr*>(result)) {
+            /* 名字本身的位置（工具按它查找名字） */
+            call->name->lineno = ident->lineno;
+            call->name->column = ident->column;
+            call->name->endLine = ident->endLine;
+            call->name->endColumn = ident->endColumn;
+        }
+        delete callee;
+        return result;
+    }
+    if (auto* member = dynamic_cast<MemberAccessExpr*>(callee)) {
+        Expr* result = new MethodCallExpr(std::move(member->target), std::move(member->member), std::move(arguments));
+        result->lineno = member->lineno;
+        result->column = member->column;
+        delete callee;
+        return result;
+    }
+    return at(loc, new ValueCallExpr(std::unique_ptr<Expr>(callee), std::move(arguments)));
+}
+
+// 位置实参在前、具名实参在后的实参表
+static ArgList* mixedArgs(ExprList* positional, std::vector<std::pair<std::string, std::unique_ptr<Expr>>>* named)
+{
+    auto* args = new ArgList(positional ? std::move(*positional) : ExprList());
+    delete positional;
+    args->names.assign(args->args.size(), "");
+    for (auto& [name, value] : *named) {
+        args->names.push_back(name);
+        args->args.push_back(std::move(value));
+    }
+    delete named;
+    return args;
+}
+
+// 尾随闭包接在实参表最后
+static ArgList* withTrailing(ArgList* args, Expr* closure)
+{
+    if (!args) args = new ArgList(ExprList());
+    if (!args->names.empty()) args->names.push_back("");
+    args->args.push_back(std::unique_ptr<Expr>(closure));
+    args->trailing = true;
+    return args;
+}
+
+// 形参表追加一个形参；def 是它的默认值（可为空）
+static void addParam(ParamList* list, const std::string& name, const TypeInfo& type, Expr* def)
+{
+    list->params.push_back(std::make_unique<IdentExpr>(name, type));
+    if (def || !list->defaults.empty()) {
+        list->defaults.resize(list->params.size() - 1);
+        list->defaults.push_back(std::unique_ptr<Expr>(def));
+    }
+}
 %}
 
 %union {
@@ -235,7 +296,7 @@ static Expr* makeCall(const Location& loc, std::string* name, ArgList* args)
 %type <matchPattern> match_pattern
 %type <matchPatternList> match_pattern_list
 
-%type <expr> expr
+%type <expr> expr trailing_closure
 %type <format> fstring_parts
 %type <exprList> expr_list
 %type <enumValues> name_list
@@ -1072,26 +1133,41 @@ param_list:
     IDENT
     {
         $$ = new ParamList(std::vector<std::unique_ptr<IdentExpr>>());
-        $$->params.push_back(std::make_unique<IdentExpr>(*$1, TypeInfo{ SymbolKind::Int, {} }));
+        addParam($$, *$1, TypeInfo{ SymbolKind::Int, {} }, nullptr);
         delete $1;
     }
     | IDENT COLON qualified_type
     {
         $$ = new ParamList(std::vector<std::unique_ptr<IdentExpr>>());
-        $$->params.push_back(std::make_unique<IdentExpr>(*$1, *$3));
+        addParam($$, *$1, *$3, nullptr);
+        delete $1;
+        delete $3;
+    }
+    | IDENT COLON qualified_type ASSIGN expr
+    {
+        /* 默认值：size: int = 8 */
+        $$ = new ParamList(std::vector<std::unique_ptr<IdentExpr>>());
+        addParam($$, *$1, *$3, $5);
         delete $1;
         delete $3;
     }
     | param_list COMMA IDENT
     {
         $$ = $1;
-        $$->params.push_back(std::make_unique<IdentExpr>(*$3, TypeInfo{ SymbolKind::Int, {} }));
+        addParam($$, *$3, TypeInfo{ SymbolKind::Int, {} }, nullptr);
         delete $3;
     }
     | param_list COMMA IDENT COLON qualified_type
     {
         $$ = $1;
-        $$->params.push_back(std::make_unique<IdentExpr>(*$3, *$5));
+        addParam($$, *$3, *$5, nullptr);
+        delete $3;
+        delete $5;
+    }
+    | param_list COMMA IDENT COLON qualified_type ASSIGN expr
+    {
+        $$ = $1;
+        addParam($$, *$3, *$5, $7);
         delete $3;
         delete $5;
     }
@@ -1738,25 +1814,24 @@ expr:
     }
     | expr LPAREN opt_args RPAREN
     {
-        std::unique_ptr<ArgList> args($3);
-        if (auto* ident = dynamic_cast<IdentExpr*>($1); ident && ident->ident != "this") {
-            $$ = makeCall(@2, new std::string(ident->ident), args.release());
-            if (auto* call = dynamic_cast<FuncCallExpr*>($$)) {
-                /* 名字本身的位置（工具按它查找名字） */
-                call->name->lineno = ident->lineno;
-                call->name->column = ident->column;
-                call->name->endLine = ident->endLine;
-                call->name->endColumn = ident->endColumn;
-            }
-            delete $1;
-        } else if (auto* member = dynamic_cast<MemberAccessExpr*>($1)) {
-            $$ = new MethodCallExpr(std::move(member->target), std::move(member->member), std::move(args));
-            $$->lineno = member->lineno;
-            $$->column = member->column;
-            delete $1;
-        } else {
-            $$ = at(@2, new ValueCallExpr(std::unique_ptr<Expr>($1), std::move(args)));
-        }
+        $$ = makeCallOf(@2, $1, $3);
+    }
+    | expr LPAREN opt_args RPAREN trailing_closure
+    {
+        $$ = makeCallOf(@2, $1, withTrailing($3, $5));
+    }
+    | expr LPAREN expr_list COMMA named_arg_list opt_comma RPAREN
+    {
+        /* 具名实参：f(a, size: 2) */
+        $$ = makeCallOf(@2, $1, mixedArgs($3, $5));
+    }
+    | expr LPAREN expr_list COMMA named_arg_list opt_comma RPAREN trailing_closure
+    {
+        $$ = makeCallOf(@2, $1, withTrailing(mixedArgs($3, $5), $8));
+    }
+    | expr LPAREN named_arg_list opt_comma RPAREN trailing_closure
+    {
+        $$ = makeCallOf(@2, $1, withTrailing(mixedArgs(nullptr, $3), $6));
     }
     | expr LPAREN named_arg_list opt_comma RPAREN
     {
@@ -1916,6 +1991,14 @@ fstring_parts:
     ;
 
 opt_comma: %empty | COMMA ;
+
+trailing_closure:
+    FUNC LPAREN opt_params RPAREN opt_return_type LBRACE stmt_list RBRACE
+    {
+        $$ = at(@1, new LambdaExpr(std::unique_ptr<ParamList>($3), std::unique_ptr<StmtList>($7), *$5));
+        delete $5;
+    }
+    ;
 
 named_arg:
     member_name COLON expr

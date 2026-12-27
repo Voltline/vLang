@@ -34,6 +34,7 @@
 - Phase 5：`atomic<T>`、`mutex<T>`、`rwlock<T>`、`condvar`、`once`、`cancel_token`、`std.after`，`readonly` 字段，`spawn` 的可共享检查。
 - Phase 7：DWARF、`pub`、增量编译、`vlangc test`、`vlangfmt`、LSP。Phase 9：完整的语言参考文档（[docs/reference](reference/README.md)）。
 - Phase 6：泛型函数、泛型 `class`/`struct`、`interface` 与 `implements`、泛型约束、接口值的动态分发、运算符重载，容器名不再是关键字。顺带：省略返回类型现在表示不返回值（原先默认 `int`，旧代码用 `tools/migrate_return_types.py` 迁移）。下面"三套规则"一段描述的是 Phase 2 之前的状态，保留作为背景。
+- 2026-12-27（为 vOS 的 Visor 界面框架）：参数默认值（编译期常量，在调用处按字面量代入）、具名实参（位置实参之后，按声明顺序）、尾随闭包（最后一个函数参数），见 [5.1](reference/05-functions.md#默认值具名实参与尾随闭包)。
 
 **Phase 2 之前，内存模型有三套规则**
 

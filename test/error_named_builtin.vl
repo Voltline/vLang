@@ -1,0 +1,2 @@
+// 内置函数不接受具名实参
+func main() -> int { let v = vector<int>(); v.push(value: 1); return 0; }

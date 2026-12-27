@@ -1222,6 +1222,7 @@ void StructInitExpr::print(int indent) const
 
 llvm::Value* StructInitExpr::codeGen(CodeGenContext& ctx) const
 {
+    if (asCall) return asCall->codeGen(ctx);
     if (resolvedVariantTag >= 0 && isTaggedEnumType(resolvedType)) {
         const auto& info = taggedEnumLayouts[resolvedType.className];
         llvm::StructType* enumTy = getTaggedEnumStructType(resolvedType.className, ctx.context);

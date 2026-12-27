@@ -152,6 +152,12 @@ private:
     void resolveType(const ASTNode& node, TypeInfo& type, bool allowTuple = false);
     SymbolInfo* resolveClass(const std::string& name);
     void resolveParams(const ParamList* params);
+    // 默认值：检查后折叠成字面量；forbidden 非空时这里不允许默认值（构造函数、接口方法、外部函数、匿名函数）
+    void resolveDefaults(const ParamList* params, const char* forbidden = nullptr);
+    // 具名实参、默认值与尾随闭包改写成按形参顺序的完整实参表；失败时已报错并返回 false
+    bool normalizeCall(const ASTNode& node, std::unique_ptr<ArgList>& args, const ParamList* params, const std::string& name);
+    // 全部实参具名的 f(x: 1) 指的是函数或方法而不是 struct 构造
+    bool isNamedCall(StructInitExpr& init);
 
     void analyzeModule(Program& module);
     void analyzeClass(ClassDecl& cls);

@@ -1,0 +1,4 @@
+// 默认值是编译期常量
+func g() -> int { return 3; }
+func f(a: int = g()) -> int { return a; }
+func main() -> int { return f(); }

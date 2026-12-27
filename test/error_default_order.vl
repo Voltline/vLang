@@ -1,0 +1,3 @@
+// 有默认值的参数之后只能是最后一个函数参数
+func f(a: int = 1, b: int) -> int { return a + b; }
+func main() -> int { return f(b: 2); }

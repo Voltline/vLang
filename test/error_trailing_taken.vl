@@ -1,0 +1,3 @@
+// 尾随闭包对应最后一个参数
+func run(n: int, f: func()) { f(); }
+func main() -> int { run(1, func() { }) func() { }; return 0; }

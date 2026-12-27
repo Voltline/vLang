@@ -9,7 +9,7 @@ func 名字(参数: 类型) { ... }            // 省略返回类型：没有返
 
 - 函数可以在文件顶层按任意顺序声明，也可以互相递归调用，不需要前向声明。
 - 参数按值传递：值类型复制一份，引用类型复制引用（调用方和被调函数看到同一个对象）。函数里可以给参数赋值，这只改变函数自己的副本；写成 `x: readonly int` 则不允许赋值。
-- 没有默认参数、命名参数和可变参数（可变参数只用于 `extern "C"` 声明，见 [10.4](10-unsafe-ffi.md#104-调用-c-函数)）。
+- 参数可以有默认值，调用时可以按名字给出，最后一个函数参数可以写成尾随闭包，见下面的[默认值、具名实参与尾随闭包](#默认值具名实参与尾随闭包)。没有可变参数（只用于 `extern "C"` 声明，见 [10.4](10-unsafe-ffi.md#104-调用-c-函数)）。
 - 函数可以嵌套声明在任何块里，见 [5.4](#54-函数值与闭包)。
 - 泛型函数见 [6.5 泛型](06-user-types.md#65-泛型)。
 
@@ -38,6 +38,47 @@ func main() {
 ```
 ```text
 true true 1 2
+```
+
+### 默认值、具名实参与尾随闭包
+
+参数写成 `名字: 类型 = 值` 就有了默认值，调用时可以省略。默认值必须是编译期常量：数字、字符串、`true` / `false`、`nil`，或 `const` 常量（不能是枚举值或函数调用）；它在每个调用处按字面量代入，所以别的模块调用时看到的也是同一个值。有默认值的参数要放在后面，只有最后一个函数参数可以跟在它们之后（它由尾随闭包给出）。
+
+调用时，位置实参在前，具名实参 `名字: 值` 在后，具名实参按参数的声明顺序书写，任何参数都可以具名给出。全部具名的 `f(width: 1)` 与 struct 的具名构造写法相同：名字是函数或方法时就是调用。
+
+最后一个参数是函数时，可以把闭包写在括号之后：`f(a) func(x: int) { ... }` 与 `f(a, func(x: int) { ... })` 相同。
+
+构造函数按参数个数重载，不能有默认值；接口方法、外部函数和匿名函数也不能有。函数值（`func(int)` 类型）只能按位置调用。
+
+```vlang
+const GAP = 8;
+
+func label(text: string, size: int = 13, bold: bool = false) -> string {
+    return f"{text}/{size}/{bold}";
+}
+
+func row(spacing: int = GAP, each: func(int) -> string) -> string {
+    let out = "";
+    for (let i = 0; i < 3; i += 1) { out += each(i * spacing); }
+    return out;
+}
+
+func main() {
+    println(label("a"));
+    println(label("b", 20));
+    println(label("c", bold: true));
+    println(label(text: "d", size: 9));
+    println(row() func(x: int) -> string { return f"[{x}]"; });
+    println(row(spacing: 1) func(x: int) -> string { return f"{x}"; });
+}
+```
+```text
+a/13/false
+b/20/false
+c/13/true
+d/9/false
+[0][8][16]
+012
 ```
 
 ## 5.2 返回值
