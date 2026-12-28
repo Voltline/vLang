@@ -1,0 +1,36 @@
+import std;
+
+class Box {
+    let v: int;
+    Box(v: int) { this.v = v; }
+}
+
+func use_box() -> int {
+    let b = new Box(42);
+    let c = b;
+    return c.v;
+}
+
+func main() {
+    let init_on = std.counters_enabled();
+    println("init_on", init_on);
+
+    std.set_counters(false);
+    std.reset_counters();
+    let _ = use_box();
+    let a0, f0, r0, l0 = std.alloc_counters();
+    println("off", a0, f0, r0, l0);
+
+    std.set_counters(true);
+    std.reset_counters();
+    let _ = use_box();
+    let a1, f1, r1, l1 = std.alloc_counters();
+    let ok = a1 >= 1 && f1 >= 1 && r1 >= 1 && l1 >= 2;
+    println("on_ok", ok);
+
+    std.reset_counters();
+    let a2, f2, r2, l2 = std.alloc_counters();
+    println("reset", a2, f2, r2, l2);
+
+    std.set_counters(false);
+}

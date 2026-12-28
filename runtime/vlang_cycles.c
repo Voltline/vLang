@@ -588,6 +588,8 @@ void vlang_runtime_init(void) {
     main_thread = pthread_self();
     vlang__candidate_hook = candidate;
     vlang__buffer_full_hook = buffer_full;
+    const char* cnt = getenv("VLANG_COUNTERS");
+    if (cnt && *cnt && *cnt != '0') vlang_counters_enable(1);
 }
 
 void vlang__timers_shutdown(void);

@@ -35,6 +35,7 @@ void  vlang__mem_free(void* ptr, uint64_t size);
 uint64_t vlang_trim_slabs(void);
 
 /* ===== Per-thread statistics shards ===== */
+extern int vlang__counters_enabled;
 typedef struct VlangStats {
     int64_t            live_objects;
     int64_t            live_bytes;

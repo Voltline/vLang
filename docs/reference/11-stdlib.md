@@ -303,6 +303,12 @@ import std;
 | `std.sleep_ms(ms: int)` | 休眠 |
 | `std.after(ms: i64) -> channel<bool>` | 经过 ms 毫秒后可以从返回的通道收到一个值，常用于 `select` 超时 |
 | `std.rand() -> int`、`std.srand(seed: int)` | C 库的伪随机数 |
+| `std.counters_enabled() -> bool` | 是否已启用当前进程的按线程分配/引用计数统计（环境变量 `VLANG_COUNTERS=1` 启动时自动开启，默认关闭） |
+| `std.set_counters(on: bool)` | 开启或关闭按线程分配/引用计数统计 |
+| `std.reset_counters()` | 将当前线程的分配/释放/retain/release 计数器清零 |
+| `std.alloc_counters() -> (i64, i64, i64, i64)` | 返回当前线程的 `(allocs, frees, retains, releases)` |
+| `std.thread_allocs() -> i64`、`std.thread_frees() -> i64` | 当前线程累计的堆对象分配与释放次数 |
+| `std.thread_retains() -> i64`、`std.thread_releases() -> i64` | 当前线程累计的 `vlang_retain` 与 `vlang_release` 调用次数 |
 
 ## 11.6 `os` 模块
 

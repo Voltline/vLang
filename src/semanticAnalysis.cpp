@@ -435,6 +435,14 @@ void SemanticAnalyzer::importBuiltinModule(const std::string& name)
         }
         declareBuiltin("std.rand",     "vlang_rand",     {},        intType);
         declareBuiltin("std.srand",    "vlang_srand",    {intType}, voidType);
+        declareBuiltin("std.thread_allocs",   "vlang_thread_allocs",   {}, i64Type);
+        declareBuiltin("std.thread_frees",    "vlang_thread_frees",    {}, i64Type);
+        declareBuiltin("std.thread_retains",  "vlang_thread_retains",  {}, i64Type);
+        declareBuiltin("std.thread_releases", "vlang_thread_releases", {}, i64Type);
+        if (SymbolInfo* f = moduleScope->lookup("__counters_enabled")) moduleScope->alias("std.counters_enabled", f);
+        if (SymbolInfo* f = moduleScope->lookup("__set_counters")) moduleScope->alias("std.set_counters", f);
+        if (SymbolInfo* f = moduleScope->lookup("__reset_counters")) moduleScope->alias("std.reset_counters", f);
+        if (SymbolInfo* f = moduleScope->lookup("__alloc_counters")) moduleScope->alias("std.alloc_counters", f);
         {
             // std.parallel_for(lo, hi, grain) func(a: int, b: int) { ... }：[lo, hi) 按 grain 切成块并行执行
             TypeInfo body = makeFuncType(voidType, { intType, intType });

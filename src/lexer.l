@@ -338,7 +338,9 @@ f\"         { updateLocationAndColumn(); BEGIN(FSTRING); return FSTR_BEGIN; }
 {ident}     {
                 updateLocationAndColumn();
                 if (!strcmp(yytext, "error") || !strcmp(yytext, "parse_int") || !strcmp(yytext, "readln")
-                    || !strcmp(yytext, "parallel_chunks") || !strcmp(yytext, "parallel_reduce")) {
+                    || !strcmp(yytext, "parallel_chunks") || !strcmp(yytext, "parallel_reduce")
+                    || !strcmp(yytext, "counters_enabled") || !strcmp(yytext, "set_counters")
+                    || !strcmp(yytext, "reset_counters") || !strcmp(yytext, "alloc_counters")) {
                     usesPrelude = true;
                 }
                 yylval.ident = new std::string{ yytext };

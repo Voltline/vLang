@@ -194,6 +194,15 @@ void    vlang_sleep_ms(int ms);
 int     vlang_rand(void);
 void    vlang_srand(int seed);
 
+/* ===== Per-thread runtime counters (VLANG_COUNTERS=1) ===== */
+int32_t vlang_counters_enabled(void);
+void    vlang_counters_enable(int32_t on);
+void    vlang_counters_reset(void);
+int64_t vlang_thread_allocs(void);
+int64_t vlang_thread_frees(void);
+int64_t vlang_thread_retains(void);
+int64_t vlang_thread_releases(void);
+
 /* ===== os module (conventions in vlang_os.c) ===== */
 int32_t vlang_os_errno(void);
 void*   vlang_os_strerror(int32_t number);
