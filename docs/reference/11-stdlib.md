@@ -458,7 +458,7 @@ func main() {
 
 ## 11.9 `tls` 模块
 
-`tls` 提供 TLS 1.2 / 1.3 客户端连接（OpenSSL 3），也可以用同一个接口建立明文 TCP 连接（`Config.plain`），供既可能加密也可能不加密的协议使用（HTTP、WebSocket）。地址可以是域名、IPv4 或 IPv6。导入 `tls` 或 `http` 的程序要链接 `-lssl -lcrypto`：vlangc 自己链接时会自动加上（OpenSSL 在 `$VLANG_OPENSSL_DIR`，或 macOS 上 Homebrew 的 `openssl@3`）；用 `-emit-ir` 交给别的工具链接时（例如 vOS 的 `toolchain/vlang-vos`）需要自己加。运行时编译时没有 OpenSSL 的头文件，TLS 连接会失败并报告 "TLS is not available"。
+`tls` 提供 TLS 1.2 / 1.3 客户端连接（OpenSSL 3），也可以用同一个接口建立明文 TCP 连接（`Config.plain`），供既可能加密也可能不加密的协议使用（HTTP、WebSocket）。地址可以是域名、IPv4 或 IPv6。导入 `tls`、`http` 或 `websocket` 的程序要链接 `-lssl -lcrypto`：vlangc 自己链接时会自动加上（OpenSSL 在 `$VLANG_OPENSSL_DIR`，或 macOS 上 Homebrew 的 `openssl@3`）；用 `-emit-ir` 交给别的工具链接时（例如 vOS 的 `toolchain/vlang-vos`）需要自己加。运行时编译时没有 OpenSSL 的头文件，TLS 连接会失败并报告 "TLS is not available"。
 
 | 签名 | 说明 |
 |---|---|
@@ -469,14 +469,18 @@ func main() {
 | `Config.plain: bool` | 不用 TLS，明文 TCP |
 | `Config.alpn: string` | 提供的应用层协议，逗号分隔，例如 `"h2,http/1.1"` |
 | `Config.timeout_ms: int` | 连接与每次读写的超时；0 表示一直等待 |
+| `Config.server_name: string` | 证书上应有的名字（也用作 SNI），与连接的地址不同时填写，例如按 IP 连接一台证书写着 `localhost` 的机器 |
 | `Conn.read(max: int) -> (string, error)` | 至多 max 字节，有数据就返回；连接结束时为 `""` |
 | `Conn.read_into(buf: span<byte>) -> (int, error)` | 读入 buf，返回字节数，结束时为 0 |
 | `Conn.read_all() -> (string, error)` | 读到对方关闭连接 |
 | `Conn.write(data: string) -> error`、`write_bytes(data: span<readonly byte>) -> error` | 写入全部数据 |
 | `Conn.protocol() -> string` | TLS 版本，例如 `"TLSv1.3"`；明文连接为 `""` |
 | `Conn.alpn() -> string` | 服务器选中的应用层协议，没有时为 `""` |
+| `Conn.set_timeout(ms: int)` | 改变之后每次读写的超时；0 表示一直等待 |
 | `Conn.fd() -> int` | 底层套接字，可交给 `sys.poll`；关闭后为 -1 |
 | `Conn.close()` | 发送 close_notify 并关闭；对象释放时自动关闭 |
+| `sha1(data: string) -> string` | 20 字节的 SHA-1 摘要，给需要它的协议使用（如 WebSocket 握手），不用于安全目的 |
+| `random_bytes(n: int) -> string` | n 个来自密码学随机源的字节 |
 
 `Config` 的零值就是安全的设置：TLS、检查证书和主机名。错误是 `tls.Error`，内容说明原因，例如 `TLS handshake with 127.0.0.1: certificate verify failed: IP address mismatch`。对方不发 close_notify 直接断开时，读到的是连接结束而不是错误。
 
@@ -504,7 +508,7 @@ func main() {
 | `send(req: Request) -> (Response, error)` | 发送请求 |
 | `parse_url(url: string) -> (Url, error)` | 拆开绝对 URL：`scheme`、`host`（IPv6 不带方括号）、`port`、`path`（含查询，至少为 `"/"`）；`authority()` 是 Host 头的写法，`text()` 是完整 URL |
 | `Request.headers: map<string, string>` | 原样发送；Host、Content-Length、Connection 由模块设置 |
-| `Request.body: string`、`ca_file`、`insecure` | 正文；后两项同 `tls.Config` |
+| `Request.body: string`、`ca_file`、`insecure`、`server_name` | 正文；后三项同 `tls.Config` |
 | `Request.timeout_ms: int` | 连接与每次读取的超时，0 表示 30 秒 |
 | `Request.max_redirects: int` | 最多跟随几次，0 表示 5，-1 表示不跟随 |
 | `Response.status`、`reason`、`version`、`body`、`url` | 状态码、原因短语、`"HTTP/1.1"`、正文、最终应答的 URL |
@@ -529,7 +533,89 @@ func main() {
 }
 ```
 
-## 11.11 `testing` 模块
+## 11.11 `websocket` 模块
+
+`websocket` 是建立在 `tls` 之上的 WebSocket 客户端（RFC 6455），支持 `ws://` 与 `wss://`。分片的消息拼好后交出；服务器的 ping 在 `receive()` 里自动回 pong，pong 被跳过；客户端发出的帧按规定加掩码。
+
+| 签名 | 说明 |
+|---|---|
+| `connect(url: string) -> (Conn, error)` | 握手并检查 `Sec-WebSocket-Accept` |
+| `dial(url: string, opts: Options) -> (Conn, error)` | 按 `opts` 连接 |
+| `Options.ca_file`、`insecure`、`server_name` | 同 `tls.Config` |
+| `Options.timeout_ms: int` | 连接与握手的超时，0 表示 30 秒；握手之后 `receive()` 一直等待 |
+| `Options.headers: map<string, string>` | 随握手发送，例如 `Authorization`、`Origin` |
+| `Options.protocols: string` | 提供的子协议，逗号分隔 |
+| `Options.max_message: int` | `receive()` 接受的最大消息，0 表示 64 MiB |
+| `Conn.protocol: string` | 服务器选中的子协议，没有时为 `""` |
+| `Conn.send_text(text: string) -> error`、`send_binary(data: string) -> error`、`send_bytes(data: span<readonly byte>) -> error` | 发送一条消息 |
+| `Conn.ping(data: string) -> error` | 发送 ping |
+| `Conn.receive() -> (Message, error)` | 下一条消息；对方关闭时得到 `kind` 为 `CLOSE` 的消息，并回应关闭 |
+| `Conn.close(code: int, reason: string) -> error` | 发送关闭帧（正常关闭用 1000）并关闭连接 |
+| `Conn.fd() -> int`、`pending() -> bool` | 给 `sys.poll` 用的套接字；`pending()` 为 true 时已有缓冲的数据，直接调用 `receive()` |
+| `Message.kind`、`data`、`close_code` | `TEXT`、`BINARY` 或 `CLOSE`；内容（关闭时为原因）；关闭码，对方没有给出时为 1005 |
+
+```vlang ignore
+import websocket;
+
+func main() {
+    let opts = new websocket.Options();
+    opts.headers["Authorization"] = "Bearer token";
+    let ws, err = websocket.dial("wss://example.com/ws", opts);
+    if (err != nil) { println(err.message()); return; }
+    let _ = ws.send_text("hello");
+    let m, err2 = ws.receive();
+    if (err2 == nil && m.kind == websocket.TEXT) { println(m.data); }
+    let _ = ws.close(1000, "");
+}
+```
+
+## 11.12 `protobuf` 模块
+
+`protobuf` 是 Protocol Buffers 二进制格式的编码与解码，`protoc-gen-vlang` 生成的代码使用它（见 [12.10 protoc-gen-vlang](12-tools.md#1210-protoc-gen-vlang)），也可以直接使用。字节放在 `string` 里。
+
+| 签名 | 说明 |
+|---|---|
+| `Writer.int32`、`int64`、`uint32`、`uint64`、`sint32`、`sint64`、`bool` `(field: int, v)` | varint 字段；负的 int32 与 int64 占十个字节，sint 用 zigzag |
+| `Writer.fixed32`、`fixed64`、`sfixed32`、`sfixed64`、`float`、`double` `(field: int, v)` | 定长字段 |
+| `Writer.bytes(field: int, s: string)` | string 与 bytes 字段，以及编码好的子消息 |
+| `Writer.nested(field: int, w: Writer)` | 一个长度前缀字段，内容是另一个 Writer 写出的（打包的 repeated、map 条目） |
+| `Writer.raw_varint`、`raw_fixed32`、`raw_fixed64`、`raw_bytes`、`tag(field, wire)` | 不带标签的值，用于打包的 repeated |
+| `Writer.finish() -> string`、`len() -> int` | 编码结果，长度 |
+| `new Reader(data: string)`、`Reader.done() -> bool` | 从头读；是否读完 |
+| `Reader.tag() -> (int, int, error)` | 下一个字段的编号与线路类型（`VARINT`、`FIXED64`、`LEN`、`FIXED32` 等） |
+| `Reader.varint() -> (u64, error)`、`fixed32() -> (u32, error)`、`fixed64() -> (u64, error)`、`bytes() -> (string, error)` | 读一个值 |
+| `Reader.nested() -> (Reader, error)` | 长度前缀字段作为一个新的 Reader |
+| `Reader.skip(wire: int) -> error` | 跳过一个字段 |
+| `Reader.varints`、`fixed32s`、`fixed64s` `(wire: int, out: vector<...>) -> error` | repeated 标量，打包与不打包的都接受 |
+| `zigzag32`、`zigzag64`、`unzigzag32`、`unzigzag64`、`f64_bits`、`f32_bits`、`f64_from_bits`、`f32_from_bits` | 值与线路上的整数之间的换算 |
+| `wire_error(field: int, wire: int) -> error` | 线路类型与字段类型不符时的错误 |
+
+```vlang
+import protobuf;
+
+func main() {
+    let w = new protobuf.Writer();
+    w.int32(1, 150);
+    w.bytes(2, "testing");
+    let r = new protobuf.Reader(w.finish());
+    while (!r.done()) {
+        let field, wire, _ = r.tag();
+        if (wire == protobuf.VARINT) {
+            let v, _ = r.varint();
+            println(field, v);
+        } else {
+            let s, _ = r.bytes();
+            println(field, s);
+        }
+    }
+}
+```
+```text
+1 150
+2 testing
+```
+
+## 11.13 `testing` 模块
 
 给 `vlangc test` 的测试函数使用（见 [12.3 测试](12-tools.md#123-vlangc-test)）。每个函数成功时返回 `nil`，失败时返回描述问题的 error，所以可以和 `try` 连用：
 

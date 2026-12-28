@@ -13,13 +13,32 @@ inline const char* const tlsModuleSource = R"vlang(
 //     let reply = try conn.read_all();
 
 extern "C" func vlang_tls_connect(host: string, port: i32, tls: i32, ca_file: string, insecure: i32,
-                                  alpn: string, timeout_ms: i32) -> rawptr<void>;
+                                  alpn: string, timeout_ms: i32, server_name: string) -> rawptr<void>;
 extern "C" func vlang_tls_read(h: rawptr<void>, buf: rawptr<void>, cap: i32) -> i32;
 extern "C" func vlang_tls_write(h: rawptr<void>, data: rawptr<void>, len: i32) -> i32;
 extern "C" func vlang_tls_info(h: rawptr<void>, which: i32, buf: rawptr<void>, cap: i32) -> i32;
 extern "C" func vlang_tls_fd(h: rawptr<void>) -> i32;
+extern "C" func vlang_tls_set_timeout(h: rawptr<void>, timeout_ms: i32) -> void;
 extern "C" func vlang_tls_close(h: rawptr<void>) -> void;
 extern "C" func vlang_tls_error(buf: rawptr<void>, cap: i32) -> i32;
+extern "C" func vlang_tls_sha1(data: rawptr<void>, len: i32, out: rawptr<void>) -> i32;
+extern "C" func vlang_tls_random(out: rawptr<void>, len: i32) -> i32;
+
+// The 20-byte SHA-1 digest of data (for protocols that need it, such as the WebSocket handshake;
+// not for security)
+pub func sha1(data: string) -> string {
+    let out = vector<byte>(20);
+    let b = data.bytes();
+    unsafe { let _ = vlang_tls_sha1(rawptr<void>(b.raw_ptr()), i32(b.len()), rawptr<void>(out.span().raw_ptr())); }
+    return string(out.span());
+}
+
+// n bytes from a cryptographic random source
+pub func random_bytes(n: int) -> string {
+    let out = vector<byte>(n);
+    unsafe { let _ = vlang_tls_random(rawptr<void>(out.span().raw_ptr()), i32(n)); }
+    return string(out.span());
+}
 
 pub class Error extends error {
     Error(text: string) { super(text); }
@@ -41,6 +60,7 @@ pub class Config {
     let plain: bool;        // no TLS: a plain TCP connection
     let alpn: string;       // protocols to offer, comma-separated, such as "h2,http/1.1"
     let timeout_ms: int;    // for connecting and each read or write; 0 waits as long as it takes
+    let server_name: string;    // the name the certificate must have (and SNI), when it is not the host
 }
 
 // A connection; closed when it is released, or by close()
@@ -120,6 +140,12 @@ pub class Conn {
     // The protocol the server chose from Config.alpn, or ""
     func alpn() -> string { return this.__info(1); }
 
+    // Read and write timeouts from now on; 0 waits as long as it takes
+    func set_timeout(ms: int) {
+        if (!this.__open()) { return; }
+        unsafe { vlang_tls_set_timeout(this.handle, i32(ms)); }
+    }
+
     // The socket, for sys.poll; -1 once closed
     func fd() -> int {
         if (!this.__open()) { return -1; }
@@ -150,7 +176,7 @@ pub func dial(host: string, port: int, config: Config) -> (Conn, error) {
     let a: u64 = 0;
     unsafe {
         h = vlang_tls_connect(host, i32(port), i32(use_tls), config.ca_file, i32(insecure), config.alpn,
-                              i32(config.timeout_ms));
+                              i32(config.timeout_ms), config.server_name);
         a = u64(h.addr());
     }
     if (a == 0) { return nil, __reason(); }
@@ -276,6 +302,7 @@ pub class Request {
     let body: string;
     let ca_file: string;                // as tls.Config
     let insecure: bool;
+    let server_name: string;
     let timeout_ms: int;                // for connecting and each read; 0 means 30 s
     let max_redirects: int;             // followed for GET and HEAD, and 303 after any method; 0 means 5, -1 none
 }
@@ -473,6 +500,7 @@ func __exchange(u: Url, method: string, req: Request, body: string) -> (Response
     cfg.plain = u.scheme == "http";
     cfg.ca_file = req.ca_file;
     cfg.insecure = req.insecure;
+    cfg.server_name = req.server_name;
     cfg.timeout_ms = req.timeout_ms;
     if (cfg.timeout_ms == 0) { cfg.timeout_ms = 30000; }
     if (!cfg.plain) { cfg.alpn = "http/1.1"; }
@@ -568,5 +596,338 @@ func __exchange(u: Url, method: string, req: Request, body: string) -> (Response
     resp.body = string(out.span());
     conn.close();
     return resp, nil;
+}
+)vlang";
+
+inline const char* const websocketModuleSource = R"vlang(
+// WebSocket clients (RFC 6455) over tls: ws:// and wss:// URLs, text and binary messages,
+// fragmented messages put back together, pings answered by themselves.
+//
+//     let ws = try websocket.connect("wss://example.com/ws");
+//     try ws.send_text("hello");
+//     let m = try ws.receive();
+//     if (m.kind == websocket.TEXT) { println(m.data); }
+
+import tls;
+import http;
+
+pub const CONTINUATION = 0;
+pub const TEXT = 1;
+pub const BINARY = 2;
+pub const CLOSE = 8;
+pub const PING = 9;
+pub const PONG = 10;
+
+pub class Error extends error {
+    Error(text: string) { super(text); }
+}
+
+pub class Options {
+    let ca_file: string;                // as tls.Config
+    let insecure: bool;
+    let server_name: string;
+    let timeout_ms: int;                // for connecting and the handshake; 0 means 30 s. receive() then waits as long as it takes
+    let headers: map<string, string>;   // sent with the handshake, such as Authorization or Origin
+    let protocols: string;              // subprotocols to offer, comma-separated
+    let max_message: int;               // the largest message receive() takes; 0 means 64 MiB
+}
+
+pub class Message {
+    let kind: int;          // TEXT, BINARY, or CLOSE when the other side closed
+    let data: string;       // the payload; for CLOSE, the reason
+    let close_code: int;    // for CLOSE: the status code, 1005 when none was sent
+}
+
+func __base64(s: string) -> string {
+    let table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let out = vector<byte>();
+    let i = 0;
+    while (i + 2 < s.len()) {
+        let n = (int(s[i]) << 16) | (int(s[i + 1]) << 8) | int(s[i + 2]);
+        out.push(table[(n >> 18) & 63]);
+        out.push(table[(n >> 12) & 63]);
+        out.push(table[(n >> 6) & 63]);
+        out.push(table[n & 63]);
+        i += 3;
+    }
+    let rest = s.len() - i;
+    if (rest == 1) {
+        let n = int(s[i]) << 16;
+        out.push(table[(n >> 18) & 63]);
+        out.push(table[(n >> 12) & 63]);
+        out.push(byte(61));
+        out.push(byte(61));
+    } else if (rest == 2) {
+        let n = (int(s[i]) << 16) | (int(s[i + 1]) << 8);
+        out.push(table[(n >> 18) & 63]);
+        out.push(table[(n >> 12) & 63]);
+        out.push(table[(n >> 6) & 63]);
+        out.push(byte(61));
+    }
+    return string(out.span());
+}
+
+pub class Conn {
+    let conn: tls.Conn;
+    let protocol: string;               // the subprotocol the server chose, or ""
+    let buf: vector<byte>;
+    let pos: int;
+    let end: int;
+    let max_message: int;
+    let sent_close: bool;
+    let got_close: bool;
+
+    Conn(conn: tls.Conn, max_message: int) {
+        this.conn = conn;
+        this.buf = vector<byte>(65536);
+        this.max_message = max_message;
+    }
+
+    // At least n bytes buffered after pos; false at the end of the stream
+    func __need(n: int) -> (bool, error) {
+        while (this.end - this.pos < n) {
+            if (this.pos > 0) {
+                let k = this.end - this.pos;
+                if (k > 0) {
+                    let tmp = vector<byte>(k);
+                    tmp.span().copy_from(this.buf.span(this.pos, k));
+                    this.buf.span(0, k).copy_from(tmp.span());
+                }
+                this.pos = 0;
+                this.end = k;
+            }
+            if (this.buf.len() < n) { this.buf.resize(n); }
+            let got, err = this.conn.read_into(this.buf.span(this.end, this.buf.len() - this.end));
+            if (err != nil) { return false, err; }
+            if (got == 0) { return false, nil; }
+            this.end += got;
+        }
+        return true, nil;
+    }
+
+    // A line of the handshake response, without its line break
+    func __line() -> (string, error) {
+        let scan = 0;
+        while (true) {
+            for (let i = this.pos + scan; i < this.end; i += 1) {
+                if (this.buf[i] == byte(10)) {
+                    let stop = i;
+                    if (stop > this.pos && this.buf[stop - 1] == byte(13)) { stop -= 1; }
+                    let line = string(this.buf.span(this.pos, stop - this.pos));
+                    this.pos = i + 1;
+                    return line, nil;
+                }
+            }
+            scan = this.end - this.pos;
+            if (scan > 16384) { return "", new Error("handshake: response line too long"); }
+            let more, err = this.__need(scan + 1);
+            if (err != nil) { return "", err; }
+            if (!more) { return "", new Error("handshake: connection closed"); }
+        }
+        return "", nil;
+    }
+
+    // One frame of kind op; the payload masked, as clients must
+    func send_frame(op: int, payload: span<readonly byte>, fin: bool) -> error {
+        if (this.sent_close) { return new Error("send: the connection is closing"); }
+        let n = payload.len();
+        let head = 2 + 4;
+        if (n >= 126) { head += 2; }
+        if (n >= 65536) { head += 6; }
+        let frame = vector<byte>(head + n);
+        let b0 = op & 15;
+        if (fin) { b0 |= 128; }
+        frame[0] = byte(b0);
+        let at = 2;
+        if (n < 126) {
+            frame[1] = byte(128 | n);
+        } else if (n < 65536) {
+            frame[1] = byte(128 | 126);
+            frame[2] = byte((n >> 8) & 255);
+            frame[3] = byte(n & 255);
+            at = 4;
+        } else {
+            frame[1] = byte(128 | 127);
+            let big = u64(n);
+            for (let i = 0; i < 8; i += 1) { frame[2 + i] = byte((big >> u64(56 - 8 * i)) & u64(255)); }
+            at = 10;
+        }
+        let key = tls.random_bytes(4);
+        for (let i = 0; i < 4; i += 1) { frame[at + i] = key[i]; }
+        at += 4;
+        for (let i = 0; i < n; i += 1) { frame[at + i] = payload[i] ^ key[i & 3]; }
+        return this.conn.write_bytes(frame.span());
+    }
+
+    func send_text(text: string) -> error { return this.send_frame(TEXT, text.bytes(), true); }
+    func send_binary(data: string) -> error { return this.send_frame(BINARY, data.bytes(), true); }
+    func send_bytes(data: span<readonly byte>) -> error { return this.send_frame(BINARY, data, true); }
+    func ping(data: string) -> error { return this.send_frame(PING, data.bytes(), true); }
+
+    // The next message; pings are answered and pongs skipped on the way. After the other side
+    // closes, a CLOSE message, and the close is answered.
+    func receive() -> (Message, error) {
+        let msg = new Message();
+        let parts = vector<byte>();
+        let kind = -1;
+        while (true) {
+            if (this.got_close) { return nil, new Error("receive: the connection is closed"); }
+            let ok, err = this.__need(2);
+            if (err != nil) { return nil, err; }
+            if (!ok) { return nil, new Error("receive: connection closed without a close frame"); }
+            let b0 = int(this.buf[this.pos]);
+            let b1 = int(this.buf[this.pos + 1]);
+            let fin = (b0 & 128) != 0;
+            let op = b0 & 15;
+            let masked = (b1 & 128) != 0;
+            let n = b1 & 127;
+            let head = 2;
+            if (n == 126) { head = 4; }
+            if (n == 127) { head = 10; }
+            if (masked) { head += 4; }
+            let ok2, err2 = this.__need(head);
+            if (err2 != nil) { return nil, err2; }
+            if (!ok2) { return nil, new Error("receive: connection closed in a frame"); }
+            if (n == 126) {
+                n = (int(this.buf[this.pos + 2]) << 8) | int(this.buf[this.pos + 3]);
+            } else if (n == 127) {
+                let big: u64 = 0;
+                for (let i = 0; i < 8; i += 1) { big = (big << u64(8)) | u64(this.buf[this.pos + 2 + i]); }
+                if (big > u64(this.max_message)) { return nil, new Error(f"receive: message larger than {this.max_message} bytes"); }
+                n = int(big);
+            }
+            if (n < 0 || n > this.max_message || parts.len() + n > this.max_message) {
+                return nil, new Error(f"receive: message larger than {this.max_message} bytes");
+            }
+            let key_at = this.pos + head - 4;
+            let ok3, err3 = this.__need(head + n);
+            if (err3 != nil) { return nil, err3; }
+            if (!ok3) { return nil, new Error("receive: connection closed in a frame"); }
+            key_at = this.pos + head - 4;
+            let start = this.pos + head;
+            if (masked) {
+                for (let i = 0; i < n; i += 1) { this.buf[start + i] = this.buf[start + i] ^ this.buf[key_at + (i & 3)]; }
+            }
+            let payload = this.buf.span(start, n);
+            this.pos = start + n;
+            if (op == PING) {
+                let werr = this.send_frame(PONG, payload, true);
+                if (werr != nil) { return nil, werr; }
+                continue;
+            }
+            if (op == PONG) { continue; }
+            if (op == CLOSE) {
+                this.got_close = true;
+                let m = new Message();
+                m.kind = CLOSE;
+                m.close_code = 1005;
+                if (n >= 2) {
+                    m.close_code = (int(payload[0]) << 8) | int(payload[1]);
+                    m.data = string(payload.span(2, n - 2));
+                }
+                if (!this.sent_close) {
+                    let echo = n;
+                    if (echo > 2) { echo = 2; }
+                    let _ = this.send_frame(CLOSE, payload.span(0, echo), true);
+                    this.sent_close = true;
+                }
+                this.conn.close();
+                return m, nil;
+            }
+            if (op == TEXT || op == BINARY) {
+                if (kind >= 0) { return nil, new Error("receive: a new message inside a fragmented one"); }
+                kind = op;
+            } else if (op != CONTINUATION || kind < 0) {
+                return nil, new Error(f"receive: unexpected frame {op}");
+            }
+            let at = parts.len();
+            parts.resize(at + n);
+            parts.span(at, n).copy_from(payload);
+            if (fin) {
+                msg.kind = kind;
+                msg.data = string(parts.span());
+                return msg, nil;
+            }
+        }
+        return nil, nil;
+    }
+
+    // Sends a close frame with code (1000 for a normal close) and reason, then closes the connection
+    func close(code: int, reason: string) -> error {
+        if (this.got_close || this.sent_close) {
+            this.conn.close();
+            return nil;
+        }
+        let p = vector<byte>();
+        p.push(byte((code >> 8) & 255));
+        p.push(byte(code & 255));
+        for b in reason { p.push(b); }
+        let err = this.send_frame(CLOSE, p.span(), true);
+        this.sent_close = true;
+        this.conn.close();
+        return err;
+    }
+
+    // The socket, for sys.poll (data may already be buffered: call receive when pending() is true)
+    func fd() -> int { return this.conn.fd(); }
+    func pending() -> bool { return this.end > this.pos; }
+}
+
+pub func connect(url: string) -> (Conn, error) { return dial(url, new Options()); }
+
+pub func dial(url: string, opts: Options) -> (Conn, error) {
+    let sep = url.find("://");
+    if (sep <= 0) { return nil, new Error(f"{url}: not an absolute URL"); }
+    let scheme = url.substr(0, sep).to_lower();
+    let as_http = "";
+    if (scheme == "ws") { as_http = "http" + url.substr(sep, -1); }
+    else if (scheme == "wss") { as_http = "https" + url.substr(sep, -1); }
+    else { return nil, new Error(f"{url}: not a ws:// or wss:// URL"); }
+    let u, perr = http.parse_url(as_http);
+    if (perr != nil) { return nil, perr; }
+
+    let cfg = new tls.Config();
+    cfg.plain = scheme == "ws";
+    cfg.ca_file = opts.ca_file;
+    cfg.insecure = opts.insecure;
+    cfg.server_name = opts.server_name;
+    cfg.timeout_ms = opts.timeout_ms;
+    if (cfg.timeout_ms == 0) { cfg.timeout_ms = 30000; }
+    let conn, err = tls.dial(u.host, u.port, cfg);
+    if (err != nil) { return nil, err; }
+
+    let key = __base64(tls.random_bytes(16));
+    let head = f"GET {u.path} HTTP/1.1\r\nHost: {u.authority()}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+               f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n";
+    if (opts.protocols.len() > 0) { head = head + f"Sec-WebSocket-Protocol: {opts.protocols}\r\n"; }
+    for name in opts.headers { head = head + f"{name}: {opts.headers[name]}\r\n"; }
+    head = head + "\r\n";
+    let werr = conn.write(head);
+    if (werr != nil) { return nil, werr; }
+
+    let max = opts.max_message;
+    if (max <= 0) { max = 64 << 20; }
+    let ws = new Conn(conn, max);
+    let status, lerr = ws.__line();
+    if (lerr != nil) { return nil, lerr; }
+    let parts = status.split(" ");
+    if (parts.len() < 2 || parts[1] != "101") { return nil, new Error(f"{url}: handshake refused: {status}"); }
+    let accept = "";
+    while (true) {
+        let line, herr = ws.__line();
+        if (herr != nil) { return nil, herr; }
+        if (line.len() == 0) { break; }
+        let colon = line.find(":");
+        if (colon <= 0) { continue; }
+        let name = line.substr(0, colon).trim().to_lower();
+        let value = line.substr(colon + 1, -1).trim();
+        if (name == "sec-websocket-accept") { accept = value; }
+        if (name == "sec-websocket-protocol") { ws.protocol = value; }
+    }
+    let want = __base64(tls.sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+    if (accept != want) { return nil, new Error(f"{url}: handshake: wrong Sec-WebSocket-Accept"); }
+    // After the handshake, receive() waits as long as it takes; the timeout was for connecting
+    conn.set_timeout(0);
+    return ws, nil;
 }
 )vlang";

@@ -57,6 +57,10 @@ AST_OBJS = codegen_utils.o debuginfo.o testrunner.o incremental.o lsp.o ast_node
 AST_HEADERS = $(wildcard $(INCDIR)/*.h)
 
 # 链接
+# protoc 插件：protoc --plugin=protoc-gen-vlang=./protoc-gen-vlang --vlang_out=DIR x.proto
+protoc-gen-vlang: tools/protoc-gen-vlang/main.vl vlangc libvlangrt.a
+	./vlangc tools/protoc-gen-vlang/main.vl -o protoc-gen-vlang
+
 vlangfmt: $(SRCDIR)/vlangfmt.cpp
 	$(CXX) -std=c++20 -O2 -Wall -o vlangfmt $(SRCDIR)/vlangfmt.cpp
 
@@ -134,7 +138,7 @@ semanticAnalysis.o: $(SRCDIR)/semanticAnalysis.cpp $(AST_HEADERS) $(INCDIR)/sema
 errorReporter.o: $(SRCDIR)/errorReporter.cpp $(AST_HEADERS) $(INCDIR)/errorReporter.h
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/errorReporter.cpp
 
-main.o: $(SRCDIR)/main.cpp $(AST_HEADERS) $(INCDIR)/os_module.h $(INCDIR)/net_modules.h
+main.o: $(SRCDIR)/main.cpp $(AST_HEADERS) $(INCDIR)/os_module.h $(INCDIR)/net_modules.h $(INCDIR)/protobuf_module.h
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/main.cpp
 
 # ===== 运行时库 =====
@@ -187,7 +191,7 @@ runtime-test: rc_test abi_layout_test rwlock_fair_test stats_alloc_test task_que
 	./task_queue_test
 
 clean:
-	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc vlangc vlangfmt parser.output libvlangrt.a libvlangrt-core.a rc_test abi_layout_test rwlock_fair_test stats_alloc_test task_queue_test
+	rm -f *.o parser.tab.cpp parser.tab.hpp lexer.cpp compiler.out *.bc vlangc vlangfmt parser.output libvlangrt.a libvlangrt-core.a protoc-gen-vlang rc_test abi_layout_test rwlock_fair_test stats_alloc_test task_queue_test
 
 # ===== 内存模型基准（bench/*.vl） =====
 bench: vlangc libvlangrt.a

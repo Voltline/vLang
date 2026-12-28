@@ -1,0 +1,9 @@
+server: upgrade true x-test true protocols true
+protocol echo
+true true hello 世
+true pong 10 ping, op 1: hello 世 again
+true 70000 7
+true 1000 done
+true
+http://127.0.0.1/x: not a ws:// or wss:// URL
+true

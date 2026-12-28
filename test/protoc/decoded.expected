@@ -1,0 +1,53 @@
+d: 1.5
+f: -2.25
+i64: -5000000000
+u64: 18000000000000000000
+i32: -7
+fx64: 123456789012
+fx32: 4000000000
+b: true
+s: "h\303\251llo \344\270\226\347\225\214"
+by: "\000\001\002"
+u32: 3000000000
+color: BLUE
+sf32: -9
+sf64: -99
+si32: -100
+si64: -1234567890123
+pt {
+  x: 3
+  y: -4
+}
+ints: 1
+ints: -1
+ints: 300
+strs: "a"
+strs: ""
+pts {
+  x: 9
+}
+ds: 0.5
+ds: -1
+sis: -3
+sis: 4
+counts {
+  key: "a"
+  value: 1
+}
+counts {
+  key: "b"
+  value: -2
+}
+where {
+  key: 7
+  value {
+    x: 70
+  }
+}
+maybe: 0
+id: 42
+inner {
+  type: "t"
+  mode: ON
+}
+default: "kw"

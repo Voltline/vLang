@@ -1,0 +1,4 @@
+syntax = "proto3";
+package test.sub;
+enum Color { COLOR_NONE = 0; RED = 1; BLUE = -2; }
+message Point { int32 x = 1; int32 y = 2; }

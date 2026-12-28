@@ -1,0 +1,664 @@
+// protoc-gen-vlang: a protoc plugin that writes vLang code for .proto files.
+//
+//     protoc --plugin=protoc-gen-vlang=path/to/protoc-gen-vlang --vlang_out=OUT a/b.proto
+//
+// writes OUT/a/b_pb.vl, a module with a class per message and an enum per enum, using the
+// built-in protobuf module. See docs/reference/11-stdlib.md (protobuf).
+
+import os;
+import protobuf;
+
+// Field types and labels, as descriptor.proto numbers them
+const T_DOUBLE = 1;
+const T_FLOAT = 2;
+const T_INT64 = 3;
+const T_UINT64 = 4;
+const T_INT32 = 5;
+const T_FIXED64 = 6;
+const T_FIXED32 = 7;
+const T_BOOL = 8;
+const T_STRING = 9;
+const T_GROUP = 10;
+const T_MESSAGE = 11;
+const T_BYTES = 12;
+const T_UINT32 = 13;
+const T_ENUM = 14;
+const T_SFIXED32 = 15;
+const T_SFIXED64 = 16;
+const T_SINT32 = 17;
+const T_SINT64 = 18;
+const LABEL_OPTIONAL = 1;
+const LABEL_REPEATED = 3;
+
+class Field {
+    let name: string;
+    let number: int;
+    let label: int;
+    let type: int;
+    let type_name: string;
+    let oneof_index: int;    // -1 when not in a oneof
+    let proto3_optional: bool;
+}
+
+class Oneof {
+    let name: string;
+    let synthetic: bool;     // the oneof proto3 makes for an optional field
+}
+
+class EnumDesc {
+    let name: string;
+    let names: vector<string>;
+    let numbers: vector<int>;
+}
+
+class MessageDesc {
+    let name: string;
+    let fields: vector<Field>;
+    let nested: vector<MessageDesc>;
+    let enums: vector<EnumDesc>;
+    let oneofs: vector<Oneof>;
+    let map_entry: bool;
+}
+
+class FileDesc {
+    let name: string;
+    let package: string;
+    let deps: vector<string>;
+    let messages: vector<MessageDesc>;
+    let enums: vector<EnumDesc>;
+    let syntax: string;
+}
+
+// --- Reading the descriptors protoc sends ---
+
+func read_enum(r: protobuf.Reader) -> (EnumDesc, error) {
+    let e = new EnumDesc();
+    while (!r.done()) {
+        let f, w, err = r.tag();
+        if (err != nil) { return nil, err; }
+        if (f == 1 && w == protobuf.LEN) {
+            e.name = try r.bytes();
+        } else if (f == 2 && w == protobuf.LEN) {
+            let vr = try r.nested();
+            let name = "";
+            let number = 0;
+            while (!vr.done()) {
+                let vf, vw, verr = vr.tag();
+                if (verr != nil) { return nil, verr; }
+                if (vf == 1 && vw == protobuf.LEN) {
+                    name = try vr.bytes();
+                } else if (vf == 2 && vw == protobuf.VARINT) {
+                    let n = try vr.varint();
+                    number = i32(i64(n));
+                } else {
+                    try vr.skip(vw);
+                }
+            }
+            e.names.push(name);
+            e.numbers.push(number);
+        } else {
+            try r.skip(w);
+        }
+    }
+    return e, nil;
+}
+
+func read_field(r: protobuf.Reader) -> (Field, error) {
+    let fd = new Field();
+    fd.oneof_index = -1;
+    while (!r.done()) {
+        let f, w, err = r.tag();
+        if (err != nil) { return nil, err; }
+        if (f == 1 && w == protobuf.LEN) { fd.name = try r.bytes(); }
+        else if (f == 3 && w == protobuf.VARINT) { let n = try r.varint(); fd.number = int(n); }
+        else if (f == 4 && w == protobuf.VARINT) { let n = try r.varint(); fd.label = int(n); }
+        else if (f == 5 && w == protobuf.VARINT) { let n = try r.varint(); fd.type = int(n); }
+        else if (f == 6 && w == protobuf.LEN) { fd.type_name = try r.bytes(); }
+        else if (f == 9 && w == protobuf.VARINT) { let n = try r.varint(); fd.oneof_index = int(n); }
+        else if (f == 17 && w == protobuf.VARINT) { let n = try r.varint(); fd.proto3_optional = n != u64(0); }
+        else { try r.skip(w); }
+    }
+    return fd, nil;
+}
+
+func read_message(r: protobuf.Reader) -> (MessageDesc, error) {
+    let m = new MessageDesc();
+    while (!r.done()) {
+        let f, w, err = r.tag();
+        if (err != nil) { return nil, err; }
+        if (f == 1 && w == protobuf.LEN) {
+            m.name = try r.bytes();
+        } else if (f == 2 && w == protobuf.LEN) {
+            let fr = try r.nested();
+            let fd = try read_field(fr);
+            m.fields.push(fd);
+        } else if (f == 3 && w == protobuf.LEN) {
+            let nr = try r.nested();
+            let nm = try read_message(nr);
+            m.nested.push(nm);
+        } else if (f == 4 && w == protobuf.LEN) {
+            let er = try r.nested();
+            let e = try read_enum(er);
+            m.enums.push(e);
+        } else if (f == 7 && w == protobuf.LEN) {
+            let or = try r.nested();
+            while (!or.done()) {
+                let of, ow, oerr = or.tag();
+                if (oerr != nil) { return nil, oerr; }
+                if (of == 7 && ow == protobuf.VARINT) {
+                    let n = try or.varint();
+                    m.map_entry = n != u64(0);
+                } else {
+                    try or.skip(ow);
+                }
+            }
+        } else if (f == 8 && w == protobuf.LEN) {
+            let or = try r.nested();
+            let o = new Oneof();
+            while (!or.done()) {
+                let of, ow, oerr = or.tag();
+                if (oerr != nil) { return nil, oerr; }
+                if (of == 1 && ow == protobuf.LEN) { o.name = try or.bytes(); } else { try or.skip(ow); }
+            }
+            m.oneofs.push(o);
+        } else {
+            try r.skip(w);
+        }
+    }
+    for fd in m.fields {
+        if (fd.proto3_optional && fd.oneof_index >= 0) { m.oneofs[fd.oneof_index].synthetic = true; }
+    }
+    return m, nil;
+}
+
+func read_file(r: protobuf.Reader) -> (FileDesc, error) {
+    let fd = new FileDesc();
+    while (!r.done()) {
+        let f, w, err = r.tag();
+        if (err != nil) { return nil, err; }
+        if (f == 1 && w == protobuf.LEN) { fd.name = try r.bytes(); }
+        else if (f == 2 && w == protobuf.LEN) { fd.package = try r.bytes(); }
+        else if (f == 3 && w == protobuf.LEN) { let d = try r.bytes(); fd.deps.push(d); }
+        else if (f == 4 && w == protobuf.LEN) {
+            let mr = try r.nested();
+            let m = try read_message(mr);
+            fd.messages.push(m);
+        } else if (f == 5 && w == protobuf.LEN) {
+            let er = try r.nested();
+            let e = try read_enum(er);
+            fd.enums.push(e);
+        } else if (f == 12 && w == protobuf.LEN) { fd.syntax = try r.bytes(); }
+        else { try r.skip(w); }
+    }
+    if (fd.syntax.len() == 0) { fd.syntax = "proto2"; }
+    return fd, nil;
+}
+
+// --- Names ---
+
+// A type's home: the file that declares it, its vLang name, and whether it is an enum
+class TypeInfo {
+    let file: string;
+    let vname: string;
+    let is_enum: bool;
+    let message: MessageDesc;   // for messages
+}
+
+class Types {
+    let all: map<string, TypeInfo>;
+}
+
+func is_reserved(name: string) -> bool {
+    let words = ["alignof", "asm", "atomic", "bool", "break", "byte", "case", "channel", "class", "const",
+                 "continue", "default", "defer", "delete", "deque", "else", "enum", "error", "export", "extends",
+                 "extern", "false", "fieldcount", "fieldname", "float", "for", "func", "if", "implements",
+                 "import", "in", "int", "interface", "invoke", "isize", "let", "map", "match", "methodcount",
+                 "methodname", "mutex", "new", "nil", "offsetof", "operator", "override", "pub", "queue",
+                 "rawptr", "readonly", "return", "rwlock", "select", "simd", "sizeof", "span", "spawn", "string",
+                 "struct", "super", "this", "true", "try", "typename", "union", "unsafe", "usize", "vector",
+                 "void", "weak", "while", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+                 "encode", "decode", "write_to", "merge_from", "parallel_chunks", "parallel_reduce", "parse_int",
+                 "readln", "print", "println"];
+    for w in words { if (w == name) { return true; } }
+    return false;
+}
+
+func ident(name: string) -> string {
+    if (is_reserved(name)) { return name + "_"; }
+    return name;
+}
+
+// data_forwarding/request.proto -> data_forwarding/request_pb.vl, module data_forwarding.request_pb,
+// and the alias other generated files import it as: data_forwarding_request_pb
+func base_of(file: string) -> string {
+    if (file.len() > 6 && file.substr(file.len() - 6, 6) == ".proto") { return file.substr(0, file.len() - 6); }
+    return file;
+}
+
+func alias_of(file: string) -> string {
+    let out = vector<byte>();
+    for b in base_of(file) {
+        if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) {
+            out.push(b);
+        } else {
+            out.push('_');
+        }
+    }
+    return string(out.span()) + "_pb";
+}
+
+func module_of(file: string) -> string { return base_of(file).replace("/", ".") + "_pb"; }
+
+func index_enum(types: Types, file: string, scope: string, prefix: string, e: EnumDesc) {
+    let t = new TypeInfo();
+    t.file = file;
+    t.vname = prefix + e.name;
+    t.is_enum = true;
+    types.all[scope + "." + e.name] = t;
+}
+
+func index_message(types: Types, file: string, scope: string, prefix: string, m: MessageDesc) {
+    let t = new TypeInfo();
+    t.file = file;
+    t.vname = prefix + m.name;
+    t.message = m;
+    let full = scope + "." + m.name;
+    types.all[full] = t;
+    for e in m.enums { index_enum(types, file, full, t.vname + "_", e); }
+    for n in m.nested { index_message(types, file, full, t.vname + "_", n); }
+}
+
+func index_file(types: Types, fd: FileDesc) {
+    let scope = "";
+    if (fd.package.len() > 0) { scope = "." + fd.package; }
+    for e in fd.enums { index_enum(types, fd.name, scope, "", e); }
+    for m in fd.messages { index_message(types, fd.name, scope, "", m); }
+}
+
+// --- Writing a file ---
+
+class Gen {
+    let file: FileDesc;
+    let types: Types;
+    let out: string;
+    let used: map<string, bool>;    // the other files this one refers to
+
+    func line(s: string) { this.out = this.out + s + "\n"; }
+
+    // The vLang name of a type referred to from this file
+    func type_ref(full: string) -> string {
+        if (!this.types.all.contains(full)) { return "void /* unknown " + full + " */"; }
+        let t = this.types.all[full];
+        if (t.file == this.file.name) { return t.vname; }
+        this.used[t.file] = true;
+        return alias_of(t.file) + "." + t.vname;
+    }
+
+    func scalar_type(f: Field) -> string {
+        let t = f.type;
+        if (t == T_DOUBLE) { return "f64"; }
+        if (t == T_FLOAT) { return "f32"; }
+        if (t == T_INT64 || t == T_SFIXED64 || t == T_SINT64) { return "i64"; }
+        if (t == T_UINT64 || t == T_FIXED64) { return "u64"; }
+        if (t == T_INT32 || t == T_SFIXED32 || t == T_SINT32) { return "int"; }
+        if (t == T_UINT32 || t == T_FIXED32) { return "u32"; }
+        if (t == T_BOOL) { return "bool"; }
+        if (t == T_STRING || t == T_BYTES) { return "string"; }
+        return this.type_ref(f.type_name);
+    }
+
+    func map_entry(f: Field) -> MessageDesc {
+        if (f.type != T_MESSAGE || f.label != LABEL_REPEATED || !this.types.all.contains(f.type_name)) { return nil; }
+        let m = this.types.all[f.type_name].message;
+        if (m == nil || !m.map_entry) { return nil; }
+        return m;
+    }
+
+    func field_type(f: Field) -> string {
+        let entry = this.map_entry(f);
+        if (entry != nil) {
+            return "map<" + this.scalar_type(entry.fields[0]) + ", " + this.scalar_type(entry.fields[1]) + ">";
+        }
+        if (f.label == LABEL_REPEATED) { return "vector<" + this.scalar_type(f) + ">"; }
+        return this.scalar_type(f);
+    }
+
+    // Whether a singular scalar field carries a has_ flag
+    func has_flag(m: MessageDesc, f: Field) -> bool {
+        if (f.label == LABEL_REPEATED || f.type == T_MESSAGE) { return false; }
+        if (f.oneof_index >= 0) { return true; }
+        return this.file.syntax == "proto2";
+    }
+
+    // The statement that writes value v (an expression) of field f, number n, to writer w
+    func write_value(f: Field, n: int, v: string, w: string) -> string {
+        let t = f.type;
+        let k = f"{n}";
+        if (t == T_DOUBLE) { return f"{w}.double({k}, {v});"; }
+        if (t == T_FLOAT) { return f"{w}.float({k}, {v});"; }
+        if (t == T_INT64) { return f"{w}.int64({k}, {v});"; }
+        if (t == T_UINT64) { return f"{w}.uint64({k}, {v});"; }
+        if (t == T_INT32) { return f"{w}.int32({k}, {v});"; }
+        if (t == T_FIXED64) { return f"{w}.fixed64({k}, {v});"; }
+        if (t == T_FIXED32) { return f"{w}.fixed32({k}, {v});"; }
+        if (t == T_BOOL) { return f"{w}.bool({k}, {v});"; }
+        if (t == T_STRING || t == T_BYTES) { return f"{w}.bytes({k}, {v});"; }
+        if (t == T_UINT32) { return f"{w}.uint32({k}, {v});"; }
+        if (t == T_ENUM) { return f"{w}.int32({k}, i32({v}));"; }
+        if (t == T_SFIXED32) { return f"{w}.sfixed32({k}, {v});"; }
+        if (t == T_SFIXED64) { return f"{w}.sfixed64({k}, {v});"; }
+        if (t == T_SINT32) { return f"{w}.sint32({k}, {v});"; }
+        if (t == T_SINT64) { return f"{w}.sint64({k}, {v});"; }
+        if (t == T_MESSAGE) { return f"{w}.bytes({k}, {v}.encode());"; }
+        return "";
+    }
+
+    // For packed repeated values: the raw write of v to writer p
+    func write_raw(f: Field, v: string, p: string) -> string {
+        let t = f.type;
+        if (t == T_DOUBLE) { return f"{p}.raw_fixed64(protobuf.f64_bits({v}));"; }
+        if (t == T_FLOAT) { return f"{p}.raw_fixed32(protobuf.f32_bits({v}));"; }
+        if (t == T_FIXED64) { return f"{p}.raw_fixed64({v});"; }
+        if (t == T_SFIXED64) { return f"{p}.raw_fixed64(u64({v}));"; }
+        if (t == T_FIXED32) { return f"{p}.raw_fixed32({v});"; }
+        if (t == T_SFIXED32) { return f"{p}.raw_fixed32(u32({v}));"; }
+        if (t == T_SINT32) { return f"{p}.raw_varint(protobuf.zigzag32({v}));"; }
+        if (t == T_SINT64) { return f"{p}.raw_varint(protobuf.zigzag64({v}));"; }
+        if (t == T_BOOL) { return f"if ({v}) {{ {p}.raw_varint(u64(1)); }} else {{ {p}.raw_varint(u64(0)); }}"; }
+        if (t == T_INT32) { return f"{p}.raw_varint(u64(i64({v})));"; }
+        if (t == T_ENUM) { return f"{p}.raw_varint(u64(i64(i32({v}))));"; }
+        return f"{p}.raw_varint(u64({v}));";
+    }
+
+    func packable(f: Field) -> bool { return f.type != T_STRING && f.type != T_BYTES && f.type != T_MESSAGE && f.type != T_GROUP; }
+
+    // The condition under which a singular field with implicit presence is written
+    func nonzero(f: Field, v: string) -> string {
+        let t = f.type;
+        if (t == T_BOOL) { return v; }
+        if (t == T_STRING || t == T_BYTES) { return f"{v}.len() > 0"; }
+        if (t == T_MESSAGE) { return f"{v} != nil"; }
+        if (t == T_ENUM) { return f"i32({v}) != 0"; }
+        if (t == T_DOUBLE) { return f"{v} != 0.0"; }
+        if (t == T_FLOAT) { return f"{v} != f32(0.0)"; }
+        return f"{v} != {this.scalar_type(f)}(0)";
+    }
+
+    // Statements that read one value of field f (wire type in `wire`) into a new variable `name`
+    func read_value(f: Field, name: string, ind: string) -> string {
+        let t = f.type;
+        let wire = "protobuf.VARINT";
+        if (t == T_DOUBLE || t == T_FIXED64 || t == T_SFIXED64) { wire = "protobuf.FIXED64"; }
+        if (t == T_FLOAT || t == T_FIXED32 || t == T_SFIXED32) { wire = "protobuf.FIXED32"; }
+        if (t == T_STRING || t == T_BYTES || t == T_MESSAGE) { wire = "protobuf.LEN"; }
+        let s = ind + f"if (wire != {wire}) {{ return protobuf.wire_error(field, wire); }}\n";
+        if (t == T_STRING || t == T_BYTES) { return s + ind + f"let {name} = try r.bytes();\n"; }
+        if (t == T_MESSAGE) {
+            let ty = this.type_ref(f.type_name);
+            return s + ind + f"let {name}_r = try r.nested();\n" + ind + f"let {name} = new {ty}();\n" +
+                   ind + f"try {name}.merge_from({name}_r);\n";
+        }
+        let raw = "";
+        if (wire == "protobuf.FIXED64") { raw = ind + f"let {name}_raw = try r.fixed64();\n"; }
+        else if (wire == "protobuf.FIXED32") { raw = ind + f"let {name}_raw = try r.fixed32();\n"; }
+        else { raw = ind + f"let {name}_raw = try r.varint();\n"; }
+        return s + raw + ind + f"let {name} = {this.convert(f, name + "_raw")};\n";
+    }
+
+    // From the raw u64 (varint, fixed64) or u32 (fixed32) to the field's type
+    func convert(f: Field, raw: string) -> string {
+        let t = f.type;
+        if (t == T_DOUBLE) { return f"protobuf.f64_from_bits({raw})"; }
+        if (t == T_FLOAT) { return f"protobuf.f32_from_bits({raw})"; }
+        if (t == T_INT64 || t == T_SFIXED64) { return f"i64({raw})"; }
+        if (t == T_UINT64 || t == T_FIXED64) { return raw; }
+        if (t == T_INT32) { return f"i32(i64({raw}))"; }
+        if (t == T_SFIXED32) { return f"i32({raw})"; }
+        if (t == T_FIXED32) { return raw; }
+        if (t == T_UINT32) { return f"u32({raw})"; }
+        if (t == T_BOOL) { return f"{raw} != u64(0)"; }
+        if (t == T_ENUM) { return f"{this.type_ref(f.type_name)}(i32(i64({raw})))"; }
+        if (t == T_SINT32) { return f"protobuf.unzigzag32({raw})"; }
+        if (t == T_SINT64) { return f"protobuf.unzigzag64({raw})"; }
+        return raw;
+    }
+
+    func gen_enum(prefix: string, e: EnumDesc) {
+        this.line(f"pub enum {prefix}{e.name} : i32 {{");
+        for (let i = 0; i < e.names.len(); i += 1) {
+            let sep = ",";
+            if (i + 1 == e.names.len()) { sep = ""; }
+            this.line(f"    {ident(e.names[i])} = {e.numbers[i]}{sep}");
+        }
+        this.line("}");
+        this.line("");
+    }
+
+    func gen_message(prefix: string, m: MessageDesc) {
+        let vname = prefix + m.name;
+        for e in m.enums { this.gen_enum(vname + "_", e); }
+        for n in m.nested {
+            if (!n.map_entry) { this.gen_message(vname + "_", n); }
+        }
+
+        this.line(f"pub class {vname} {{");
+        for f in m.fields {
+            let name = ident(f.name);
+            if (this.has_flag(m, f)) { this.line(f"    let has_{f.name}: bool;"); }
+            this.line(f"    let {name}: {this.field_type(f)};");
+        }
+        if (m.fields.len() > 0) { this.line(""); }
+
+        // Encoding
+        this.line("    // The message in the binary format");
+        this.line("    func encode() -> string {");
+        this.line("        let w = new protobuf.Writer();");
+        for f in m.fields {
+            let v = "this." + ident(f.name);
+            let entry = this.map_entry(f);
+            if (entry != nil) {
+                let kf = entry.fields[0];
+                let vf = entry.fields[1];
+                this.line(f"        for k in {v} {{");
+                this.line("            let e = new protobuf.Writer();");
+                this.line("            " + this.write_value(kf, 1, "k", "e"));
+                if (vf.type == T_MESSAGE) {
+                    this.line(f"            if ({v}[k] != nil) {{ " + this.write_value(vf, 2, f"{v}[k]", "e") + " }");
+                } else {
+                    this.line("            " + this.write_value(vf, 2, f"{v}[k]", "e"));
+                }
+                this.line(f"            w.nested({f.number}, e);");
+                this.line("        }");
+            } else if (f.label == LABEL_REPEATED) {
+                if (this.packable(f)) {
+                    this.line(f"        if ({v}.len() > 0) {{");
+                    this.line("            let p = new protobuf.Writer();");
+                    this.line(f"            for x in {v} {{ " + this.write_raw(f, "x", "p") + " }");
+                    this.line(f"            w.nested({f.number}, p);");
+                    this.line("        }");
+                } else if (f.type == T_MESSAGE) {
+                    this.line(f"        for x in {v} {{ if (x != nil) {{ " + this.write_value(f, f.number, "x", "w") + " } }");
+                } else {
+                    this.line(f"        for x in {v} {{ " + this.write_value(f, f.number, "x", "w") + " }");
+                }
+            } else if (this.has_flag(m, f)) {
+                this.line(f"        if (this.has_{f.name}) {{ " + this.write_value(f, f.number, v, "w") + " }");
+            } else {
+                this.line(f"        if ({this.nonzero(f, v)}) {{ " + this.write_value(f, f.number, v, "w") + " }");
+            }
+        }
+        this.line("        return w.finish();");
+        this.line("    }");
+        this.line("");
+
+        // Decoding
+        this.line("    // Fills in the fields from data; fields data does not have keep their values");
+        this.line("    func decode(data: string) -> error { return this.merge_from(new protobuf.Reader(data)); }");
+        this.line("");
+        this.line("    func merge_from(r: protobuf.Reader) -> error {");
+        this.line("        while (!r.done()) {");
+        this.line("            let field, wire, err = r.tag();");
+        this.line("            if (err != nil) { return err; }");
+        let first = true;
+        for f in m.fields {
+            let v = "this." + ident(f.name);
+            let kw = "} else if";
+            if (first) { kw = "if"; first = false; }
+            this.line(f"            {kw} (field == {f.number}) {{");
+            let ind = "                ";
+            let entry = this.map_entry(f);
+            if (entry != nil) {
+                let kf = entry.fields[0];
+                let vf = entry.fields[1];
+                this.line(ind + "if (wire != protobuf.LEN) { return protobuf.wire_error(field, wire); }");
+                this.line(ind + "let er = try r.nested();");
+                this.line(ind + f"let key: {this.scalar_type(kf)};");
+                this.line(ind + f"let value: {this.scalar_type(vf)};");
+                this.line(ind + "while (!er.done()) {");
+                this.line(ind + "    let ef, ew, eerr = er.tag();");
+                this.line(ind + "    if (eerr != nil) { return eerr; }");
+                this.line(ind + "    if (ef == 1) {");
+                this.out = this.out + this.read_value(kf, "k", ind + "        ").replace("r.", "er.").replace("field, wire", "ef, ew").replace("wire !=", "ew !=");
+                this.line(ind + "        key = k;");
+                this.line(ind + "    } else if (ef == 2) {");
+                this.out = this.out + this.read_value(vf, "x", ind + "        ").replace("r.", "er.").replace("field, wire", "ef, ew").replace("wire !=", "ew !=");
+                this.line(ind + "        value = x;");
+                this.line(ind + "    } else {");
+                this.line(ind + "        try er.skip(ew);");
+                this.line(ind + "    }");
+                this.line(ind + "}");
+                if (vf.type == T_MESSAGE) {
+                    this.line(ind + f"if (value == nil) {{ value = new {this.scalar_type(vf)}(); }}");
+                }
+                this.line(ind + f"{v}[key] = value;");
+            } else if (f.label == LABEL_REPEATED && this.packable(f)) {
+                let t = f.type;
+                if (t == T_DOUBLE || t == T_FIXED64 || t == T_SFIXED64) {
+                    this.line(ind + "let raw = vector<u64>();");
+                    this.line(ind + "try r.fixed64s(wire, raw);");
+                } else if (t == T_FLOAT || t == T_FIXED32 || t == T_SFIXED32) {
+                    this.line(ind + "let raw = vector<u32>();");
+                    this.line(ind + "try r.fixed32s(wire, raw);");
+                } else {
+                    this.line(ind + "let raw = vector<u64>();");
+                    this.line(ind + "try r.varints(wire, raw);");
+                }
+                this.line(ind + f"for x in raw {{ {v}.push({this.convert(f, "x")}); }}");
+            } else {
+                this.out = this.out + this.read_value(f, "x", ind);
+                if (f.label == LABEL_REPEATED) {
+                    this.line(ind + f"{v}.push(x);");
+                } else if (f.type == T_MESSAGE && f.oneof_index < 0) {
+                    // A message seen twice is merged, as the format says
+                    this.line(ind + f"if ({v} == nil) {{ {v} = x; }} else {{ try {v}.merge_from(new protobuf.Reader(x.encode())); }}");
+                } else {
+                    if (f.oneof_index >= 0 && !m.oneofs[f.oneof_index].synthetic) {
+                        // Setting one member of a oneof clears the others
+                        for o in m.fields {
+                            if (o.oneof_index != f.oneof_index || o.number == f.number) { continue; }
+                            if (o.type == T_MESSAGE) { this.line(ind + f"this.{ident(o.name)} = nil;"); }
+                            else { this.line(ind + f"this.has_{o.name} = false;"); }
+                        }
+                    }
+                    this.line(ind + f"{v} = x;");
+                    if (this.has_flag(m, f)) { this.line(ind + f"this.has_{f.name} = true;"); }
+                }
+            }
+        }
+        if (first) {
+            this.line("            try r.skip(wire);");
+        } else {
+            this.line("            } else {");
+            this.line("                try r.skip(wire);");
+            this.line("            }");
+        }
+        this.line("        }");
+        this.line("        return nil;");
+        this.line("    }");
+
+        // Which member of each oneof is set: its field number, or 0
+        for (let i = 0; i < m.oneofs.len(); i += 1) {
+            if (m.oneofs[i].synthetic) { continue; }
+            this.line("");
+            this.line(f"    // The field number of the member of oneof {m.oneofs[i].name} that is set, or 0");
+            this.line(f"    func {m.oneofs[i].name}_case() -> int {{");
+            for f in m.fields {
+                if (f.oneof_index != i) { continue; }
+                if (f.type == T_MESSAGE) { this.line(f"        if (this.{ident(f.name)} != nil) {{ return {f.number}; }}"); }
+                else { this.line(f"        if (this.has_{f.name}) {{ return {f.number}; }}"); }
+            }
+            this.line("        return 0;");
+            this.line("    }");
+        }
+        this.line("}");
+        this.line("");
+    }
+
+    func generate() -> string {
+        let body = this.out;
+        this.out = "";
+        for e in this.file.enums { this.gen_enum("", e); }
+        for m in this.file.messages { this.gen_message("", m); }
+        body = this.out;
+        let head = f"// Generated by protoc-gen-vlang from {this.file.name}. Do not edit.\n\nimport protobuf;\n";
+        for dep in this.file.deps {
+            if (this.used.contains(dep)) { head = head + f"import {module_of(dep)} as {alias_of(dep)};\n"; }
+        }
+        return head + "\n" + body;
+    }
+}
+
+func generate(data: string) -> (string, error) {
+    let r = new protobuf.Reader(data);
+    let wanted = vector<string>();
+    let files = vector<FileDesc>();
+    while (!r.done()) {
+        let f, w, err = r.tag();
+        if (err != nil) { return "", err; }
+        if (f == 1 && w == protobuf.LEN) {
+            let name = try r.bytes();
+            wanted.push(name);
+        } else if (f == 15 && w == protobuf.LEN) {
+            let fr = try r.nested();
+            let fd = try read_file(fr);
+            files.push(fd);
+        } else {
+            try r.skip(w);
+        }
+    }
+    let types = new Types();
+    for fd in files { index_file(types, fd); }
+
+    let rsp = new protobuf.Writer();
+    rsp.uint64(2, u64(1));   // supported_features: FEATURE_PROTO3_OPTIONAL
+    for fd in files {
+        let want = false;
+        for name in wanted { if (name == fd.name) { want = true; } }
+        if (!want) { continue; }
+        let g = new Gen();
+        g.file = fd;
+        g.types = types;
+        let content = g.generate();
+        let out = new protobuf.Writer();
+        out.bytes(1, base_of(fd.name) + "_pb.vl");
+        out.bytes(15, content);
+        rsp.nested(15, out);
+    }
+    return rsp.finish(), nil;
+}
+
+func main() {
+    let data, err = os.stdin().read_all();
+    if (err != nil) {
+        eprintln("protoc-gen-vlang:", err.message());
+        os.exit(1);
+    }
+    let out, gerr = generate(data);
+    if (gerr != nil) {
+        let rsp = new protobuf.Writer();
+        rsp.bytes(1, "protoc-gen-vlang: " + gerr.message());
+        out = rsp.finish();
+    }
+    let _ = os.stdout().write_bytes(out.bytes());
+    let _ = os.stdout().flush();
+}

@@ -1,0 +1,7 @@
+d=1.500000 f=-2.250000 i64=-5000000000 u64=18000000000000000000 i32=-7 fx64=123456789012 fx32=4000000000 b=true
+s=héllo 世界 by=3 u32=3000000000 color=-2 sf32=-9 sf64=-99 si32=-100 si64=-1234567890123
+pt=3,-4
+ints=1 -1 300 strs=a  pts=9/0 ds=0.500000 -1.000000 sis=-3 4 
+counts.a=1 counts.b=-2 where.7=70 maybe=true:0
+choice=28 name=nm id=0 inner=t:1 default=kw
+re-encode same length true

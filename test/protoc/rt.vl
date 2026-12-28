@@ -1,0 +1,58 @@
+// protoc-gen-vlang 的互通测试（由 test/protoc/run.sh 运行）：rt encode 写出的字节交给 protoc --decode，
+// protoc --encode 写出的字节交给 rt decode
+
+import os;
+import all_pb;
+import sub.kinds_pb;
+
+func show(a: all_pb.All) {
+    println(f"d={a.d} f={a.f} i64={a.i64_} u64={a.u64_} i32={a.i32_} fx64={a.fx64} fx32={a.fx32} b={a.b}");
+    println(f"s={a.s} by={a.by.len()} u32={a.u32_} color={int(a.color)} sf32={a.sf32} sf64={a.sf64} si32={a.si32} si64={a.si64}");
+    if (a.pt != nil) { println(f"pt={a.pt.x},{a.pt.y}"); }
+    let line = "ints=";
+    for x in a.ints { line = line + f"{x} "; }
+    line = line + "strs=";
+    for x in a.strs { line = line + x + " "; }
+    line = line + "pts=";
+    for p in a.pts { line = line + f"{p.x}/{p.y} "; }
+    line = line + "ds=";
+    for x in a.ds { line = line + f"{x} "; }
+    line = line + "sis=";
+    for x in a.sis { line = line + f"{x} "; }
+    println(line);
+    println(f"counts.a={a.counts["a"]} counts.b={a.counts["b"]} where.7={a.where[7].x} maybe={a.has_maybe}:{a.maybe}");
+    println(f"choice={a.choice_case()} name={a.name} id={a.id} inner={a.inner.type}:{int(a.inner.mode)} default={a.default_}");
+}
+
+func main() {
+    let args = os.args();
+    if (args[1] == "encode") {
+        let a = new all_pb.All();
+        a.d = 1.5; a.f = f32(-2.25); a.i64_ = -5000000000; a.u64_ = u64(18000000000000000000); a.i32_ = -7;
+        a.fx64 = u64(123456789012); a.fx32 = u32(4000000000); a.b = true; a.s = "héllo 世界"; a.by = "\x00\x01\x02";
+        a.u32_ = u32(3000000000); a.color = kinds_pb.Color.BLUE; a.sf32 = -9; a.sf64 = -99; a.si32 = -100; a.si64 = -1234567890123;
+        a.pt = new kinds_pb.Point(); a.pt.x = 3; a.pt.y = -4;
+        a.ints.push(1); a.ints.push(-1); a.ints.push(300);
+        a.strs.push("a"); a.strs.push("");
+        let p = new kinds_pb.Point(); p.x = 9; a.pts.push(p);
+        a.ds.push(0.5); a.ds.push(-1.0);
+        a.sis.push(-3); a.sis.push(4);
+        a.counts["a"] = 1; a.counts["b"] = -2;
+        let q = new kinds_pb.Point(); q.x = 70; a.where[7] = q;
+        a.has_maybe = true; a.maybe = 0;
+        a.has_id = true; a.id = 42;
+        a.inner = new all_pb.All_Inner(); a.inner.type = "t"; a.inner.mode = all_pb.All_Inner_Mode.ON;
+        a.default_ = "kw";
+        let _ = os.write_file(args[2], a.encode());
+    } else {
+        let data, _ = os.read_file(args[2]);
+        let a = new all_pb.All();
+        let err = a.decode(data);
+        if (err != nil) { println("decode:", err.message()); return; }
+        show(a);
+        // and back again: the same bytes for the same message
+        let b = new all_pb.All();
+        let _ = b.decode(a.encode());
+        println(f"re-encode same length {a.encode().len() == b.encode().len()}");
+    }
+}

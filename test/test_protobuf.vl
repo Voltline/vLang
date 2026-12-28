@@ -1,0 +1,79 @@
+// protobuf 模块：Writer 写出的字节与格式说明里的例子相同，Reader 读回原值；
+// zigzag、负数 int32 的十字节编码、浮点、打包的 repeated、跳过未知字段、截断的输入
+import protobuf;
+
+func hex(s: string) -> string {
+    let digits = "0123456789abcdef";
+    let out = vector<byte>();
+    for b in s {
+        out.push(digits[int(b) >> 4]);
+        out.push(digits[int(b) & 15]);
+    }
+    return string(out.span());
+}
+
+func main() {
+    let w = new protobuf.Writer();
+    w.int32(1, 150);
+    w.bytes(2, "testing");
+    w.int32(3, -1);
+    w.sint32(4, -2);
+    w.sint64(5, i64(-3000000000));
+    w.double(6, 1.5);
+    w.float(7, f32(-0.25));
+    w.fixed32(8, u32(4000000000));
+    w.bool(9, true);
+    let packed = new protobuf.Writer();
+    packed.raw_varint(u64(3));
+    packed.raw_varint(u64(270));
+    packed.raw_varint(u64(86942));
+    w.nested(10, packed);
+    w.uint64(11, u64(18446744073709551615));
+    let data = w.finish();
+    println(hex(data.substr(0, 3)), hex(data.substr(3, 9)));    // the examples in the encoding guide
+    println(hex(data.substr(12, 11)));
+    println(hex(packed.finish()));
+
+    let r = new protobuf.Reader(data);
+    while (!r.done()) {
+        let field, wire, err = r.tag();
+        if (err != nil) { println("error", err.message()); return; }
+        if (field == 1 || field == 3 || field == 9 || field == 11) {
+            let v, _ = r.varint();
+            println(field, "varint", v, i32(i64(v)));
+        } else if (field == 4) {
+            let v, _ = r.varint();
+            println(field, "sint32", protobuf.unzigzag32(v));
+        } else if (field == 5) {
+            let v, _ = r.varint();
+            println(field, "sint64", protobuf.unzigzag64(v));
+        } else if (field == 6) {
+            let v, _ = r.fixed64();
+            println(field, "double", protobuf.f64_from_bits(v));
+        } else if (field == 7) {
+            let v, _ = r.fixed32();
+            println(field, "float", protobuf.f32_from_bits(v));
+        } else if (field == 8) {
+            let v, _ = r.fixed32();
+            println(field, "fixed32", v);
+        } else if (field == 10) {
+            let out = vector<u64>();
+            let _ = r.varints(wire, out);
+            println(field, "packed", out.len(), out[0], out[1], out[2]);
+        } else {
+            let _ = r.skip(wire);
+            println(field, "skipped wire", wire);
+        }
+    }
+
+    // Truncated input and a bad tag give errors
+    let t = new protobuf.Reader(data.substr(0, 5));
+    let _, _, _ = t.tag();
+    let _, _ = t.varint();
+    let _, _, _ = t.tag();
+    let _, e1 = t.bytes();
+    println(e1.message());
+    let z = new protobuf.Reader("\x00");
+    let _, _, e2 = z.tag();
+    println(e2.message());
+}

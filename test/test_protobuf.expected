@@ -1,0 +1,16 @@
+089601 120774657374696e67
+18ffffffffffffffffff01
+038e029ea705
+1 varint 150 150
+2 skipped wire 2
+3 varint 18446744073709551615 -1
+4 sint32 -2
+5 sint64 -3000000000
+6 double 1.500000
+7 float -0.250000
+8 fixed32 4000000000
+9 varint 1 1
+10 packed 3 3 270 86942
+11 varint 18446744073709551615 -1
+truncated length-delimited field
+bad field number 0

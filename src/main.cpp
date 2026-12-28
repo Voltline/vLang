@@ -37,6 +37,7 @@
 #include "errorReporter.h"
 #include "os_module.h"
 #include "net_modules.h"
+#include "protobuf_module.h"
 #include "semanticAnalysis.h"
 #include "parser.tab.hpp"
 
@@ -309,7 +310,7 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
 {
     namespace fs = std::filesystem;
     std::map<std::string, Program*> loaded{ { fs::weakly_canonical(mainFile).string(), &main } };
-    std::set<std::string> names{ "error", "os", "sys", "testing", "tls", "http" };
+    std::set<std::string> names{ "error", "os", "sys", "testing", "tls", "http", "websocket", "protobuf" };
     std::vector<std::pair<Program*, fs::path>> queue{ { &main, fs::path(mainFile).parent_path() } };
     const fs::path mainDir = fs::path(mainFile).parent_path();
     Program* osModule = nullptr;
@@ -317,11 +318,14 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
     Program* testingModule = nullptr;
     Program* tlsModule = nullptr;
     Program* httpModule = nullptr;
+    Program* websocketModule = nullptr;
+    Program* protobufModule = nullptr;
     for (size_t next = 0; next < queue.size(); ++next) {
         auto [program, directory] = queue[next];
         for (auto& import : program->imports) {
             if (evalComptimeFlag("freestanding") && (import.path == "os" || import.path == "net" || import.path == "sys" ||
-                                                       import.path == "tls" || import.path == "http")) {
+                                                       import.path == "tls" || import.path == "http" ||
+                                                       import.path == "websocket")) {
                 currentFileId = program->fileId;
                 reportErrorAt("语义分析", import.lineno, import.column,
                               "--freestanding 模式下不可导入宿主模块：" + import.path);
@@ -350,11 +354,15 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
             }
             // tls and http are built-in source modules too; http imports tls, so they go through
             // the queue like files
-            if (import.path == "tls" || import.path == "http") {
-                const bool isTls = import.path == "tls";
-                Program*& slot = isTls ? tlsModule : httpModule;
+            if (import.path == "tls" || import.path == "http" || import.path == "websocket" ||
+                import.path == "protobuf") {
+                Program*& slot = import.path == "tls" ? tlsModule : import.path == "http" ? httpModule
+                               : import.path == "websocket" ? websocketModule : protobufModule;
+                const char* source = import.path == "tls" ? tlsModuleSource
+                                   : import.path == "http" ? httpModuleSource
+                                   : import.path == "websocket" ? websocketModuleSource : protobufModuleSource;
                 if (!slot) {
-                    if (auto module = parseText(import.path, isTls ? tlsModuleSource : httpModuleSource)) {
+                    if (auto module = parseText(import.path, source)) {
                         slot = module.get();
                         queue.push_back({ slot, mainDir });
                         main.modules.push_back(std::move(module));
@@ -389,7 +397,7 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
             currentFileId = program->fileId;
             if (file.empty()) {
                 reportErrorAt("语义分析", import.lineno, import.column,
-                              "未知的模块：" + import.path + "（可用：std、net、os、sys、testing、tls、http，或同目录 / -I 目录下的 " + relative + ".vl）");
+                              "未知的模块：" + import.path + "（可用：std、net、os、sys、testing、tls、http、websocket、protobuf，或同目录 / -I 目录下的 " + relative + ".vl）");
                 continue;
             }
             const std::string key = fs::weakly_canonical(file).string();

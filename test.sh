@@ -30,7 +30,7 @@ SSL_LIBS+=(-lssl -lcrypto)
 run_case() {
     local ll="$1" expected="$2" bin="${1%.ll}" input="${2%.expected}.input" extra=()
     [ -f "$input" ] || input=/dev/null
-    if grep -qE '^import (tls|http);' "${2%.expected}.vl"; then extra=("${SSL_LIBS[@]}"); fi
+    if grep -qE '^import (tls|http|websocket);' "${2%.expected}.vl"; then extra=("${SSL_LIBS[@]}"); fi
     "$CLANG" -w "$ll" "$RUNTIME" "${extra[@]+"${extra[@]}"}" -lpthread -lm -o "$bin" || return 1
     perl -e 'alarm 60; exec @ARGV' "$bin" <"$input" >"$bin.out"
     local status=$?
@@ -477,6 +477,20 @@ else
     echo "[FAIL] 移位警告与 for-in 零堆分配"
     cat "$OUT_DIR/shift_warn.out" "$OUT_DIR/shift_ok.out" "$OUT_DIR/forin_noalloc.out" 2>/dev/null
     FAIL=$((FAIL + 1))
+fi
+
+# protoc-gen-vlang 与 protoc 互通（没有 protoc 时跳过）
+if command -v protoc > /dev/null; then
+    if test/protoc/run.sh > "$OUT_DIR/protoc.out" 2>&1; then
+        echo "[PASS] protoc-gen-vlang"
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] protoc-gen-vlang"
+        cat "$OUT_DIR/protoc.out"
+        FAIL=$((FAIL + 1))
+    fi
+else
+    echo "[SKIP] protoc-gen-vlang：没有 protoc"
 fi
 
 echo "结果: $PASS 通过, $FAIL 失败 (共 $((PASS + FAIL)) 个)"

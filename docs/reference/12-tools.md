@@ -72,7 +72,7 @@ vlangc test [目录或文件...] [-run 名字片段] [-v] [-timeout 秒] [-I 目
 - `-v` 同时显示通过的测试和测试的输出；
 - 全部通过时退出码为 0，否则为 1。
 
-断言函数在内置模块 `testing` 中，见 [11.11](11-stdlib.md#1111-testing-模块)：
+断言函数在内置模块 `testing` 中，见 [11.13](11-stdlib.md#1113-testing-模块)：
 
 ```vlang ignore
 import testing;
@@ -139,3 +139,33 @@ lldb ./app        # b app.vl:42, run, frame variable ...
 ## 12.9 bindgen
 
 `vlangc bindgen header.h -o bindings.vl` 从 C 头文件生成 vLang 声明，见 [10.7](10-unsafe-ffi.md#107-由-c-头文件生成绑定)。
+
+## 12.10 protoc-gen-vlang
+
+`protoc-gen-vlang` 是 protoc 的插件，为 `.proto` 文件生成使用 [`protobuf` 模块](11-stdlib.md#1112-protobuf-模块) 的 vLang 代码。`make protoc-gen-vlang` 在仓库根目录构建它：
+
+```sh
+protoc --plugin=protoc-gen-vlang=./protoc-gen-vlang -Iproto --vlang_out=gen chat/message.proto chat/common.proto
+```
+
+`chat/message.proto` 生成 `gen/chat/message_pb.vl`，用 `import chat.message_pb;` 导入（`gen` 作为主程序所在目录或 `-I` 目录）。一次生成要把互相引用的文件都列出来；生成的文件按别名 `chat_common_pb` 导入它用到的其他文件。
+
+- 每个消息生成一个 `pub class`，每个枚举生成一个 `pub enum : i32`。嵌套的名字用 `_` 连接：`Outer.Inner` 是 `Outer_Inner`。
+- 字段类型：`int32`、`sint32`、`sfixed32` 为 `int`，`int64`、`sint64`、`sfixed64` 为 `i64`，`uint32`、`fixed32` 为 `u32`，`uint64`、`fixed64` 为 `u64`，`float` 为 `f32`，`double` 为 `f64`，`string` 与 `bytes` 为 `string`，消息为类的引用（没有时为 `nil`），`repeated` 为 `vector<T>`，`map<K, V>` 为 `map<K, V>`。
+- 与关键字同名的字段加 `_`：`default` 是 `default_`。
+- 隐式存在的字段（proto3 的普通字段）为零值时不写出。`optional` 字段、proto2 的可选字段和 oneof 中的标量另有 `has_名字: bool`；oneof 中的消息以 `nil` 表示没有。`名字_case() -> int` 返回 oneof 中已设置的成员的字段编号，没有时为 0；解码到一个成员时清除其他成员。
+- `encode() -> string` 编码；`decode(data: string) -> error` 把 data 中的字段合并进来，未知字段被跳过。
+- 不支持 group 和扩展；未知字段解码时丢弃。
+
+```vlang ignore
+import chat.message_pb;
+
+func main() {
+    let m = new message_pb.Message();
+    m.text = "hello";
+    m.tags.push("greeting");
+    let back = new message_pb.Message();
+    let err = back.decode(m.encode());
+    println(err == nil, back.text, back.tags.len());
+}
+```

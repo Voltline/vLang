@@ -73,7 +73,7 @@ shapes.square 在模块 shapes 中没有声明 pub
 
 ## 7.3 内置模块
 
-`std`、`os`、`sys`、`net`、`tls`、`http`、`testing` 内置在编译器中，不需要文件，直接 `import` 即可，见 [11. 标准库](11-stdlib.md)。在 `--freestanding` 模式下不能导入 `os`、`sys`、`net`、`tls`、`http`。
+`std`、`os`、`sys`、`net`、`tls`、`http`、`websocket`、`protobuf`、`testing` 内置在编译器中，不需要文件，直接 `import` 即可，见 [11. 标准库](11-stdlib.md)。在 `--freestanding` 模式下不能导入 `os`、`sys`、`net`、`tls`、`http`、`websocket`。
 
 ## 7.4 模块与编译
 

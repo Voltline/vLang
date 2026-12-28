@@ -1,0 +1,18 @@
+syntax = "proto3";
+package test;
+import "sub/kinds.proto";
+message All {
+  double d = 1; float f = 2; int64 i64 = 3; uint64 u64 = 4; int32 i32 = 5;
+  fixed64 fx64 = 6; fixed32 fx32 = 7; bool b = 8; string s = 9; bytes by = 12;
+  uint32 u32 = 13; test.sub.Color color = 14; sfixed32 sf32 = 15; sfixed64 sf64 = 16;
+  sint32 si32 = 17; sint64 si64 = 18;
+  test.sub.Point pt = 19;
+  repeated int32 ints = 20; repeated string strs = 21; repeated test.sub.Point pts = 22;
+  repeated double ds = 23; repeated sint64 sis = 24;
+  map<string, int64> counts = 25; map<int32, test.sub.Point> where = 26;
+  optional int32 maybe = 27;
+  oneof choice { string name = 28; test.sub.Point at = 29; int64 id = 30; }
+  Inner inner = 31;
+  message Inner { string type = 1; Mode mode = 2; enum Mode { OFF = 0; ON = 1; } }
+  string default = 32;
+}

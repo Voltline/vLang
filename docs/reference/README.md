@@ -16,7 +16,7 @@
 8. [内存模型](08-memory.md)：引用计数、值与引用、弱引用、环回收、析构
 9. [并发](09-concurrency.md)：`spawn`、可共享类型、通道、`select`、锁与原子类型
 10. [unsafe 与 C 互操作](10-unsafe-ffi.md)：`unsafe`、裸指针、内联汇编、`extern "C"`、freestanding
-11. [标准库](11-stdlib.md)：全局函数、内置类型的方法、`std`/`os`/`sys`/`net`/`tls`/`http`/`testing`
+11. [标准库](11-stdlib.md)：全局函数、内置类型的方法、`std`/`os`/`sys`/`net`/`tls`/`http`/`websocket`/`protobuf`/`testing`
 12. [工具](12-tools.md)：`vlangc` 选项、`run`、`test`、`vlangfmt`、调试、增量编译、语言服务器、`bindgen`
 13. [从旧写法迁移](13-migration.md)：已删除的写法和替代写法
 14. [语法摘要](14-grammar.md)：EBNF

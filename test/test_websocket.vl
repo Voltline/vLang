@@ -1,0 +1,144 @@
+// websocket 模块：本机线程上的一个最小 WebSocket 服务器。握手与 Sec-WebSocket-Accept、
+// 子协议、分片消息、服务器发来的 ping（客户端自动回 pong）、掩码、16 位与 64 位长度、关闭码
+import websocket;
+import tls;
+import net;
+
+func b64(s: string) -> string {
+    let table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let out = vector<byte>();
+    for (let i = 0; i < s.len(); i += 3) {
+        let n = int(s[i]) << 16;
+        if (i + 1 < s.len()) { n |= int(s[i + 1]) << 8; }
+        if (i + 2 < s.len()) { n |= int(s[i + 2]); }
+        out.push(table[(n >> 18) & 63]);
+        out.push(table[(n >> 12) & 63]);
+        if (i + 1 < s.len()) { out.push(table[(n >> 6) & 63]); } else { out.push('='); }
+        if (i + 2 < s.len()) { out.push(table[n & 63]); } else { out.push('='); }
+    }
+    return string(out.span());
+}
+
+class Peer {
+    let fd: int;
+    let got: string;
+
+    func need(n: int) -> bool {
+        while (this.got.len() < n) {
+            let part = net.tcp_recv(this.fd, 65536);
+            if (part.len() == 0) { return false; }
+            this.got = this.got + part;
+        }
+        return true;
+    }
+
+    // One frame from the client: its opcode and unmasked payload
+    func frame() -> (int, string) {
+        if (!this.need(2)) { return -1, ""; }
+        let op = int(this.got[0]) & 15;
+        let masked = (int(this.got[1]) & 128) != 0;
+        let n = int(this.got[1]) & 127;
+        let at = 2;
+        if (n == 126) {
+            let _ = this.need(4);
+            n = (int(this.got[2]) << 8) | int(this.got[3]);
+            at = 4;
+        } else if (n == 127) {
+            let _ = this.need(10);
+            n = 0;
+            for (let i = 4; i < 8; i += 1) { n = (n << 8) | int(this.got[2 + i]); }
+            at = 10;
+        }
+        let _ = this.need(at + 4 + n);
+        let out = vector<byte>(n);
+        for (let i = 0; i < n; i += 1) { out[i] = this.got[at + 4 + i] ^ this.got[at + (i & 3)]; }
+        this.got = this.got.substr(at + 4 + n, -1);
+        if (!masked) { return -2, ""; }
+        return op, string(out.span());
+    }
+}
+
+func header(op: int, fin: bool, n: int) -> string {
+    let b = vector<byte>();
+    let b0 = op;
+    if (fin) { b0 |= 128; }
+    b.push(byte(b0));
+    if (n < 126) {
+        b.push(byte(n));
+    } else if (n < 65536) {
+        b.push(byte(126));
+        b.push(byte(n >> 8));
+        b.push(byte(n & 255));
+    } else {
+        b.push(byte(127));
+        for (let i = 0; i < 4; i += 1) { b.push(byte(0)); }
+        for (let i = 3; i >= 0; i -= 1) { b.push(byte((n >> (8 * i)) & 255)); }
+    }
+    return string(b.span());
+}
+
+func serve(listener: int) {
+    let p = new Peer();
+    p.fd = net.tcp_accept(listener);
+    while (!p.got.contains("\r\n\r\n")) { p.got = p.got + net.tcp_recv(p.fd, 4096); }
+    let req = p.got.substr(0, p.got.find("\r\n\r\n"));
+    p.got = p.got.substr(p.got.find("\r\n\r\n") + 4, -1);
+    let k = req.find("Sec-WebSocket-Key: ") + 19;
+    let rest = req.substr(k, -1);
+    let key = rest.substr(0, rest.find("\r\n"));
+    println("server: upgrade", req.contains("Upgrade: websocket"), "x-test", req.contains("X-Test: 1"), "protocols", req.contains("Sec-WebSocket-Protocol: chat, echo"));
+    let accept = b64(tls.sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+    let _ = net.tcp_send(p.fd, f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: echo\r\n\r\n");
+    // A ping in the middle of a fragmented text message
+    let _ = net.tcp_send(p.fd, header(1, false, 3) + "hel");
+    let _ = net.tcp_send(p.fd, header(9, true, 4) + "ping");
+    let _ = net.tcp_send(p.fd, header(0, true, 6) + "lo 世");
+    let op1, pong = p.frame();
+    // Echo two messages back as binary: one with a 16-bit length, one with a 64-bit length.
+    // The first says what the server saw: the pong, and the opcode of the message
+    for (let i = 0; i < 2; i += 1) {
+        let op, data = p.frame();
+        if (i == 0) { data = f"pong {op1} {pong}, op {op}: {data}"; }
+        let _ = net.tcp_send(p.fd, header(2, true, data.len()) + data);
+    }
+    let _ = net.tcp_send(p.fd, header(8, true, 6) + "\x03\xe8done");
+    let _, _ = p.frame();
+    net.close(p.fd);
+}
+
+func main() {
+    let port = 0;
+    let listener = -1;
+    for (let p = 18720; p < 18780 && listener < 0; p += 1) {
+        listener = net.tcp_listen(p);
+        port = p;
+    }
+    spawn { serve(listener); }
+
+    let opts = new websocket.Options();
+    opts.protocols = "chat, echo";
+    opts.headers["X-Test"] = "1";
+    let ws, err = websocket.dial(f"ws://127.0.0.1:{port}/chat", opts);
+    if (err != nil) {
+        println("dial:", err.message());
+        return;
+    }
+    println("protocol", ws.protocol);
+    let m, e1 = ws.receive();
+    println(e1 == nil, m.kind == websocket.TEXT, m.data);
+    let _ = ws.send_text(f"{m.data} again");
+    let _ = ws.send_binary(string(vector<byte>(70000, byte(7)).span()));
+    let a, _ = ws.receive();
+    println(a.kind == websocket.BINARY, a.data);
+    let b, _ = ws.receive();
+    println(b.kind == websocket.BINARY, b.data.len(), int(b.data[69999]));
+    let c, _ = ws.receive();
+    println(c.kind == websocket.CLOSE, c.close_code, c.data);
+    let _, e2 = ws.receive();
+    println(e2 != nil);
+
+    let _, e3 = websocket.connect("http://127.0.0.1/x");
+    println(e3.message());
+    let _, e4 = websocket.connect("ws://127.0.0.1:1/x");
+    println(e4 != nil);
+}

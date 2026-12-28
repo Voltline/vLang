@@ -125,7 +125,7 @@ func main() {
 }
 ```
 
-**Systems programming** ([unsafe and C](docs/reference/10-unsafe-ffi.md), [standard library](docs/reference/11-stdlib.md)). `extern "C"` and `export "C"` functions, `rawptr<T>`, `addr_of`, inline `asm`, volatile access inside `unsafe { }`, `--freestanding` and `--no-alloc` for kernels and drivers. The `os` module covers files, processes, signals and terminals; `sys` covers file descriptors, `mmap`, `poll`/`epoll`, `eventfd`, `timerfd` and Unix sockets with descriptor passing.
+**Systems programming** ([unsafe and C](docs/reference/10-unsafe-ffi.md), [standard library](docs/reference/11-stdlib.md)). `extern "C"` and `export "C"` functions, `rawptr<T>`, `addr_of`, inline `asm`, volatile access inside `unsafe { }`, `--freestanding` and `--no-alloc` for kernels and drivers. The `os` module covers files, processes, signals and terminals; `sys` covers file descriptors, `mmap`, `poll`/`epoll`, `eventfd`, `timerfd` and Unix sockets with descriptor passing. Networking: `net` (TCP), `tls` (TLS 1.2/1.3 over OpenSSL), `http` (HTTP/1.1 client), `websocket` (ws:// and wss:// clients) and `protobuf` (the binary format; `make protoc-gen-vlang` builds a protoc plugin that generates vLang classes from `.proto` files).
 
 **Modules** ([modules](docs/reference/07-modules.md)). `import net.http;` loads `net/http.vl`; only `pub` declarations are visible outside a module.
 

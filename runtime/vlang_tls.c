@@ -25,6 +25,8 @@
 #if __has_include(<openssl/ssl.h>)
 #define VLANG_HAVE_SSL 1
 #include <openssl/err.h>
+#include <openssl/rand.h>
+#include <openssl/sha.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #endif
@@ -165,8 +167,10 @@ static void ssl_error(const char *what)
  * (or the system's CA store) and the host name unless insecure. alpn is a comma-separated list
  * of protocols to offer, or "". NULL on failure (vlang_tls_error says why). */
 void *vlang_tls_connect(const char *host, int32_t port, int32_t tls, const char *ca_file,
-                        int32_t insecure, const char *alpn, int32_t timeout_ms)
+                        int32_t insecure, const char *alpn, int32_t timeout_ms, const char *server_name)
 {
+    // The name the certificate must have (and SNI): server_name when given, else host
+    const char *name = server_name && server_name[0] ? server_name : host;
     vlang_stream *s = calloc(1, sizeof(*s));
     if (!s) {
         set_error("out of memory");
@@ -192,13 +196,13 @@ void *vlang_tls_connect(const char *host, int32_t port, int32_t tls, const char 
     }
     SSL_set_fd(s->ssl, s->fd);
     struct in6_addr ip;
-    int is_ip = inet_pton(AF_INET, host, &ip) == 1 || inet_pton(AF_INET6, host, &ip) == 1;
-    if (!is_ip) SSL_set_tlsext_host_name(s->ssl, host);  // SNI is for names only
+    int is_ip = inet_pton(AF_INET, name, &ip) == 1 || inet_pton(AF_INET6, name, &ip) == 1;
+    if (!is_ip) SSL_set_tlsext_host_name(s->ssl, name);  // SNI is for names only
     if (!insecure) {
         SSL_set_verify(s->ssl, SSL_VERIFY_PEER, NULL);
         X509_VERIFY_PARAM *param = SSL_get0_param(s->ssl);
-        if (is_ip) X509_VERIFY_PARAM_set1_ip_asc(param, host);
-        else SSL_set1_host(s->ssl, host);
+        if (is_ip) X509_VERIFY_PARAM_set1_ip_asc(param, name);
+        else SSL_set1_host(s->ssl, name);
     }
     if (alpn && alpn[0]) {
         unsigned char wire[256];
@@ -361,6 +365,41 @@ int32_t vlang_tls_info(void *h, int32_t which, void *buf, int32_t cap)
     if (n > (size_t)cap) n = (size_t)cap;
     memcpy(buf, v, n);
     return (int32_t)n;
+}
+
+// SHA-1 of len bytes into out (20 bytes), for the WebSocket handshake: 0, or -1 without OpenSSL
+int32_t vlang_tls_sha1(const void *data, int32_t len, void *out)
+{
+#ifdef VLANG_HAVE_SSL
+    SHA1(data, (size_t)len, out);
+    return 0;
+#else
+    (void)data; (void)len; (void)out;
+    return -1;
+#endif
+}
+
+// len random bytes from a cryptographic source into out: 0, or -1
+int32_t vlang_tls_random(void *out, int32_t len)
+{
+#ifdef VLANG_HAVE_SSL
+    if (RAND_bytes(out, len) == 1) return 0;
+#endif
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f) return -1;
+    size_t n = fread(out, 1, (size_t)len, f);
+    fclose(f);
+    return n == (size_t)len ? 0 : -1;
+}
+
+// Read and write timeouts in ms from now on; 0 waits as long as it takes
+void vlang_tls_set_timeout(void *h, int32_t timeout_ms)
+{
+    vlang_stream *s = h;
+    if (!s) return;
+    struct timeval tv = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
+    setsockopt(s->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(s->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 }
 
 // The socket, for poll
