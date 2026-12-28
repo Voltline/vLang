@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <netdb.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -166,10 +167,20 @@ static void ssl_error(const char *what)
 /* Connects to host:port; with tls, does the handshake, checking the certificate against ca_file
  * (or the system's CA store) and the host name unless insecure. alpn is a comma-separated list
  * of protocols to offer, or "". NULL on failure (vlang_tls_error says why). */
+static void vlang_tls_ignore_sigpipe(void)
+{
+    struct sigaction old;
+    if (sigaction(SIGPIPE, NULL, &old) == 0 && old.sa_handler == SIG_DFL) signal(SIGPIPE, SIG_IGN);
+}
+
 void *vlang_tls_connect(const char *host, int32_t port, int32_t tls, const char *ca_file,
                         int32_t insecure, const char *alpn, int32_t timeout_ms, const char *server_name)
 {
     // The name the certificate must have (and SNI): server_name when given, else host
+    // OpenSSL writes to the socket with write(): a peer that has gone would end the program with
+    // SIGPIPE. Unless the program chose what SIGPIPE does, it is ignored, so the write fails instead
+    static pthread_once_t pipe_once = PTHREAD_ONCE_INIT;
+    pthread_once(&pipe_once, vlang_tls_ignore_sigpipe);
     const char *name = server_name && server_name[0] ? server_name : host;
     vlang_stream *s = calloc(1, sizeof(*s));
     if (!s) {
