@@ -236,9 +236,23 @@ void SemanticAnalyzer::analyze(Program& program)
     currentScope = rootScope.get();
     registerBuiltins();
 
+    // 被导入的模块排在导入它的模块之前（循环导入时保持发现顺序）：一个模块的代码体分析时，
+    // 它用到的其他模块的常量类型已经推导好，与主文件是否也导入了它们无关
     std::vector<Program*> modules;
-    for (auto& module : program.modules) modules.push_back(module.get());
-    modules.push_back(&program);
+    std::set<Program*> placed;
+    std::set<Program*> visiting;
+    std::function<void(Program*)> place = [&](Program* module) {
+        if (placed.count(module) || visiting.count(module)) return;
+        visiting.insert(module);
+        for (auto& import : module->imports) {
+            if (import.module) place(import.module);
+        }
+        visiting.erase(module);
+        placed.insert(module);
+        modules.push_back(module);
+    };
+    for (auto& module : program.modules) place(module.get());
+    place(&program);
 
     // 先完成全部声明，再分析代码体：函数与类可以先使用后定义，也可以跨文件互相引用
     for (auto* module : modules) declareModule(*module);

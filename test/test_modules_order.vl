@@ -1,0 +1,9 @@
+// 主文件只导入 names；names 用 consts 的字符串常量调方法
+import modules.order.names;
+
+func main() {
+    let v = names.names();
+    println(v.len());
+    println(v[2]);
+    println(names.count());
+}

@@ -1,0 +1,3 @@
+// 只被 names.vl 导入，主文件不导入
+pub const NAMES = "red green blue";
+pub const COUNT = 3;

@@ -1,0 +1,5 @@
+import modules.order.consts;
+
+// 用到另一个模块的常量：它的类型须在本文件分析前推导好
+pub func names() -> vector<string> { return consts.NAMES.split(" "); }
+pub func count() -> int { return consts.COUNT * 2; }
