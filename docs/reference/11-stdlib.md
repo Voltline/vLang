@@ -1,6 +1,6 @@
 # 11. 标准库
 
-标准库由三部分组成：不需要导入的全局函数、内置类型的方法，以及用 `import` 引入的内置模块 `std`、`os`、`sys`、`net`、`testing`。
+标准库由三部分组成：不需要导入的全局函数、内置类型的方法，以及用 `import` 引入的内置模块 `std`、`os`、`sys`、`net`、`tls`、`http`、`testing`。
 
 本章的签名使用 vLang 的写法。`int` 是 32 位有符号整数，`float` 是 32 位浮点数。“零值”指该类型的默认值：数字为 0，`bool` 为 `false`，字符串为 `""`，对象引用为 `nil`。
 
@@ -456,7 +456,80 @@ func main() {
 
 需要错误信息、非阻塞或 `poll` 的网络程序可以改用 `sys` 的描述符接口。
 
-## 11.9 `testing` 模块
+## 11.9 `tls` 模块
+
+`tls` 提供 TLS 1.2 / 1.3 客户端连接（OpenSSL 3），也可以用同一个接口建立明文 TCP 连接（`Config.plain`），供既可能加密也可能不加密的协议使用（HTTP、WebSocket）。地址可以是域名、IPv4 或 IPv6。导入 `tls` 或 `http` 的程序要链接 `-lssl -lcrypto`：vlangc 自己链接时会自动加上（OpenSSL 在 `$VLANG_OPENSSL_DIR`，或 macOS 上 Homebrew 的 `openssl@3`）；用 `-emit-ir` 交给别的工具链接时（例如 vOS 的 `toolchain/vlang-vos`）需要自己加。运行时编译时没有 OpenSSL 的头文件，TLS 连接会失败并报告 "TLS is not available"。
+
+| 签名 | 说明 |
+|---|---|
+| `connect(host: string, port: int) -> (Conn, error)` | TLS 连接，按系统的 CA 证书检查服务器证书与主机名 |
+| `dial(host: string, port: int, config: Config) -> (Conn, error)` | 按 `config` 连接 |
+| `Config.ca_file: string` | 改用这个 PEM 文件里的 CA 证书 |
+| `Config.insecure: bool` | 不检查证书与主机名 |
+| `Config.plain: bool` | 不用 TLS，明文 TCP |
+| `Config.alpn: string` | 提供的应用层协议，逗号分隔，例如 `"h2,http/1.1"` |
+| `Config.timeout_ms: int` | 连接与每次读写的超时；0 表示一直等待 |
+| `Conn.read(max: int) -> (string, error)` | 至多 max 字节，有数据就返回；连接结束时为 `""` |
+| `Conn.read_into(buf: span<byte>) -> (int, error)` | 读入 buf，返回字节数，结束时为 0 |
+| `Conn.read_all() -> (string, error)` | 读到对方关闭连接 |
+| `Conn.write(data: string) -> error`、`write_bytes(data: span<readonly byte>) -> error` | 写入全部数据 |
+| `Conn.protocol() -> string` | TLS 版本，例如 `"TLSv1.3"`；明文连接为 `""` |
+| `Conn.alpn() -> string` | 服务器选中的应用层协议，没有时为 `""` |
+| `Conn.fd() -> int` | 底层套接字，可交给 `sys.poll`；关闭后为 -1 |
+| `Conn.close()` | 发送 close_notify 并关闭；对象释放时自动关闭 |
+
+`Config` 的零值就是安全的设置：TLS、检查证书和主机名。错误是 `tls.Error`，内容说明原因，例如 `TLS handshake with 127.0.0.1: certificate verify failed: IP address mismatch`。对方不发 close_notify 直接断开时，读到的是连接结束而不是错误。
+
+```vlang ignore
+import tls;
+
+func main() {
+    let conn, err = tls.connect("example.com", 443);
+    if (err != nil) { println(err.message()); return; }
+    let _ = conn.write("HEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n");
+    let reply, _ = conn.read_all();
+    println(conn.protocol(), reply.substr(0, reply.find("\r\n")));
+}
+```
+
+## 11.10 `http` 模块
+
+`http` 是建立在 `tls` 之上的 HTTP/1.1 客户端，支持 `http://` 与 `https://`。每个请求使用一个新连接（`Connection: close`），正文按 `Content-Length`、分块传输（`Transfer-Encoding: chunked`）或读到连接结束取得；不请求压缩（`Accept-Encoding: identity`）。GET 和 HEAD 跟随重定向（301、302、303、307、308），303 之后的任何方法改为 GET。
+
+| 签名 | 说明 |
+|---|---|
+| `get(url: string) -> (Response, error)` | GET |
+| `post(url: string, content_type: string, body: string) -> (Response, error)` | POST |
+| `request(method: string, url: string) -> Request` | 创建请求，填写后交给 `send` |
+| `send(req: Request) -> (Response, error)` | 发送请求 |
+| `parse_url(url: string) -> (Url, error)` | 拆开绝对 URL：`scheme`、`host`（IPv6 不带方括号）、`port`、`path`（含查询，至少为 `"/"`）；`authority()` 是 Host 头的写法，`text()` 是完整 URL |
+| `Request.headers: map<string, string>` | 原样发送；Host、Content-Length、Connection 由模块设置 |
+| `Request.body: string`、`ca_file`、`insecure` | 正文；后两项同 `tls.Config` |
+| `Request.timeout_ms: int` | 连接与每次读取的超时，0 表示 30 秒 |
+| `Request.max_redirects: int` | 最多跟随几次，0 表示 5，-1 表示不跟随 |
+| `Response.status`、`reason`、`version`、`body`、`url` | 状态码、原因短语、`"HTTP/1.1"`、正文、最终应答的 URL |
+| `Response.headers: map<string, string>` | 名字为小写，重复的头用 `", "` 连接 |
+| `Response.header(name: string) -> string` | 按名字取值（不区分大小写），没有时为 `""` |
+| `Response.ok() -> bool` | 状态码是否为 2xx |
+
+```vlang ignore
+import http;
+
+func main() {
+    let r, err = http.get("https://example.com/");
+    if (err != nil) { println(err.message()); return; }
+    println(r.status, r.header("content-type"), r.body.len());
+
+    let req = http.request("PUT", "https://example.com/items/1");
+    req.headers["Content-Type"] = "application/json";
+    req.body = "{\"name\": \"vLang\"}";
+    req.timeout_ms = 5000;
+    let resp, err2 = http.send(req);
+    if (err2 == nil) { println(resp.status, resp.ok()); }
+}
+```
+
+## 11.11 `testing` 模块
 
 给 `vlangc test` 的测试函数使用（见 [12.3 测试](12-tools.md#123-vlangc-test)）。每个函数成功时返回 `nil`，失败时返回描述问题的 error，所以可以和 `try` 连用：
 

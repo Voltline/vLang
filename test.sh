@@ -20,10 +20,18 @@ if [ -z "$CLANG" ] || [ ! -f "$RUNTIME" ]; then
 fi
 
 # 链接并运行，超过 60 秒视为挂死；输出差异或失败原因
+# 导入 tls 或 http 的用例还要链接 OpenSSL（$VLANG_OPENSSL_DIR，或 Homebrew 的 openssl@3）
+SSL_LIBS=()
+for dir in "${VLANG_OPENSSL_DIR:-}/lib" /opt/homebrew/opt/openssl@3/lib /usr/local/opt/openssl@3/lib; do
+    if [ -d "$dir" ]; then SSL_LIBS=(-L"$dir"); break; fi
+done
+SSL_LIBS+=(-lssl -lcrypto)
+
 run_case() {
-    local ll="$1" expected="$2" bin="${1%.ll}" input="${2%.expected}.input"
+    local ll="$1" expected="$2" bin="${1%.ll}" input="${2%.expected}.input" extra=()
     [ -f "$input" ] || input=/dev/null
-    "$CLANG" -w "$ll" "$RUNTIME" -lpthread -lm -o "$bin" || return 1
+    if grep -qE '^import (tls|http);' "${2%.expected}.vl"; then extra=("${SSL_LIBS[@]}"); fi
+    "$CLANG" -w "$ll" "$RUNTIME" "${extra[@]+"${extra[@]}"}" -lpthread -lm -o "$bin" || return 1
     perl -e 'alarm 60; exec @ARGV' "$bin" <"$input" >"$bin.out"
     local status=$?
     if [ "$status" -ne 0 ]; then

@@ -1,0 +1,13 @@
+http example.com 80 / example.com
+https example.com 8443 /a/b?q=1 example.com:8443
+http host 81 /?x host:81
+http ::1 8080 /v6 [::1]:8080
+error: ftp://example.com/: unsupported scheme ftp
+error: http://host:99999/: bad port 99999
+200 OK hello text/plain 1, 2 true
+200 19 Wikipedia  in parts
+200 hello true
+302 /fixed
+201 POST /echo HTTP/1.1 | ping
+true true
+true true

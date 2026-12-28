@@ -72,7 +72,7 @@ vlangc test [目录或文件...] [-run 名字片段] [-v] [-timeout 秒] [-I 目
 - `-v` 同时显示通过的测试和测试的输出；
 - 全部通过时退出码为 0，否则为 1。
 
-断言函数在内置模块 `testing` 中，见 [11.9](11-stdlib.md#119-testing-模块)：
+断言函数在内置模块 `testing` 中，见 [11.11](11-stdlib.md#1111-testing-模块)：
 
 ```vlang ignore
 import testing;

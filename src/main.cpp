@@ -36,6 +36,7 @@
 #include <llvm/IR/Verifier.h>
 #include "errorReporter.h"
 #include "os_module.h"
+#include "net_modules.h"
 #include "semanticAnalysis.h"
 #include "parser.tab.hpp"
 
@@ -300,21 +301,27 @@ std::unique_ptr<Program> parsePrelude()
              "}\n");
 }
 
+// 是否导入了 tls 或 http：链接时要加上 -lssl -lcrypto
+static bool usesTls = false;
+
 // 加载 import 的全部文件（含间接导入）。import a.b; 依次在导入方、主程序所在目录及 -I 目录查找 a/b.vl、a/b.l25
 void loadModules(Program& main, const std::string& mainFile, const std::vector<std::filesystem::path>& includeDirs)
 {
     namespace fs = std::filesystem;
     std::map<std::string, Program*> loaded{ { fs::weakly_canonical(mainFile).string(), &main } };
-    std::set<std::string> names{ "error", "os", "sys", "testing" };
+    std::set<std::string> names{ "error", "os", "sys", "testing", "tls", "http" };
     std::vector<std::pair<Program*, fs::path>> queue{ { &main, fs::path(mainFile).parent_path() } };
     const fs::path mainDir = fs::path(mainFile).parent_path();
     Program* osModule = nullptr;
     Program* sysModule = nullptr;
     Program* testingModule = nullptr;
+    Program* tlsModule = nullptr;
+    Program* httpModule = nullptr;
     for (size_t next = 0; next < queue.size(); ++next) {
         auto [program, directory] = queue[next];
         for (auto& import : program->imports) {
-            if (evalComptimeFlag("freestanding") && (import.path == "os" || import.path == "net" || import.path == "sys")) {
+            if (evalComptimeFlag("freestanding") && (import.path == "os" || import.path == "net" || import.path == "sys" ||
+                                                       import.path == "tls" || import.path == "http")) {
                 currentFileId = program->fileId;
                 reportErrorAt("语义分析", import.lineno, import.column,
                               "--freestanding 模式下不可导入宿主模块：" + import.path);
@@ -339,6 +346,22 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
                     }
                 }
                 import.module = sysModule;
+                continue;
+            }
+            // tls and http are built-in source modules too; http imports tls, so they go through
+            // the queue like files
+            if (import.path == "tls" || import.path == "http") {
+                const bool isTls = import.path == "tls";
+                Program*& slot = isTls ? tlsModule : httpModule;
+                if (!slot) {
+                    if (auto module = parseText(import.path, isTls ? tlsModuleSource : httpModuleSource)) {
+                        slot = module.get();
+                        queue.push_back({ slot, mainDir });
+                        main.modules.push_back(std::move(module));
+                    }
+                }
+                import.module = slot;
+                usesTls = true;
                 continue;
             }
             if (import.path == "testing") {
@@ -366,7 +389,7 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
             currentFileId = program->fileId;
             if (file.empty()) {
                 reportErrorAt("语义分析", import.lineno, import.column,
-                              "未知的模块：" + import.path + "（可用：std、net、os、sys、testing，或同目录 / -I 目录下的 " + relative + ".vl）");
+                              "未知的模块：" + import.path + "（可用：std、net、os、sys、testing、tls、http，或同目录 / -I 目录下的 " + relative + ".vl）");
                 continue;
             }
             const std::string key = fs::weakly_canonical(file).string();
@@ -843,6 +866,10 @@ int main(int argc, const char* argv[])
         for (const auto& extra : extraInputs) lldArgs.push_back(extra);
         for (const auto& dir : libDirs) lldArgs.push_back("-L" + dir);
         for (const auto& lib : libs) lldArgs.push_back("-l" + lib);
+        if (usesTls) {
+            lldArgs.push_back("-lssl");
+            lldArgs.push_back("-lcrypto");
+        }
         for (const auto& wf : wlFlags) {
             if (wf.size() > 4) lldArgs.push_back(wf.substr(4));
         }
@@ -932,6 +959,22 @@ int main(int argc, const char* argv[])
         if (!runtimeLib.empty()) cmd.push_back(runtimeLib);
         for (const auto& dir : libDirs) cmd.push_back("-L" + dir);
         for (const auto& lib : libs) cmd.push_back("-l" + lib);
+        if (usesTls) {
+            // OpenSSL 3: $VLANG_OPENSSL_DIR, else Homebrew's on macOS, else the system's
+            std::vector<std::string> sslDirs;
+            if (const char* dir = std::getenv("VLANG_OPENSSL_DIR")) sslDirs.push_back(std::string(dir) + "/lib");
+            sslDirs.push_back("/opt/homebrew/opt/openssl@3/lib");
+            sslDirs.push_back("/usr/local/opt/openssl@3/lib");
+            for (const auto& dir : sslDirs) {
+                if (std::filesystem::exists(std::filesystem::path(dir) / "libssl.a") ||
+                    std::filesystem::exists(std::filesystem::path(dir) / "libssl.dylib")) {
+                    cmd.push_back("-L" + dir);
+                    break;
+                }
+            }
+            cmd.push_back("-lssl");
+            cmd.push_back("-lcrypto");
+        }
         for (const auto& wf : wlFlags) cmd.push_back(wf);
         cmd.push_back("-o");
         cmd.push_back(outputFile);

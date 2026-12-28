@@ -1,0 +1,107 @@
+// http 与 tls 模块：URL 解析；本机的 HTTP/1.1 服务器上的 Content-Length、分块正文、重定向与
+// POST；对不说 TLS 的端口做 TLS 握手时得到错误
+import http;
+import tls;
+import net;
+
+func show(url: string) {
+    let u, err = http.parse_url(url);
+    if (err != nil) {
+        println("error:", err.message());
+        return;
+    }
+    println(u.scheme, u.host, u.port, u.path, u.authority());
+}
+
+// 一个请求的第一行和正文（Content-Length 时）
+func read_request(fd: int) -> string {
+    let got = "";
+    while (!got.contains("\r\n\r\n")) {
+        let part = net.tcp_recv(fd, 4096);
+        if (part.len() == 0) { return got; }
+        got = got + part;
+    }
+    let head_end = got.find("\r\n\r\n") + 4;
+    let cl = got.find("Content-Length: ");
+    if (cl >= 0) {
+        let rest = got.substr(cl + 16, -1);
+        let n, _ = parse_int(rest.substr(0, rest.find("\r\n")));
+        while (got.len() < head_end + int(n)) { got = got + net.tcp_recv(fd, 4096); }
+    }
+    return got;
+}
+
+func serve(listener: int, count: int) {
+    for (let i = 0; i < count; i += 1) {
+        let fd = net.tcp_accept(listener);
+        if (i == count - 1) {
+            // The last one is a TLS client: it gets plain text without its ClientHello being read
+            let _ = net.tcp_send(fd, "HTTP/1.1 400 Bad Request\r\n\r\n");
+            net.close(fd);
+            break;
+        }
+        let req = read_request(fd);
+        let first = req.substr(0, req.find("\r\n"));
+        if (first.contains("GET /fixed ")) {
+            let _ = net.tcp_send(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-A: 1\r\nx-a: 2\r\nContent-Length: 5\r\n\r\nhello");
+        } else if (first.contains("GET /chunked ")) {
+            let _ = net.tcp_send(fd, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n6;ext=1\r\npedia \r\n9\r\n in parts\r\n0\r\nX-Trailer: t\r\n\r\n");
+        } else if (first.contains("GET /moved ")) {
+            let _ = net.tcp_send(fd, "HTTP/1.1 302 Found\r\nLocation: /fixed\r\nContent-Length: 0\r\n\r\n");
+        } else if (first.contains("POST /echo ")) {
+            let body = req.substr(req.find("\r\n\r\n") + 4, -1);
+            let reply = f"{first} | {body}";
+            let _ = net.tcp_send(fd, f"HTTP/1.1 201 Created\r\nContent-Length: {reply.len()}\r\n\r\n{reply}");
+        } else {
+            let _ = net.tcp_send(fd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+        net.close(fd);
+    }
+}
+
+func main() {
+    show("http://example.com");
+    show("https://example.com:8443/a/b?q=1#frag");
+    show("HTTP://user:pw@host:81?x");
+    show("http://[::1]:8080/v6");
+    show("ftp://example.com/");
+    show("http://host:99999/");
+
+    let port = 0;
+    let listener = -1;
+    for (let p = 18640; p < 18700 && listener < 0; p += 1) {
+        listener = net.tcp_listen(p);
+        port = p;
+    }
+    let base = f"http://127.0.0.1:{port}";
+    spawn { serve(listener, 7); }
+
+    let r, err = http.get(base + "/fixed");
+    if (err != nil) { println("get:", err.message()); return; }
+    println(r.status, r.reason, r.body, r.header("Content-Type"), r.header("x-a"), r.ok());
+
+    let c, err2 = http.get(base + "/chunked");
+    if (err2 != nil) { println("chunked:", err2.message()); return; }
+    println(c.status, c.body.len(), c.body);
+
+    let m, err3 = http.get(base + "/moved");
+    if (err3 != nil) { println("moved:", err3.message()); return; }
+    println(m.status, m.body, m.url == base + "/fixed");
+
+    let no = http.request("GET", base + "/moved");
+    no.max_redirects = -1;
+    let n, err4 = http.send(no);
+    if (err4 != nil) { println("no redirect:", err4.message()); return; }
+    println(n.status, n.header("location"));
+
+    let p, err5 = http.post(base + "/echo", "text/plain", "ping");
+    if (err5 != nil) { println("post:", err5.message()); return; }
+    println(p.status, p.body);
+
+    // TLS to a server that answers in plain HTTP
+    let _, err6 = tls.connect("127.0.0.1", port);
+    println(err6 != nil, err6.message().contains("TLS handshake with 127.0.0.1"));
+
+    let _, err7 = http.get("http://127.0.0.1:1/");
+    println(err7 != nil, err7.message().contains("connect to 127.0.0.1 port 1"));
+}
