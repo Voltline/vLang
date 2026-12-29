@@ -546,13 +546,14 @@ func main() {
 | `Options.headers: map<string, string>` | 随握手发送，例如 `Authorization`、`Origin` |
 | `Options.protocols: string` | 提供的子协议，逗号分隔 |
 | `Options.max_message: int` | `receive()` 接受的最大消息，0 表示 64 MiB |
+| `Options.pings: bool` | 为 true 时 `receive()` 回 pong 之后把这个 ping 交回（`kind` 为 `PING`，`data` 为内容），在 `sys.poll` 里等待的程序随即拿回控制，可以先发出排队的消息；分片消息中途的 ping 不影响这条消息，下一次 `receive()` 接着收 |
 | `Conn.protocol: string` | 服务器选中的子协议，没有时为 `""` |
 | `Conn.send_text(text: string) -> error`、`send_binary(data: string) -> error`、`send_bytes(data: span<readonly byte>) -> error` | 发送一条消息 |
 | `Conn.ping(data: string) -> error` | 发送 ping |
 | `Conn.receive() -> (Message, error)` | 下一条消息；对方关闭时得到 `kind` 为 `CLOSE` 的消息，并回应关闭 |
 | `Conn.close(code: int, reason: string) -> error` | 发送关闭帧（正常关闭用 1000）并关闭连接 |
-| `Conn.fd() -> int`、`pending() -> bool` | 给 `sys.poll` 用的套接字；`pending()` 为 true 时已有缓冲的数据，直接调用 `receive()` |
-| `Message.kind`、`data`、`close_code` | `TEXT`、`BINARY` 或 `CLOSE`；内容（关闭时为原因）；关闭码，对方没有给出时为 1005 |
+| `Conn.fd() -> int`、`pending() -> bool` | 给 `sys.poll` 用的套接字；`pending()` 为 true 时已有缓冲的数据，直接调用 `receive()`。`receive()` 会一直等到一条完整的消息，所以这样用时请打开 `Options.pings`，否则服务器的 ping 之后会一直等到下一条消息 |
+| `Message.kind`、`data`、`close_code` | `TEXT`、`BINARY`、`CLOSE` 或 `PING`（`Options.pings`）；内容（关闭时为原因）；关闭码，对方没有给出时为 1005 |
 
 ```vlang ignore
 import websocket;

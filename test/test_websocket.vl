@@ -1,5 +1,6 @@
 // websocket 模块：本机线程上的一个最小 WebSocket 服务器。握手与 Sec-WebSocket-Accept、
-// 子协议、分片消息、服务器发来的 ping（客户端自动回 pong）、掩码、16 位与 64 位长度、关闭码
+// 子协议、分片消息、服务器发来的 ping（客户端自动回 pong）、掩码、16 位与 64 位长度、关闭码；
+// Options.pings：receive() 回 pong 之后交回 ping，分片消息留到下一次 receive()
 import websocket;
 import tls;
 import net;
@@ -106,6 +107,53 @@ func serve(listener: int) {
     net.close(p.fd);
 }
 
+func accept_ws(listener: int) -> Peer {
+    let p = new Peer();
+    p.fd = net.tcp_accept(listener);
+    while (!p.got.contains("\r\n\r\n")) { p.got = p.got + net.tcp_recv(p.fd, 4096); }
+    let req = p.got.substr(0, p.got.find("\r\n\r\n"));
+    p.got = p.got.substr(p.got.find("\r\n\r\n") + 4, -1);
+    let k = req.find("Sec-WebSocket-Key: ") + 19;
+    let rest = req.substr(k, -1);
+    let key = rest.substr(0, rest.find("\r\n"));
+    let accept = b64(tls.sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+    let _ = net.tcp_send(p.fd, f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n");
+    return p;
+}
+
+// Options.pings: a ping inside a fragmented message, then one alone
+func serve_pings(listener: int) {
+    let p = accept_ws(listener);
+    let _ = net.tcp_send(p.fd, header(1, false, 3) + "hel");
+    let _ = net.tcp_send(p.fd, header(9, true, 2) + "p1");
+    let _ = net.tcp_send(p.fd, header(0, true, 2) + "lo");
+    let _ = net.tcp_send(p.fd, header(9, true, 2) + "p2");
+    let op1, a = p.frame();
+    let op2, b = p.frame();
+    let msg = f"pongs {op1} {a} {op2} {b}";
+    let _ = net.tcp_send(p.fd, header(2, true, msg.len()) + msg);
+    let _ = net.tcp_send(p.fd, header(8, true, 2) + "\x03\xe8");
+    let _, _ = p.frame();
+    net.close(p.fd);
+}
+
+func pings(listener: int, port: int) {
+    spawn { serve_pings(listener); }
+    let opts = new websocket.Options();
+    opts.pings = true;
+    let ws, err = websocket.dial(f"ws://127.0.0.1:{port}/", opts);
+    if (err != nil) {
+        println("dial:", err.message());
+        return;
+    }
+    for (let i = 0; i < 5; i += 1) {
+        let m, e = ws.receive();
+        if (e != nil) { println("error", e.message()); return; }
+        println("pings:", m.kind, m.data);
+        if (m.kind == websocket.CLOSE) { return; }
+    }
+}
+
 func main() {
     let port = 0;
     let listener = -1;
@@ -141,4 +189,12 @@ func main() {
     println(e3.message());
     let _, e4 = websocket.connect("ws://127.0.0.1:1/x");
     println(e4 != nil);
+
+    let listener2 = -1;
+    let port2 = 0;
+    for (let p = 18780; p < 18840 && listener2 < 0; p += 1) {
+        listener2 = net.tcp_listen(p);
+        port2 = p;
+    }
+    pings(listener2, port2);
 }

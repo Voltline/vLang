@@ -7,3 +7,8 @@ true 1000 done
 true
 http://127.0.0.1/x: not a ws:// or wss:// URL
 true
+pings: 9 p1
+pings: 1 hello
+pings: 9 p2
+pings: 2 pongs 10 p1 10 p2
+pings: 8 

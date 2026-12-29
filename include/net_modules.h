@@ -630,10 +630,11 @@ pub class Options {
     let headers: map<string, string>;   // sent with the handshake, such as Authorization or Origin
     let protocols: string;              // subprotocols to offer, comma-separated
     let max_message: int;               // the largest message receive() takes; 0 means 64 MiB
+    let pings: bool;                    // receive() also returns each ping it answered (kind PING)
 }
 
 pub class Message {
-    let kind: int;          // TEXT, BINARY, or CLOSE when the other side closed
+    let kind: int;          // TEXT, BINARY, CLOSE when the other side closed, or PING (Options.pings)
     let data: string;       // the payload; for CLOSE, the reason
     let close_code: int;    // for CLOSE: the status code, 1005 when none was sent
 }
@@ -676,8 +677,12 @@ pub class Conn {
     let max_message: int;
     let sent_close: bool;
     let got_close: bool;
+    let pings: bool;
+    let parts: vector<byte>;            // a fragmented message so far
+    let kind: int;                      // its opcode, -1 between messages
 
     Conn(conn: tls.Conn, max_message: int) {
+        this.kind = -1;
         this.conn = conn;
         this.buf = vector<byte>(65536);
         this.max_message = max_message;
@@ -768,8 +773,6 @@ pub class Conn {
     // closes, a CLOSE message, and the close is answered.
     func receive() -> (Message, error) {
         let msg = new Message();
-        let parts = vector<byte>();
-        let kind = -1;
         while (true) {
             if (this.got_close) { return nil, new Error("receive: the connection is closed"); }
             let ok, err = this.__need(2);
@@ -796,7 +799,7 @@ pub class Conn {
                 if (big > u64(this.max_message)) { return nil, new Error(f"receive: message larger than {this.max_message} bytes"); }
                 n = int(big);
             }
-            if (n < 0 || n > this.max_message || parts.len() + n > this.max_message) {
+            if (n < 0 || n > this.max_message || this.parts.len() + n > this.max_message) {
                 return nil, new Error(f"receive: message larger than {this.max_message} bytes");
             }
             let key_at = this.pos + head - 4;
@@ -813,6 +816,13 @@ pub class Conn {
             if (op == PING) {
                 let werr = this.send_frame(PONG, payload, true);
                 if (werr != nil) { return nil, werr; }
+                // A program waiting in poll() gets control back after the pong; a fragmented
+                // message in progress stays in parts for the next receive()
+                if (this.pings) {
+                    msg.kind = PING;
+                    msg.data = string(payload);
+                    return msg, nil;
+                }
                 continue;
             }
             if (op == PONG) { continue; }
@@ -835,17 +845,19 @@ pub class Conn {
                 return m, nil;
             }
             if (op == TEXT || op == BINARY) {
-                if (kind >= 0) { return nil, new Error("receive: a new message inside a fragmented one"); }
-                kind = op;
-            } else if (op != CONTINUATION || kind < 0) {
+                if (this.kind >= 0) { return nil, new Error("receive: a new message inside a fragmented one"); }
+                this.kind = op;
+            } else if (op != CONTINUATION || this.kind < 0) {
                 return nil, new Error(f"receive: unexpected frame {op}");
             }
-            let at = parts.len();
-            parts.resize(at + n);
-            parts.span(at, n).copy_from(payload);
+            let at = this.parts.len();
+            this.parts.resize(at + n);
+            this.parts.span(at, n).copy_from(payload);
             if (fin) {
-                msg.kind = kind;
-                msg.data = string(parts.span());
+                msg.kind = this.kind;
+                msg.data = string(this.parts.span());
+                this.parts.clear();
+                this.kind = -1;
                 return msg, nil;
             }
         }
@@ -908,6 +920,7 @@ pub func dial(url: string, opts: Options) -> (Conn, error) {
     let max = opts.max_message;
     if (max <= 0) { max = 64 << 20; }
     let ws = new Conn(conn, max);
+    ws.pings = opts.pings;
     let status, lerr = ws.__line();
     if (lerr != nil) { return nil, lerr; }
     let parts = status.split(" ");
