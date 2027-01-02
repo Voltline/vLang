@@ -64,6 +64,7 @@ function expect(toks, text, scope, nth = 0) {
         '    if (n > 3 && true) { spawn { println(nil); }; }',
         '    std.parallel_for(0, n, 8) func(a: int, b: int) {};',
         '    let c = \'x\';',
+        '    let t = async -> int { return await later(); };',
         '}',
     ].join('\n');
     const t = tokens(vl, src);
@@ -89,6 +90,8 @@ function expect(toks, text, scope, nth = 0) {
     expect(t, '{{', 'constant.character.escape.brace.vlang');
     expect(t, 'sum', 'entity.name.function.call.vlang');
     expect(t, 'spawn', 'keyword.control.vlang');
+    expect(t, 'async', 'keyword.control.vlang');
+    expect(t, 'await', 'keyword.control.vlang');
     expect(t, 'nil', 'constant.language.null.vlang');
     expect(t, 'parallel_for', 'entity.name.function.call.vlang');
     expect(t, "'x'", 'string.quoted.single.vlang');
