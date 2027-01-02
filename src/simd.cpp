@@ -405,7 +405,7 @@ static llvm::Value* laneCount(const TypeInfo& type, CodeGenContext& ctx)
 {
     auto& b = ctx.builder;
     if (type.lanes > 0) return b.getInt64(static_cast<uint64_t>(type.lanes));
-    return b.CreateMul(b.CreateVScale(b.getInt64(1)), b.getInt64(static_cast<uint64_t>(-type.lanes)), "simd.lanes");
+    return b.CreateMul(b.CreateVScale(b.getInt64Ty()), b.getInt64(static_cast<uint64_t>(-type.lanes)), "simd.lanes");
 }
 
 // 通道下标：常量在编译期检查，变量在运行期检查
