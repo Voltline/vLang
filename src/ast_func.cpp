@@ -5,7 +5,6 @@
 #include <llvm/IR/Type.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/MDBuilder.h>
-#include <llvm/Transforms/Utils/Cloning.h>
 #include <algorithm>
 
 // ===== 函数节点 =====
@@ -120,8 +119,7 @@ void Func::emitDispatch(llvm::Function* function, CodeGenContext& ctx) const
     }
     std::vector<std::pair<const CpuFeature*, llvm::Function*>> variants;
     for (const auto& feature : dispatchVariants) {
-        llvm::ValueToValueMapTy map;
-        llvm::Function* copy = llvm::CloneFunction(base, map);
+        llvm::Function* copy = vlangCloneFunction(base);
         copy->setName(name + "." + feature);
         copy->addFnAttr("target-features", llvmTargetFeatures({ feature }));
         variants.emplace_back(findCpuFeature(feature), copy);

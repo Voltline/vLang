@@ -112,6 +112,8 @@ extern std::map<const llvm::GlobalValue*, int> globalOwners;
 // 每个源文件各自的编号（闭包、spawn），让一个文件的改动不影响其他文件生成的名字
 int nextFileCounter(const std::string& kind, int fileId);
 
+// llvm_clone.cpp（不带 RTTI 编译）
+llvm::Function* vlangCloneFunction(llvm::Function* f);
 void emitFunctionBody(CodeGenContext& ctx, llvm::Function* function, const TypeInfo& returnType,
                       const std::function<void()>& body, const ASTNode* origin = nullptr, const std::string& name = "",
                       bool coroutine = false);
