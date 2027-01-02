@@ -1,0 +1,22 @@
+import std;
+
+func fib(n: int) -> int {
+    if (n < 2) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+func main() {
+    let t = spawn -> int { return fib(25); };
+    let s = spawn(qos: qos.utility) -> string { return "hello"; };
+    let v = spawn -> vector<int> { return [1, 2, 3]; };
+    println(t.wait(), s.wait(), v.wait().len(), t.done());
+    let g = new task_group<int>();
+    for (let i = 0; i < 8; i += 1) {
+        g.add(spawn -> int { std.sleep_ms(8 - i); return i * i; });
+    }
+    let first = g.next();
+    let sum = first;
+    while (g.remaining() > 0) { sum += g.next(); }
+    let all = g.all();
+    println(sum, all.len(), all[7]);
+}

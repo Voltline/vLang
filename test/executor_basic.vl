@@ -1,0 +1,34 @@
+import std;
+
+// job、spawn(on:, qos:)、std.threads()、parallel_*(on:)
+class Inline implements Executor {
+    func submit(j: job, q: qos) { j.run(); }
+    func workers() -> int { return 1; }
+}
+
+func main() {
+    let hits: atomic<int>;
+    let done = channel<int>(16);
+    let j = job { hits.fetch_add(1); };
+    j.run();
+    let empty: job;
+    empty.run();
+    spawn(qos: qos.utility) { hits.fetch_add(10); done.send(1); }
+    let inline = new Inline();
+    spawn(on: inline) { hits.fetch_add(100); }
+    spawn(on: std.threads(), qos: qos.background) { hits.fetch_add(1000); done.send(2); }
+    done.recv();
+    done.recv();
+    let total = std.parallel_reduce(0, 100, 7, 0, func(a: int, b: int) -> int { return a + b; }, on: inline) func(a: int, b: int) -> int {
+        let s = 0;
+        for (let i = a; i < b; i += 1) { s += i; }
+        return s;
+    };
+    let out = vector<int>(50, 0);
+    std.parallel_chunks(out.span(), 8, on: std.pool()) func(chunk: span<int>, start: int) {
+        for (let i = 0; i < chunk.len(); i += 1) { chunk[i] = start + i; }
+    };
+    let count: atomic<int>;
+    std.parallel_for(0, 1000, 10, on: std.pool()) func(a: int, b: int) { count.fetch_add(b - a); };
+    println(hits.load(), total, out[49], count.load(), std.default_executor().workers() >= 1);
+}

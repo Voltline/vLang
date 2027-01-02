@@ -21,11 +21,11 @@
 |---|---|
 | 声明 | `func` `let` `const` `readonly` `class` `struct` `union` `enum` `interface` `extends` `implements` `operator` `override` `import` `pub` `extern` `export` |
 | 控制流 | `if` `else` `while` `for` `in` `break` `continue` `return` `match` `case` `default` `select` `defer` `try` |
-| 并发与底层 | `spawn` `unsafe` `asm` |
+| 并发与底层 | `spawn` `unsafe` `asm`，以及紧跟 `{` 的 `job` |
 | 对象 | `this` `super` `new` `delete` `weak` `nil` `true` `false` |
 | 类型 | `int` `i8` `i16` `i32` `i64` `isize` `u8` `u16` `u32` `u64` `usize` `float` `f32` `f64` `bool` `byte` `void` `string` |
 | 编译期与反射 | `sizeof` `alignof` `offsetof` `typename` `fieldcount` `methodcount` `fieldname` `methodname` `invoke` |
-| 属性 | `@if` `@packed` `@align` `@section` `@link_name` |
+| 属性 | `@if` `@packed` `@align` `@section` `@link_name` `@target_feature` |
 
 `delete` 只是为了给出迁移提示而保留（见 [13. 迁移](13-migration.md)）。
 

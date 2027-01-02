@@ -1,4 +1,5 @@
 #pragma once
+#include <set>
 #include "ast.h"
 #include <functional>
 #include <map>
@@ -143,6 +144,31 @@ std::string simdTypeProblem(const TypeInfo& type);
 TypeInfo simdResultType(const TypeInfo& lhs, const TypeInfo& rhs);
 TypeInfo simdMethodType(const MethodCallExpr& call, const TypeInfo& type);
 std::string simdOperandProblem(const std::string& op, const TypeInfo& lhs, const TypeInfo& rhs);
+// simd<T>：可伸缩向量，lanes 为 -(128 / T 的位宽)，即 LLVM 的 <vscale x k x T>
+bool isScalableSimd(const TypeInfo& type);
+bool containsScalableSimd(const TypeInfo& type);
+int scalableSimdLanes(const TypeInfo& elem); // 0：T 不能做可伸缩向量的元素
+llvm::ElementCount simdCount(const TypeInfo& type);
+
+// ===== CPU 扩展（@target_feature、cpu.has） =====
+struct CpuFeature {
+    const char* name;
+    const char* arch;     // riscv64、aarch64、x86_64
+    int id;               // 与运行时 vlang_cpu_has 的编号一致
+    const char* llvm;     // LLVM 的 target-features
+    const char* implies;  // 隐含的另一个扩展（逗号分隔），可为空
+    bool scalable;        // 有它就能用 simd<T>
+};
+const CpuFeature* findCpuFeature(const std::string& name);
+const CpuFeature* findCpuFeatureById(int id);
+std::string cpuFeatureProblem(const std::string& name); // 对当前目标架构不可用时返回原因
+std::string cpuFeatureNames();                           // 当前架构可用的扩展名，用于报错
+// 加上隐含的扩展和目标架构总有的扩展（AArch64 的 neon）
+std::set<std::string> cpuFeatureClosure(const std::vector<std::string>& names);
+bool cpuFeaturesAllowScalable(const std::set<std::string>& features);
+std::string llvmTargetFeatures(const std::vector<std::string>& names);
+// 标了 @target_feature 的函数把局部变量提升为寄存器值：后端（比如 LLVM 18 的 SVE）不一定能把可伸缩掩码存进栈槽
+void promoteFeatureLocals(llvm::Module& module);
 llvm::Value* emitSimdBinary(const ASTNode& node, char op, llvm::Value* lhs, llvm::Value* rhs,
                             const TypeInfo& lhsType, const TypeInfo& rhsType, CodeGenContext& ctx);
 llvm::Value* emitSimdCompare(const ASTNode& node, const std::string& op, llvm::Value* lhs, llvm::Value* rhs,

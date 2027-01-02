@@ -1,0 +1,4 @@
+@target_feature("nosuch")
+func f() {}
+
+func main() { f(); }

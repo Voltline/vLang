@@ -1,0 +1,103 @@
+import cpu;
+
+// simd<T> 的比较、选择、归约、类型转换、按下标取通道、掩码计数和带掩码的写入
+@if (arch == "riscv64") {
+    @target_feature("v")
+    func ops(xs: span<readonly i32>) {
+        let n = xs.len();
+        let total = 0;
+        let negatives = 0;
+        let big: i32 = -1000;
+        let small: i32 = 1000;
+        let fsum: f32 = 0.0;
+        let i = 0;
+        while (i < n) {
+            let m = simd<i32>.active(i, n);
+            let v = simd<i32>.load(xs, i, m);
+            let neg = (v < 0) & m;
+            negatives += neg.count();
+            total += neg.select(-v, v).sum();
+            let hi = m.select(v, simd<i32>.splat(-1000)).reduce_max();
+            let lo = m.select(v, simd<i32>.splat(1000)).reduce_min();
+            if (hi > big) { big = hi; }
+            if (lo < small) { small = lo; }
+            fsum += m.select(simd<f32>.from(v) * 0.5, simd<f32>.splat(0.0)).sum();
+            i += m.count();
+        }
+        let first = simd<i32>.load(xs, 0, simd<i32>.active(0, n));
+        let out = vector<i32>(n, 0);
+        let j = 0;
+        while (j < n) {
+            let m = simd<i32>.active(j, n);
+            (simd<i32>.load(xs, j, m) * 3 + 1).store(out.span(), j, m);
+            j += m.count();
+        }
+        println(n, total, negatives, big, small, fsum, first[0], first[1], out[n - 1], simd<i32>.lanes() >= 4);
+    }
+    func has_vec() -> bool { return cpu.has("v"); }
+} else @if (arch == "aarch64") {
+    @target_feature("sve")
+    func ops(xs: span<readonly i32>) {
+        let n = xs.len();
+        let total = 0;
+        let negatives = 0;
+        let big: i32 = -1000;
+        let small: i32 = 1000;
+        let fsum: f32 = 0.0;
+        let i = 0;
+        while (i < n) {
+            let m = simd<i32>.active(i, n);
+            let v = simd<i32>.load(xs, i, m);
+            let neg = (v < 0) & m;
+            negatives += neg.count();
+            total += neg.select(-v, v).sum();
+            let hi = m.select(v, simd<i32>.splat(-1000)).reduce_max();
+            let lo = m.select(v, simd<i32>.splat(1000)).reduce_min();
+            if (hi > big) { big = hi; }
+            if (lo < small) { small = lo; }
+            fsum += m.select(simd<f32>.from(v) * 0.5, simd<f32>.splat(0.0)).sum();
+            i += m.count();
+        }
+        let first = simd<i32>.load(xs, 0, simd<i32>.active(0, n));
+        let out = vector<i32>(n, 0);
+        let j = 0;
+        while (j < n) {
+            let m = simd<i32>.active(j, n);
+            (simd<i32>.load(xs, j, m) * 3 + 1).store(out.span(), j, m);
+            j += m.count();
+        }
+        println(n, total, negatives, big, small, fsum, first[0], first[1], out[n - 1], simd<i32>.lanes() >= 4);
+    }
+    func has_vec() -> bool { return cpu.has("sve"); }
+}
+
+// 没有向量扩展时的同一套计算
+func ops_plain(xs: span<readonly i32>) {
+    let n = xs.len();
+    let total = 0;
+    let negatives = 0;
+    let big: i32 = -1000;
+    let small: i32 = 1000;
+    let fsum: f32 = 0.0;
+    for (let i = 0; i < n; i += 1) {
+        let x = xs[i];
+        if (x < 0) { negatives += 1; total += -x; } else { total += x; }
+        if (x > big) { big = x; }
+        if (x < small) { small = x; }
+        fsum += f32(x) * 0.5;
+    }
+    println(n, total, negatives, big, small, fsum, xs[0], xs[1], xs[n - 1] * 3 + 1, true);
+}
+
+func main() {
+    let xs: vector<i32> = [3, -1, 4, -1, 5, -9, 2, 6, 5, -3, 5, 8, -9, 7, 9, 3, -2, 3, 8, 4, -6, 2, 6];
+    if (!has_vec()) {
+        ops_plain(xs.span());
+        return;
+    }
+    @if (arch == "riscv64") {
+        if (cpu.has("v")) { ops(xs.span()); }
+    } else @if (arch == "aarch64") {
+        if (cpu.has("sve")) { ops(xs.span()); }
+    }
+}

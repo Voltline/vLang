@@ -1,0 +1,4 @@
+func main() {
+    let xs: vector<simd<f32>>;
+    println(xs.len());
+}

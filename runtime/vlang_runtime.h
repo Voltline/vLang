@@ -168,10 +168,24 @@ int32_t vlang_cancel_cancelled(void* c);
 void*   vlang_cancel_done(void* c);                    /* channel<bool> closed on cancel, one reference */
 void    vlang_cancel_after(void* c, int64_t ms);
 void*   vlang_after(int64_t ms);                       /* channel<bool>: true once after ms, then closed */
+int32_t vlang_cpu_has(int32_t id);                     /* cpu.has: 1 if this CPU has extension id (src/simd.cpp) */
+int32_t vlang_cpu_vector_bytes(void);                  /* cpu.vector_bytes: vector register width, 0 without one */
 
 void    vlang_thread_pool_init(void);
 void    vlang_thread_spawn(void (*fn)(void*), void* arg);
 void    vlang_parallel_for(int32_t lo, int32_t hi, int32_t grain, void* body); /* std.parallel_for */
+void*   vlang_parallel_begin(int32_t lo, int32_t hi, int32_t grain, void* body, int32_t helpers_cap); /* parallel_* on: */
+int32_t vlang_parallel_helpers(void* run);               /* helper jobs to submit for this run */
+void    vlang_parallel_help(void* run);                  /* one helper's share */
+void    vlang_parallel_finish(void* run);                /* the caller's share, then wait for the rest */
+void*   vlang_job_new(void (*fn)(void*), void (*drop)(void*), void* arg); /* job { ... } */
+void*   vlang_job_create(void);                          /* let j: job; does nothing when run */
+void    vlang_job_run(void* job);                        /* j.run(): once, panics the second time */
+void    vlang_job_submit(void* job, int32_t qos);        /* std.pool(): the runtime's work-stealing pool */
+void    vlang_job_thread(void* job);                     /* std.threads(): a new thread for the job */
+int32_t vlang_pool_workers(void);                        /* workers of the runtime's pool (CPU count, at least 2) */
+void    vlang_set_default_executor(void* exec, const void* iface); /* std.set_default_executor */
+void*   vlang_default_executor_object(void);             /* the executor set by std.set_default_executor (owned), or NULL */
 void    vlang_thread_pool_shutdown(void);
 
 /* ===== Networking ===== */

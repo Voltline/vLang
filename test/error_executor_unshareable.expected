@@ -1,0 +1,1 @@
+实现 Executor 的类 Queue 必须可以在线程间共享

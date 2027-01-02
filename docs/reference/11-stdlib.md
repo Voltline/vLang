@@ -302,6 +302,9 @@ import std;
 | `std.format_time(when: i64, fmt: string) -> string` | 按 `strftime` 格式把时间格式化为本地时间 |
 | `std.sleep_ms(ms: int)` | 休眠 |
 | `std.after(ms: i64) -> channel<bool>` | 经过 ms 毫秒后可以从返回的通道收到一个值，常用于 `select` 超时 |
+| `std.pool() -> Executor`、`std.threads() -> Executor` | 运行时的工作窃取线程池；每个任务一个新线程。见 [9.8](09-concurrency.md#98-执行器) |
+| `std.set_default_executor(ex: Executor)`、`std.default_executor() -> Executor` | 换掉、取得整个程序的默认执行器 |
+| `std.parallel_for(..., on: ex)` 等 | 并行循环的帮手任务交给 ex，见 [9.6](09-concurrency.md#96-数据并行) |
 | `std.rand() -> int`、`std.srand(seed: int)` | C 库的伪随机数 |
 | `std.counters_enabled() -> bool` | 是否已启用当前进程的按线程分配/引用计数统计（环境变量 `VLANG_COUNTERS=1` 启动时自动开启，默认关闭） |
 | `std.set_counters(on: bool)` | 开启或关闭按线程分配/引用计数统计 |
@@ -309,6 +312,19 @@ import std;
 | `std.alloc_counters() -> (i64, i64, i64, i64)` | 返回当前线程的 `(allocs, frees, retains, releases)` |
 | `std.thread_allocs() -> i64`、`std.thread_frees() -> i64` | 当前线程累计的堆对象分配与释放次数 |
 | `std.thread_retains() -> i64`、`std.thread_releases() -> i64` | 当前线程累计的 `vlang_retain` 与 `vlang_release` 调用次数 |
+
+### `cpu` 模块
+
+```vlang ignore
+import cpu;
+```
+
+| 签名 | 说明 |
+|---|---|
+| `cpu.has("扩展名") -> bool` | 运行这个程序的 CPU 有没有这个扩展；参数必须直接写扩展名，`if (cpu.has("v")) { ... }` 里可以调用标了 `@target_feature("v")` 的函数，见 [2.9.1](02-types.md#291-按-cpu-扩展编译target_feature-与-cpuhas) |
+| `cpu.vector_bytes() -> int` | 向量寄存器的字节数；没有向量单元时为 0 |
+
+`--freestanding` 时不能导入 `cpu`。
 
 ## 11.6 `os` 模块
 

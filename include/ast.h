@@ -388,6 +388,9 @@ struct Func: public Stmt
     bool isExportC = false;
     std::string sectionName;
     std::string linkName;
+    // @target_feature("v", ...)：函数使用的 CPU 扩展（调用处由语义分析检查 cpu.has 保护）
+    std::vector<std::string> targetFeatures;
+    int featureLine = 0, featureColumn = 0;
     // 泛型函数的类型参数：className 为参数名，typeParams[0]（若有）为约束；为空表示普通函数
     std::vector<TypeInfo> typeParams;
     int declEndLine = 0, declEndColumn = 0; // 整个声明的结束位置（泛型实例化时重新解析）
@@ -696,6 +699,20 @@ struct SpawnStmt: public Stmt
 // 表达式节点
 struct Expr: public ASTNode {};
 
+// job { ... }：只执行一次的任务对象；捕获与 spawn 相同（按值、必须可共享）
+struct JobExpr: public Expr
+{
+    std::unique_ptr<StmtList> body;
+    Scope* bodyScope = nullptr;
+    std::vector<SymbolInfo*> captures;
+
+    explicit JobExpr(std::unique_ptr<StmtList> body);
+
+    void print(int indent = 0) const override;
+
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
 // Bool表达式节点，类型为 bool
 struct BoolExpr: public Expr
 {
@@ -994,6 +1011,7 @@ struct LambdaExpr: public Expr
     Scope* bodyScope = nullptr;
     std::vector<SymbolInfo*> captures;
 
+    bool sendable = false;  // spawn -> T { ... } 的函数体：捕获按 spawn 的规则检查
     LambdaExpr(std::unique_ptr<ParamList> params, std::unique_ptr<StmtList> body, TypeInfo returnType);
 
     void print(int indent = 0) const override;

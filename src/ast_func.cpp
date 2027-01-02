@@ -54,6 +54,8 @@ llvm::Function* Func::declare(CodeGenContext& ctx) const
         llvm::FunctionType::get(returnLLVMType(returnType, ctx), argTypes, false),
         external ? llvm::Function::ExternalLinkage : llvm::Function::InternalLinkage, llvmName, ctx.module);
     if (!sectionName.empty()) function->setSection(sectionName);
+    // @target_feature：只有这个函数按这些扩展编译；调用处由语义分析要求 cpu.has 保护
+    if (!targetFeatures.empty()) function->addFnAttr("target-features", llvmTargetFeatures(targetFeatures));
     symbol->llvmName = function->getName().str();
     symbol->value = function;
     return function;

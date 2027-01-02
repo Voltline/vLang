@@ -1,0 +1,92 @@
+import cpu;
+
+// 可伸缩向量 simd<T>：通道数运行时才知道，同一份代码在任何向量宽度上结果相同
+@if (arch == "riscv64") {
+    @target_feature("v")
+    func axpy_vec(a: f32, x: span<readonly f32>, y: span<f32>) { axpy_body(a, x, y); }
+    @target_feature("v")
+    func dot_vec(x: span<readonly f32>, y: span<readonly f32>) -> f32 { return dot_body(x, y); }
+    @target_feature("v")
+    func axpy_body(a: f32, x: span<readonly f32>, y: span<f32>) {
+        let n = x.len();
+        let i = 0;
+        while (i < n) {
+            let m = simd<f32>.active(i, n);
+            let v = simd<f32>.load(x, i, m) * a + simd<f32>.load(y, i, m);
+            v.store(y, i, m);
+            i += m.count();
+        }
+    }
+    @target_feature("v")
+    func dot_body(x: span<readonly f32>, y: span<readonly f32>) -> f32 {
+        let acc = simd<f32>.splat(0.0);
+        let i = 0;
+        while (i < x.len()) {
+            let m = simd<f32>.active(i, x.len());
+            acc = acc + simd<f32>.load(x, i, m) * simd<f32>.load(y, i, m);
+            i += m.count();
+        }
+        return acc.sum();
+    }
+    func has_vec() -> bool { return cpu.has("v"); }
+} else @if (arch == "aarch64") {
+    @target_feature("sve")
+    func axpy_vec(a: f32, x: span<readonly f32>, y: span<f32>) { axpy_body(a, x, y); }
+    @target_feature("sve")
+    func dot_vec(x: span<readonly f32>, y: span<readonly f32>) -> f32 { return dot_body(x, y); }
+    @target_feature("sve")
+    func axpy_body(a: f32, x: span<readonly f32>, y: span<f32>) {
+        let n = x.len();
+        let i = 0;
+        while (i < n) {
+            let m = simd<f32>.active(i, n);
+            let v = simd<f32>.load(x, i, m) * a + simd<f32>.load(y, i, m);
+            v.store(y, i, m);
+            i += m.count();
+        }
+    }
+    @target_feature("sve")
+    func dot_body(x: span<readonly f32>, y: span<readonly f32>) -> f32 {
+        let acc = simd<f32>.splat(0.0);
+        let i = 0;
+        while (i < x.len()) {
+            let m = simd<f32>.active(i, x.len());
+            acc = acc + simd<f32>.load(x, i, m) * simd<f32>.load(y, i, m);
+            i += m.count();
+        }
+        return acc.sum();
+    }
+    func has_vec() -> bool { return cpu.has("sve"); }
+}
+
+func axpy_plain(a: f32, x: span<readonly f32>, y: span<f32>) {
+    for (let i = 0; i < x.len(); i += 1) { y[i] = a * x[i] + y[i]; }
+}
+
+func dot_plain(x: span<readonly f32>, y: span<readonly f32>) -> f32 {
+    let s: f32 = 0.0;
+    for (let i = 0; i < x.len(); i += 1) { s += x[i] * y[i]; }
+    return s;
+}
+
+func main() {
+    for n in [0, 1, 3, 37, 100] {
+        let x = vector<f32>(n, 0.0);
+        let y = vector<f32>(n, 1.0);
+        for (let i = 0; i < n; i += 1) { x[i] = f32(i); }
+        let d: f32 = 0.0;
+        if (has_vec()) {
+            @if (arch == "riscv64") {
+                if (cpu.has("v")) { axpy_vec(2.0, x.span(), y.span()); d = dot_vec(x.span(), y.span()); }
+            } else @if (arch == "aarch64") {
+                if (cpu.has("sve")) { axpy_vec(2.0, x.span(), y.span()); d = dot_vec(x.span(), y.span()); }
+            }
+        } else {
+            axpy_plain(2.0, x.span(), y.span());
+            d = dot_plain(x.span(), y.span());
+        }
+        let last: f32 = 0.0;
+        if (n > 0) { last = y[n - 1]; }
+        println(n, last, d);
+    }
+}

@@ -56,6 +56,17 @@ private:
     Scope* currentScope = nullptr;
     int loopDepth = 0; // 循环嵌套深度（用于 break 校验）
     int unsafeDepth = 0; // unsafe 块嵌套深度
+    // @target_feature：当前函数编译时打开的 CPU 扩展（闭包、spawn 的函数体为空）
+    std::vector<std::string> funcFeatures;
+    // if (cpu.has("v")) { ... } 里可以调用需要这些扩展的函数
+    std::vector<std::set<std::string>> guardFeatures;
+    std::set<std::string> availableFeatures() const;
+    bool scalableAllowed() const;
+    void checkTargetFeatures(Func& func);
+    void checkFeatureCall(const ASTNode& node, const Func& callee, const std::string& name);
+    std::set<std::string> guardedFeatures(const BoolExpr& condition) const;
+    void analyzeCpuHas(MethodCallExpr& call);
+    void analyzeJob(JobExpr& job);
     ReturnKind returnKind = ReturnKind::None;
     TypeInfo returnType; // 当前函数的返回类型，仅 ReturnKind::Value 时有意义
     std::vector<CaptureFrame> captureFrames;

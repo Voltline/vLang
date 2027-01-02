@@ -1,0 +1,36 @@
+import cpu;
+
+// 每个架构挑一个扩展：有就走标了 @target_feature 的版本，没有就走普通版本，结果相同
+@if (arch == "x86_64") {
+    @target_feature("avx2")
+    func sum8(s: span<readonly f32>) -> f32 { return simd<f32, 8>.load(s, 0).sum(); }
+    func has_ext() -> bool { return cpu.has("avx2"); }
+} else @if (arch == "aarch64") {
+    @target_feature("dotprod")
+    func sum8(s: span<readonly f32>) -> f32 { return simd<f32, 8>.load(s, 0).sum(); }
+    func has_ext() -> bool { return cpu.has("dotprod"); }
+} else @if (arch == "riscv64") {
+    @target_feature("v")
+    func sum8(s: span<readonly f32>) -> f32 { return simd<f32, 8>.load(s, 0).sum(); }
+    func has_ext() -> bool { return cpu.has("v"); }
+}
+
+func sum8_plain(s: span<readonly f32>) -> f32 {
+    let t: f32 = 0.0;
+    for (let i = 0; i < 8; i += 1) { t += s[i]; }
+    return t;
+}
+
+func main() {
+    let xs: vector<f32> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let total = sum8_plain(xs.span());
+    @if (arch == "x86_64") {
+        if (cpu.has("avx2")) { total = sum8(xs.span()); }
+    } else @if (arch == "aarch64") {
+        if (cpu.has("dotprod") && xs.len() == 8) { total = sum8(xs.span()); }
+    } else @if (arch == "riscv64") {
+        if (cpu.has("v")) { total = sum8(xs.span()); }
+    }
+    let bytes = cpu.vector_bytes();
+    println(total, has_ext() || !has_ext(), bytes >= 0);
+}
