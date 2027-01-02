@@ -1,0 +1,65 @@
+import std;
+
+// 像界面线程的事件循环：任务放进 channel，由 main 自己一个个执行
+class MainLoop implements Executor {
+    let jobs: readonly channel<job>;
+    let ran: readonly atomic<int>;
+    MainLoop() { this.jobs = channel<job>(64); }
+    func submit(j: job, q: qos) { this.jobs.send(j); }
+    func workers() -> int { return 1; }
+    func run_until(t: task<int>) {
+        while (!t.done()) {
+            let j, ok = this.jobs.recv();
+            if (!ok) { break; }
+            this.ran.fetch_add(1);
+            j.run();
+        }
+    }
+}
+
+async func double(x: int) -> int {
+    return x * 2;                         // 不挂起：await 直接得到结果
+}
+
+async func later(x: int, ms: int) -> int {
+    let t = spawn -> int { std.sleep_ms(ms); return x + 1; };
+    return await t;                       // 挂起，不占线程；做完时回到自己的执行器
+}
+
+async func log(words: vector<string>, s: string) {
+    let _ = await later(0, 1);
+    words.push(s);
+}
+
+async func fib(n: int) -> int {
+    if (n < 2) { return n; }
+    return await fib(n - 1) + await fib(n - 2);
+}
+
+func main() {
+    let t = async -> int {
+        let a = await double(21);
+        let b = await later(a, 20);
+        let words = vector<string>();
+        for (let i = 0; i < 3; i += 1) { await log(words, f"w{i}"); }
+        println(a, b, words.len(), words[2]);
+        return a + b + await fib(10);
+    };
+    println(t.wait());
+
+    // async(on: loop)：每次恢复都在 main 线程上，由 loop 执行
+    let loop = new MainLoop();
+    let u = async(on: loop, qos: qos.interactive) -> int {
+        let x = await later(1, 10);
+        let y = await later(x, 10);
+        return y;
+    };
+    loop.run_until(u);
+    println(u.wait(), loop.ran.load() >= 3);
+
+    let g = new task_group<int>();
+    for (let k = 0; k < 50; k += 1) { g.add(async -> int { return await later(k, k % 5); }); }
+    let sum = 0;
+    for v in g.all() { sum += v; }
+    println(sum);
+}

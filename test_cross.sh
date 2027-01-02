@@ -7,6 +7,8 @@
 cd "$(dirname "$0")" || exit 1
 COMPILER="./vlangc"
 LLC="$(command -v llc || command -v llc-18 || true)"
+# async 函数是 LLVM 协程，llc 不拆分它们：这样的 IR 先过 opt 的协程 pass
+OPT="$(command -v opt || command -v opt-18 || true)"
 if [ ! -x "$COMPILER" ] || [ -z "$LLC" ]; then
     echo "需要 ./vlangc 和 llc" >&2
     exit 1
@@ -40,6 +42,8 @@ run_arch() {
         bin="$rt/$name"
         expected="${src%.vl}.expected"
         if ! "$COMPILER" "$src" --target "$triple" -emit-ir -o "$bin.ll" >"$bin.log" 2>&1 \
+            || { grep -q presplitcoroutine "$bin.ll" \
+                 && ! "$OPT" -passes='coro-early,cgscc(coro-split),coro-cleanup' "$bin.ll" -S -o "$bin.ll" >>"$bin.log" 2>&1; } \
             || ! "$LLC" -O2 -mtriple="$triple" "${mattr[@]}" -filetype=obj "$bin.ll" -o "$bin.o" >>"$bin.log" 2>&1 \
             || ! "$cc" -static "$bin.o" "$rt/libvlangrt.a" -lpthread -lm -o "$bin" >>"$bin.log" 2>&1; then
             echo "[FAIL] $arch $name：编译失败"

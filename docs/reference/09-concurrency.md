@@ -372,6 +372,7 @@ item1,item2
 - 捕获规则与 `spawn -> T` 相同。async 函数的参数由函数自己持有，挂起期间也不会失效。
 - 一个 async 函数恢复时在哪个线程上，由它所在的执行器决定：默认执行器的工作线程池里，可能每次不是同一个线程；单线程的执行器（例如界面线程的事件循环，实现 `submit` 时把任务放进自己的队列）上，每次都在那个线程上。
 - 实现：async 函数编成 LLVM 的无栈协程，每次调用分配一个帧（协程状态），执行到末尾时释放。没有 `await` 的时候，代价和普通调用差不多。
+- 协程由 clang 的优化流水线拆分，`llc` 不做这一步：`-emit-ir` 得到的 IR 里有 async 函数时，交给 `clang -c` 编译，或先过 `opt -passes='coro-early,cgscc(coro-split),coro-cleanup'`。vOS 上的 vlangc 遇到这样的程序会自己改用 clang。
 
 ## 9.7 原子类型
 

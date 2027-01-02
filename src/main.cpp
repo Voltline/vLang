@@ -1045,20 +1045,34 @@ int main(int argc, const char* argv[])
     int exitCode = 0;
 
 #if defined(VOS_NATIVE_DRIVER) && (defined(__riscv) || defined(__aarch64__))
+    // async 函数是 LLVM 协程：llc 不会拆分它们，要走 clang 的流水线（其中有协程的几个 pass）
+    bool coroutines = false;
+    for (const auto& f : module) coroutines = coroutines || f.isPresplitCoroutine();
     // Native vOS driver: /bin/llc -> (/bin/ld.lld). Programs start with vos_spawn on RISC-V and
     // with fork and exec elsewhere (runProcess).
     std::filesystem::path objFile = emitObj ? std::filesystem::path(outputFile) : makeTempPath("obj", ".o");
     std::vector<std::string> llcArgs{ "/bin/llc", "-mtriple=" + resolvedTriple };
-    if (resolvedTriple.rfind("aarch64", 0) == 0) {
-        llcArgs.push_back("-march=aarch64");
+    if (coroutines) {
+        llcArgs = { "/usr/bin/clang", "--target=" + resolvedTriple, "-Wno-override-module", emitAsm ? "-S" : "-c" };
+        if (resolvedTriple.rfind("riscv64", 0) == 0) {
+            llcArgs.push_back("-march=rv64imafdc");
+            llcArgs.push_back("-mabi=lp64d");
+        }
+        if (!optLevel.empty()) llcArgs.push_back(optLevel);
+        llcArgs.push_back("-x");
+        llcArgs.push_back("ir");
     } else {
-        llcArgs.push_back("-march=riscv64");
-        llcArgs.push_back("-mattr=+m,+a,+f,+d,+c");
+        if (resolvedTriple.rfind("aarch64", 0) == 0) {
+            llcArgs.push_back("-march=aarch64");
+        } else {
+            llcArgs.push_back("-march=riscv64");
+            llcArgs.push_back("-mattr=+m,+a,+f,+d,+c");
+        }
+        if (!optLevel.empty()) {
+            llcArgs.push_back(optLevel == "-Os" || optLevel == "-Oz" ? "-O2" : optLevel);
+        }
+        llcArgs.push_back(emitAsm ? "-filetype=asm" : "-filetype=obj");
     }
-    if (!optLevel.empty()) {
-        llcArgs.push_back(optLevel == "-Os" || optLevel == "-Oz" ? "-O2" : optLevel);
-    }
-    llcArgs.push_back(emitAsm ? "-filetype=asm" : "-filetype=obj");
     llcArgs.push_back(llFile.string());
     llcArgs.push_back("-o");
     llcArgs.push_back(emitAsm ? outputFile : objFile.string());
@@ -1066,7 +1080,7 @@ int main(int argc, const char* argv[])
     int llcRet = runProcess(llcArgs, verbose);
     std::filesystem::remove(llFile);
     if (llcRet != 0) {
-        std::cerr << "vlangc: /bin/llc failed (exit=" << llcRet << ")\n";
+        std::cerr << "vlangc: " << llcArgs[0] << " failed (exit=" << llcRet << ")\n";
         if (!emitObj && !emitAsm) std::filesystem::remove(objFile);
         return 1;
     }
