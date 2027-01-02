@@ -192,7 +192,7 @@ Vitra 和系统组件需要的能力分散在各个阶段里，第六节专门�
 - 系统服务：init 的一部分、登录相关服务、日志等，按 freestanding 和 hosted 两种配置评估。
 - vOS Phase 20 的窗口服务器用 vLang 写。
 - Vitra 的上层 API 和示例用 vLang 写。
-- 视 freestanding 配置的成熟程度，评估用 vLang 写内核里不在关键路径上的模块（例如某个驱动或文件系统）。
+- 视 freestanding 配置的成熟程度，评估用 vLang 写内核里不在关键路径上的模块（例如某个驱动或文件系统）。（已完成，2027-01-02：vOS 的 `/proc/cpuinfo` 改由 `kernel/vl/cpuinfo.vl` 生成，在 RISC-V 和 AArch64 上输出与原来的 C 代码逐字相同。做法：`vlangc --freestanding --target <内核的三元组> -emit-ir`，再由 clang 以内核的目标参数编译；core 运行时以内核的参数、`-DVLANG_FREESTANDING_NO_TLS` 编译，分配器接到内核堆，panic 接到内核的 PANIC。为此把 f 字符串的格式化缓冲区从 hosted 挪进了 core，core 除 `memcpy`、`memmove`、`memset`、`memcmp` 外不再引用任何符号；内核补上了 `memmove` 和 `memcmp`。结论：freestanding 已经够写内核里不在关键路径上的代码。还不够的地方：浮点数的格式化仍在 hosted，而 RISC-V 内核是软浮点 ABI，内核代码不能用浮点；`std` 的按线程计数器在没有 TLS 时是全局的一份。）
 
 ### Phase 9：完整的语言参考文档（已完成，2026-12-25）
 > 结果：[docs/reference](reference/README.md)，共 14 章；README 只保留概览。文档里的每个 `vlang` 代码块都由 `tools/doctest.py` 编译运行并核对输出，章节之间的链接也一并检查，作为 `test.sh` 的一项。写文档时对照编译器修正了三处与设计不符的行为：`readonly` 的值类型变量可以修改字段、`const` 字符串可以用数字初始化、`.span()` 只传一个参数能通过检查。Phase 8 等 vOS 稳定后再做，因此 Phase 9 提前完成。

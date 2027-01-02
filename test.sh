@@ -84,6 +84,24 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# freestanding：模块只链接 libvlangrt-core.a 和宿主给的分配器；core 除 mem* 外不引用 libc
+fs_ok=1
+undef=$(nm -u libvlangrt-core.a 2>/dev/null | awk '$1 == "U" {print $2}' | sort -u | grep -v -x -e 'mem\(cpy\|move\|set\|cmp\)' \
+        | while read -r sym; do nm --defined-only libvlangrt-core.a 2>/dev/null | grep -q " $sym$" || echo "$sym"; done)
+[ -z "$undef" ] || { echo "libvlangrt-core.a 引用了 $undef"; fs_ok=0; }
+if [ $fs_ok = 1 ] && "$COMPILER" --freestanding --no-alloc -c test/freestanding/kernel_mod.vl -o "$OUT_DIR/kernel_mod.o" &&
+   "$CLANG" -I runtime test/freestanding/custom_alloc_host.c "$OUT_DIR/kernel_mod.o" libvlangrt-core.a -o "$OUT_DIR/kernel_mod" &&
+   "$OUT_DIR/kernel_mod" > /dev/null &&
+   "$COMPILER" --freestanding -c test/freestanding/format_mod.vl -o "$OUT_DIR/format_mod.o" &&
+   "$CLANG" -I runtime test/freestanding/format_host.c "$OUT_DIR/format_mod.o" libvlangrt-core.a -o "$OUT_DIR/format_mod" &&
+   [ "$("$OUT_DIR/format_mod")" = "$(cat test/freestanding/format_host.expected)" ]; then
+    echo "[PASS] --freestanding 与 libvlangrt-core.a"
+    PASS=$((PASS + 1))
+else
+    echo "[FAIL] --freestanding 与 libvlangrt-core.a"
+    FAIL=$((FAIL + 1))
+fi
+
 # 调试信息：用 -g 编译覆盖面较广的用例，生成的调试信息必须通过 LLVM 校验（vlangc 在 -g 时校验模块）
 DEBUG_CASES="test_debuginfo test_generic_class test_interface test_operator_overload test_closure test_spawn test_span_return test_struct_this_value"
 debug_fail=""

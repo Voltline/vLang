@@ -114,4 +114,8 @@ extern void (*vlang_block_end_hook)(void);
 /* Spawned tasks queued or running, kept by the thread pool */
 extern int vlang__active_tasks;
 
+/* ===== Formatting buffer (core, vlang_string.c; floats and printing in vlang_fmt.c) ===== */
+typedef struct { VlangString* str; } VlangFmt;
+void vlang__fmt_pad(VlangFmt* f, const char* text, size_t len, int right, int zero, int32_t width);
+
 #endif /* VLANG_RT_H */

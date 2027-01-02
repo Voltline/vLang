@@ -132,7 +132,8 @@ export "C" func entry(hart: u64) { ... }
 
 ## 10.6 freestanding 与无堆分配
 
-- `--freestanding` 生成不依赖操作系统的代码：只链接最小运行时 `libvlangrt-core.a`，没有 libc、线程和环回收器；不能导入 `os`、`sys`、`net`，不能使用 `spawn`、通道和 `select`；可以没有 `main`，用来生成目标文件或内核模块。
+- `--freestanding` 生成不依赖操作系统的代码：只链接最小运行时 `libvlangrt-core.a`，没有 libc、线程和环回收器；不能导入 `os`、`sys`、`net`，不能使用 `spawn`、通道和 `select`；可以没有 `main`，用来生成目标文件或内核模块。字符串、容器和 f 字符串都可以用（浮点数的格式化和 `print` 除外）；`libvlangrt-core.a` 只需要宿主提供 `memcpy`、`memmove`、`memset`、`memcmp`。
+- 编进内核时，用 `-emit-ir` 生成 LLVM IR，再由内核自己的编译参数（目标、代码模型、软浮点 ABI 等）编译；core 运行时的源码同样以这些参数编译，没有线程局部存储的环境加上 `-DVLANG_FREESTANDING_NO_TLS`。vOS 的 `/proc/cpuinfo`（`kernel/vl/cpuinfo.vl`）就是这样编进内核的。
 - `--no-alloc` 在编译期禁止一切隐式的堆分配：`new`、容器的创建、`vector` 字面量、f 字符串和字符串连接都会报错。
 - 宿主程序或内核在第一次分配之前调用 C 接口 `vlang_set_allocator(const VlangAllocator*)`，可以换成自己的分配器（固定大小的池、arena 等）。
 
