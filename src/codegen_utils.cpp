@@ -627,6 +627,11 @@ TypeInfo evaluateExprType(const Expr* expr)
     if (auto* cinit = dynamic_cast<const ContainerInitExpr*>(expr)) return cinit->type;
     if (auto* castExpr = dynamic_cast<const CastExpr*>(expr)) return castExpr->targetType;
     if (auto* sinit = dynamic_cast<const StructInitExpr*>(expr)) return sinit->resolvedType;
+    if (dynamic_cast<const JobExpr*>(expr)) {
+        TypeInfo job{ SymbolKind::Sync, {}, 0 };
+        job.className = "job";
+        return job;
+    }
     if (auto* sx = dynamic_cast<const SimdExpr*>(expr)) {
         if (sx->op == "active") return simdMaskType(sx->type.lanes);
         if (sx->op == "lanes") return TypeInfo{ SymbolKind::Int, {}, 0 };
@@ -2816,6 +2821,8 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
             cArgs.push_back(values[i]);
         }
     }
+    // std.set_default_executor：运行时按 Executor 接口的标识找方法表
+    if (function->llvmName == "vlang_set_default_executor") cArgs.push_back(interfaceId("Executor", ctx));
     llvm::FunctionType* fnTy = callee->getFunctionType();
     if (fnTy->isVarArg() ? (cArgs.size() < fnTy->getNumParams()) : (cArgs.size() != fnTy->getNumParams())) {
         node.reportError("外部函数 " + function->name + " 的参数与已有声明不一致");

@@ -186,7 +186,9 @@ ident {letter}({letter}|[0-9])*
 "unsafe"    { updateLocationAndColumn(); return UNSAFE_KW; }
 "pub"       { updateLocationAndColumn(); return PUB; }
 "asm"       { updateLocationAndColumn(); return ASM_KW; }
+"spawn"/[ \t]*("("|"->") { updateLocationAndColumn(); usesPrelude = true; return SPAWN; }
 "spawn"     { updateLocationAndColumn(); return SPAWN; }
+"job"/[ \t\r\n]*"{" { updateLocationAndColumn(); usesPrelude = true; return JOB_BLOCK; }
 "defer"     { updateLocationAndColumn(); return DEFER; }
 "try"       { updateLocationAndColumn(); return TRY; }
 "override"  { updateLocationAndColumn(); return OVERRIDE; }
@@ -341,7 +343,10 @@ f\"         { updateLocationAndColumn(); BEGIN(FSTRING); return FSTR_BEGIN; }
                 if (!strcmp(yytext, "error") || !strcmp(yytext, "parse_int") || !strcmp(yytext, "readln")
                     || !strcmp(yytext, "parallel_chunks") || !strcmp(yytext, "parallel_reduce")
                     || !strcmp(yytext, "counters_enabled") || !strcmp(yytext, "set_counters")
-                    || !strcmp(yytext, "reset_counters") || !strcmp(yytext, "alloc_counters")) {
+                    || !strcmp(yytext, "reset_counters") || !strcmp(yytext, "alloc_counters")
+                    || !strcmp(yytext, "job") || !strcmp(yytext, "Executor") || !strcmp(yytext, "qos")
+                    || !strcmp(yytext, "pool") || !strcmp(yytext, "threads") || !strcmp(yytext, "set_default_executor")
+                    || !strcmp(yytext, "task") || !strcmp(yytext, "task_group") || !strcmp(yytext, "parallel_for")) {
                     usesPrelude = true;
                 }
                 yylval.ident = new std::string{ yytext };

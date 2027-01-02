@@ -1,0 +1,24 @@
+import std;
+
+// 把整个程序的默认执行器换成“当场执行”：spawn 和并行循环都在调用方里按顺序跑，结果可以重现
+class Inline implements Executor {
+    let count: readonly atomic<int>;
+    func submit(j: job, q: qos) { this.count.fetch_add(1); j.run(); }
+    func workers() -> int { return 1; }
+}
+
+func main() {
+    let ex = new Inline();
+    std.set_default_executor(ex);
+    let order = channel<int>(8);
+    for (let i = 0; i < 4; i += 1) {
+        spawn { order.send(i); }
+    }
+    let t = spawn -> int { return 7; };
+    let total = std.parallel_reduce(0, 10, 3, 0, func(a: int, b: int) -> int { return a + b; }) func(a: int, b: int) -> int {
+        let s = 0;
+        for (let k = a; k < b; k += 1) { s += k; }
+        return s;
+    };
+    println(order.recv(), order.recv(), order.recv(), order.recv(), t.wait(), total, ex.count.load() >= 5);
+}

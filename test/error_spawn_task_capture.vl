@@ -1,0 +1,5 @@
+func main() {
+    let items: vector<int> = [1, 2];
+    let t = spawn -> int { return items.len(); };
+    println(t.wait());
+}

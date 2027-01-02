@@ -174,6 +174,18 @@ int32_t vlang_cpu_vector_bytes(void);                  /* cpu.vector_bytes: vect
 void    vlang_thread_pool_init(void);
 void    vlang_thread_spawn(void (*fn)(void*), void* arg);
 void    vlang_parallel_for(int32_t lo, int32_t hi, int32_t grain, void* body); /* std.parallel_for */
+void*   vlang_parallel_begin(int32_t lo, int32_t hi, int32_t grain, void* body, int32_t helpers_cap); /* parallel_* on: */
+int32_t vlang_parallel_helpers(void* run);               /* helper jobs to submit for this run */
+void    vlang_parallel_help(void* run);                  /* one helper's share */
+void    vlang_parallel_finish(void* run);                /* the caller's share, then wait for the rest */
+void*   vlang_job_new(void (*fn)(void*), void (*drop)(void*), void* arg); /* job { ... } */
+void*   vlang_job_create(void);                          /* let j: job; does nothing when run */
+void    vlang_job_run(void* job);                        /* j.run(): once, panics the second time */
+void    vlang_job_submit(void* job, int32_t qos);        /* std.pool(): the runtime's work-stealing pool */
+void    vlang_job_thread(void* job);                     /* std.threads(): a new thread for the job */
+int32_t vlang_pool_workers(void);                        /* workers of the runtime's pool (CPU count, at least 2) */
+void    vlang_set_default_executor(void* exec, const void* iface); /* std.set_default_executor */
+void*   vlang_default_executor_object(void);             /* the executor set by std.set_default_executor (owned), or NULL */
 void    vlang_thread_pool_shutdown(void);
 
 /* ===== Networking ===== */

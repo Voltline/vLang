@@ -1,0 +1,10 @@
+class Queue implements Executor {
+    let jobs: vector<job>;
+    func submit(j: job, q: qos) { this.jobs.push(j); }
+    func workers() -> int { return 1; }
+}
+
+func main() {
+    let q = new Queue();
+    spawn(on: q) { println("hi"); }
+}

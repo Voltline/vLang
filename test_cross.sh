@@ -1,5 +1,5 @@
 #!/bin/bash
-# 在 QEMU 用户态里跑 RISC-V 64 和 AArch64 的用例：test/cross/ 下的全部用例，加上 test/ 里的几个 SIMD 用例。
+# 在 QEMU 用户态里跑 RISC-V 64 和 AArch64 的用例：test/cross/ 下的全部用例，加上 test/ 里的几个 SIMD 和执行器用例。
 # 每个用例在几种 CPU 上各跑一次（有和没有向量扩展、不同的向量宽度），输出都要和同名 .expected 一致。
 # 需要：vlangc、llc、qemu-riscv64(-static)、qemu-aarch64(-static)，以及 riscv64/aarch64-linux-gnu-gcc 交叉编译器。
 # 缺少某个架构的工具时跳过那个架构。
@@ -12,7 +12,7 @@ if [ ! -x "$COMPILER" ] || [ -z "$LLC" ]; then
     exit 1
 fi
 
-CASES=(test/cross/*.vl test/simd_basic.vl test/target_feature_guard.vl)
+CASES=(test/cross/*.vl test/simd_basic.vl test/target_feature_guard.vl test/executor_basic.vl test/task_basic.vl test/default_executor.vl)
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/vlang_cross_XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 pass=0

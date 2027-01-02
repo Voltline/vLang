@@ -74,6 +74,70 @@ static Expr* compare(const Location& loc, const char* op, Expr* lhs, Expr* rhs)
     return at(loc, new BoolExpr{ op, std::unique_ptr<Expr>(lhs), std::unique_ptr<Expr>(rhs) });
 }
 
+// spawn 的选项：on: 执行器，qos: 类别；其余名字报错。qos 缺省为 qos.unspecified
+template <typename Location>
+static void spawnOptions(const Location& loc, ArgList* args, std::unique_ptr<Expr>& on, std::unique_ptr<Expr>& qos)
+{
+    if (!args) return;
+    for (size_t i = 0; i < args->args.size(); ++i) {
+        const std::string name = i < args->names.size() ? args->names[i] : "";
+        if (name == "on" && !on) {
+            on = std::move(args->args[i]);
+        } else if (name == "qos" && !qos) {
+            qos = std::move(args->args[i]);
+        } else {
+            reportErrorAt("语法分析", loc.first_line, loc.first_column, "spawn(...) 只接受具名参数 on: 执行器 和 qos: 类别");
+        }
+    }
+    delete args;
+}
+
+template <typename Location>
+static Expr* unspecifiedQos(const Location& loc)
+{
+    return at(loc, new FuncCallExpr(std::make_unique<IdentExpr>("__qos_unspecified"), nullptr));
+}
+
+template <typename Location>
+static Stmt* spawnWithOptions(const Location& loc, ArgList* args, StmtList* body)
+{
+    std::unique_ptr<Expr> on, qos;
+    spawnOptions(loc, args, on, qos);
+    std::vector<std::unique_ptr<Expr>> list;
+    list.emplace_back(at(loc, new JobExpr(std::unique_ptr<StmtList>(body))));
+    list.emplace_back(qos ? qos.release() : unspecifiedQos(loc));
+    Expr* call = nullptr;
+    if (on) {
+        call = at(loc, new MethodCallExpr(std::move(on), std::make_unique<IdentExpr>("submit"),
+                                          std::make_unique<ArgList>(std::move(list))));
+    } else {
+        call = at(loc, new FuncCallExpr(std::make_unique<IdentExpr>("__spawn_qos"), std::make_unique<ArgList>(std::move(list))));
+    }
+    auto* stmt = new ExprStmt(std::unique_ptr<Expr>(call));
+    stmt->lineno = loc.first_line;
+    stmt->column = loc.first_column;
+    return stmt;
+}
+
+// spawn -> T { ... }：函数体包成 func() -> T，捕获按 spawn 的规则检查
+template <typename Location>
+static Expr* spawnTask(const Location& loc, ArgList* args, TypeInfo* result, StmtList* body)
+{
+    std::unique_ptr<Expr> on, qos;
+    spawnOptions(loc, args, on, qos);
+    auto* lambda = new LambdaExpr(nullptr, std::unique_ptr<StmtList>(body), *result);
+    lambda->sendable = true;
+    std::vector<std::unique_ptr<Expr>> list;
+    if (on) list.push_back(std::move(on));
+    else list.emplace_back(at(loc, new FuncCallExpr(std::make_unique<IdentExpr>("__default_executor"), nullptr)));
+    list.emplace_back(qos ? qos.release() : unspecifiedQos(loc));
+    list.emplace_back(at(loc, lambda));
+    auto* call = new FuncCallExpr(std::make_unique<IdentExpr>("__spawn_task"), std::make_unique<ArgList>(std::move(list)));
+    call->typeArgs.push_back(*result);
+    delete result;
+    return at(loc, call);
+}
+
 // 作为条件使用的表达式：数值与指针为"非零即真"
 static std::unique_ptr<BoolExpr> toBool(Expr* expr)
 {
@@ -321,7 +385,7 @@ static void addParam(ParamList* list, const std::string& name, const TypeInfo& t
 %token FUNC EXTERN EXPORT_KW AT_SECTION AT_LINK_NAME AT_TARGET_FEATURE ELLIPSIS LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT MATCH_KW CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE SIZEOF_KW ALIGNOF_KW OFFSETOF_KW
 %token INTERFACE IMPLEMENTS OPERATOR PUB
-%token VECTOR MAP DEQUE QUEUE CHANNEL SPAN_KW RAWPTR_KW UNSAFE_KW ASM_KW SPAWN IN WEAK SIMD_KW
+%token VECTOR MAP DEQUE QUEUE CHANNEL SPAN_KW RAWPTR_KW UNSAFE_KW ASM_KW SPAWN IN WEAK SIMD_KW JOB_BLOCK
 %token FSTR_BEGIN FSTR_OPEN FSTR_CLOSE FSTR_END
 %token ARROW
 %token ASSIGN PLUS_ASSIGN MINUS_ASSIGN STAR_ASSIGN DIV_ASSIGN MOD_ASSIGN AND_ASSIGN OR_ASSIGN XOR_ASSIGN SHL_ASSIGN SHR_ASSIGN
@@ -1212,6 +1276,11 @@ block_stmt:
         $$->lineno = @1.first_line;
         $$->column = @1.first_column;
     }
+    | SPAWN LPAREN named_arg_list opt_comma RPAREN LBRACE stmt_list RBRACE
+    {
+        /* spawn(on: ex, qos: q) { ... } 就是 ex.submit(job { ... }, q)；没有 on 时交给默认执行器 */
+        $$ = spawnWithOptions(@1, mixedArgs(nullptr, $3), $7);
+    }
     | DEFER LBRACE stmt_list RBRACE
     {
         $$ = at(@1, new DeferStmt(std::unique_ptr<StmtList>($3)));
@@ -1882,6 +1951,20 @@ expr:
         delete $3;
     }
     | TRY expr                  { $$ = at(@1, new TryExpr(std::unique_ptr<Expr>($2))); }
+    | JOB_BLOCK LBRACE stmt_list RBRACE
+    {
+        /* job { ... }：只执行一次的任务，捕获规则和 spawn 相同 */
+        $$ = at(@1, new JobExpr(std::unique_ptr<StmtList>($3)));
+    }
+    | SPAWN ARROW type_info LBRACE stmt_list RBRACE
+    {
+        /* spawn -> T { ... }：在执行器上运行，得到 task<T> */
+        $$ = spawnTask(@1, nullptr, $3, $5);
+    }
+    | SPAWN LPAREN named_arg_list opt_comma RPAREN ARROW type_info LBRACE stmt_list RBRACE
+    {
+        $$ = spawnTask(@1, mixedArgs(nullptr, $3), $7, $9);
+    }
     | FUNC LPAREN opt_params RPAREN opt_return_type LBRACE stmt_list RBRACE
     {
         $$ = at(@1, new LambdaExpr(std::unique_ptr<ParamList>($3), std::unique_ptr<StmtList>($7), *$5));

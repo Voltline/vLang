@@ -828,6 +828,10 @@ static llvm::Value* emitSyncMethod(const MethodCallExpr& call, const TypeInfo& t
         b.SetInsertPoint(after);
         return b.getInt32(0);
     }
+    if (kind == "job" && name == "run") {
+        rt("vlang_job_run", { obj });
+        return b.getInt32(0);
+    }
     if (kind == "cancel_token") {
         if (name == "cancel") { rt("vlang_cancel_cancel", { obj }); return b.getInt32(0); }
         if (name == "cancelled") return asBool(rt("vlang_cancel_cancelled", { obj }));

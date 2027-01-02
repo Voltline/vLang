@@ -66,7 +66,7 @@ field_spec      = IDENT ":" type ;
 stmt            = simple ";"
                 | if_stmt | while_stmt | for_stmt | for_in_stmt
                 | match_stmt | select_stmt
-                | "spawn" block | "unsafe" block | "defer" block
+                | "spawn" [ "(" named_args ")" ] block | "unsafe" block | "defer" block   (* on: 执行器，qos: 类别 *)
                 | stmt_at_if
                 | "func" IDENT "(" [ params ] ")" [ "->" return_type ] block ;   (* 嵌套函数 *)
 simple          = "let" names [ ":" type ] [ "=" expr_list ]
@@ -110,6 +110,8 @@ primary         = literal | IDENT [ "<" types ">" ] | "this" | "super" | "nil" |
                 | type_name "(" [ args | named_args ] ")"         (* 转换、struct、容器 *)
                 | "[" [ expr { "," expr } [ "," ] ] "]"            (* vector 字面量 *)
                 | "func" "(" [ params ] ")" [ "->" return_type ] block
+                | "job" block                                      (* 只执行一次的任务；job 紧跟 { 时才是关键字 *)
+                | "spawn" [ "(" named_args ")" ] "->" type block   (* 得到 task<T> *)
                 | ( "sizeof" | "alignof" ) "(" type ")" | "offsetof" "(" type "," IDENT ")"
                 | ( "typename" | "fieldcount" | "methodcount" ) "(" expr ")"
                 | ( "fieldname" | "methodname" ) "(" expr "," expr ")"

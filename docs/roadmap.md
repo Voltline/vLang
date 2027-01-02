@@ -213,6 +213,7 @@ README 只保留概览。
 | 没有 GC 停顿、析构时机确定（帧循环、驱动） | Phase 2 |
 | `f32` 运算，`-ffast-math` 式的选项 | Phase 1 已完成；选项放在 Phase 7 |
 | SIMD 向量类型（`simd<T, N>`，映射到 LLVM 向量）和数据并行（`std.parallel_*`） | 已完成，见 [2.9](reference/02-types.md#29-向量-simdt-n) 与 [9.6](reference/09-concurrency.md#96-数据并行) |
+| 可替换的执行器（`job`、`Executor`、`spawn(on:, qos:)`、`std.set_default_executor`）、工作窃取的线程池、`task<T>` 与 `task_group<T>` | 已完成，见 [9.8](reference/09-concurrency.md#98-执行器) 与 [9.9](reference/09-concurrency.md#99-有结果的任务taskt-与-task_groupt)；async/await 之后再做 |
 | `@target_feature` 与 `cpu.has`，可伸缩向量 `simd<T>`（RISC-V V、AArch64 SVE） | 已完成，见 [2.9.1](reference/02-types.md#291-按-cpu-扩展编译target_feature-与-cpuhas) 与 [2.9.2](reference/02-types.md#292-可伸缩向量-simdt)；架构专用的 intrinsics 模块和 `simd.each` 之后再做 |
 | 精确的布局控制（顶点格式、uniform 块的 std140/std430 对齐） | Phase 3 |
 | `[]struct` 零拷贝地映射显存或共享内存（`mmap` → 切片） | Phase 3 + Phase 4 |

@@ -1,6 +1,6 @@
 # 9. 并发
 
-vLang 的并发由三部分组成：`spawn` 启动在系统线程上运行的任务，通道在任务之间传递数据，锁和原子类型保护共享状态。编译器检查 `spawn` 捕获的值能否安全地在线程间共享。
+vLang 的并发由三部分组成：`spawn` 启动在系统线程上运行的任务，通道在任务之间传递数据，锁和原子类型保护共享状态。编译器检查 `spawn` 捕获的值能否安全地在线程间共享。任务交给谁执行可以换（9.8 执行器），需要结果的任务用 `spawn -> T { ... }` 得到 `task<T>`（9.9）。
 
 ## 9.1 spawn
 
@@ -10,6 +10,8 @@ vLang 的并发由三部分组成：`spawn` 启动在系统线程上运行的任
 - 任务里 `return;` 结束任务，任务不能返回值。要取得结果，通过通道发送回来。
 - `main` 返回之后、进程退出之前，运行时等待所有任务结束。
 - 任务在线程池的系统线程上运行，同时运行的大致是 CPU 核数个；任务阻塞在通道、`sleep` 或网络上时补充线程。一直不阻塞的任务（计算、忙等）占满线程时，排队超过约 10 ms 的任务也会得到新线程，所以每个任务最终都会运行，只是线程数可能超过核数。在 vOS 上线程池交给内核的 workqueue：任务在任何系统调用里阻塞（读写文件、port、锁）内核都看得到，会立即唤醒或补充线程；任务还以 spawn 它的线程所请求的 QoS 类别运行。vOS 上的线程池优先领取较高 QoS 的任务，同档按入队顺序领取。队首等待达到 10 ms 时，优先领取等待最久的任务。这个阈值不保证任务在 10 ms 内开始执行。
+- 线程池是工作窃取的：工作线程里 `spawn` 的任务（QoS 与它相同时）放进这个线程自己的队列，它先做自己最新的任务，空闲的线程从别的线程队列里偷最老的任务。主线程和其他线程 `spawn` 的任务进全局队列。
+- `spawn(on: ex, qos: q) { ... }` 把任务交给执行器 `ex`、按类别 `q` 排队，两个名字都可以省略，见 9.8。
 - `break`、`continue` 不能跨出任务的边界。
 
 ```vlang
@@ -195,7 +197,7 @@ count 3
 
 ## 9.6 数据并行
 
-`std.parallel_for`、`std.parallel_chunks` 和 `std.parallel_reduce` 把一段下标切成块，在 spawn 用的线程池上同时执行，所有块做完才返回。工作线程可以一次领取多个块，每个块仍单独调用一次回调。调用方也参与执行，所以在线程池很忙时、或者嵌套使用时，也不会卡住。
+`std.parallel_for`、`std.parallel_chunks` 和 `std.parallel_reduce` 把一段下标切成块，在 spawn 用的线程池上同时执行，所有块做完才返回。工作线程可以一次领取多个块，每个块仍单独调用一次回调。调用方也参与执行，所以在线程池很忙时、或者嵌套使用时，也不会卡住。三个函数都可以在最后加一个具名参数 `on: ex`，把帮手任务交给执行器 ex（见 9.8），帮手任务的个数不超过 `ex.workers() - 1`；不写时用默认执行器。
 
 | 函数 | 说明 |
 |---|---|
@@ -244,6 +246,88 @@ func main() {
 ```
 ```text
 并行执行的代码不能修改外部的 count
+```
+
+## 9.8 执行器
+
+`job` 是只执行一次的任务：`job { ... }` 创建它，捕获规则和 `spawn` 完全相同（按值捕获，必须可以共享）；`j.run()` 执行它，第二次执行会 panic。`job` 可以共享，也可以放进通道。没有函数体的 `let j: job;` 执行时什么也不做。`job` 只在紧跟 `{` 时是关键字，所以名为 `job` 的变量后面不能直接跟 `{`（例如 `match job { ... }`，这时给变量换个名字）。
+
+执行器是实现了内建接口 `Executor` 的类：
+
+```vlang ignore
+interface Executor {
+    func submit(j: job, q: qos);   // 安排 j 执行（可以马上执行，也可以交给别的线程）
+    func workers() -> int;         // 同时执行任务的线程数，parallel_* 据此决定帮手任务的个数
+}
+enum qos { unspecified = 0, background = 1, utility = 2, normal = 3, initiated = 4, interactive = 5 }
+```
+
+`qos` 对应 vOS 的五档 QoS（unspecified 为提交者当前请求的类别）。运行时自己的线程池在 vOS 上按它调度并切换工作线程的类别，在 Linux 和 macOS 上只决定排队的先后。实现 `Executor` 的类必须可以在线程间共享（所有字段 `readonly` 且可共享，见 9.2），所以执行器可以被 `spawn` 捕获。
+
+| 写法 | 说明 |
+|---|---|
+| `spawn(on: ex, qos: q) { ... }` | 就是 `ex.submit(job { ... }, q)`；省略 `on` 时交给默认执行器，省略 `qos` 时为 `qos.unspecified` |
+| `std.pool()` | 运行时的工作窃取线程池（`spawn` 默认用的那个） |
+| `std.threads()` | 每个任务一个新线程，适合长期运行、会一直阻塞的任务；`main` 返回后同样等它结束 |
+| `std.parallel_for(..., on: ex)`、`parallel_chunks`、`parallel_reduce` | 帮手任务交给 ex；块的边界和合并顺序不变 |
+| `std.set_default_executor(ex)` | 换掉整个程序的默认执行器：之后的 `spawn { }`、`spawn -> T { }` 和不写 `on` 的并行循环都交给 ex |
+| `std.default_executor()` | 当前的默认执行器 |
+
+默认执行器应当执行它收到的每个任务：丢掉一个由 `spawn { }` 交来的任务时，任务捕获的值不会被释放。执行器自己的实现里不要用不写 `on` 的 `spawn`，否则换成默认执行器后会交给自己。
+
+```vlang
+import std;
+
+// 当场执行：整个程序按顺序运行，测试时结果可以重现
+class Inline implements Executor {
+    func submit(j: job, q: qos) { j.run(); }
+    func workers() -> int { return 1; }
+}
+
+func main() {
+    std.set_default_executor(new Inline());
+    let order = channel<int>(4);
+    for (let i = 0; i < 4; i += 1) {
+        spawn { order.send(i); }
+    }
+    let done = channel<bool>(1);
+    spawn(on: std.pool(), qos: qos.utility) { done.send(true); }
+    println(order.recv(), order.recv(), order.recv(), order.recv(), done.recv());
+}
+```
+```text
+0 1 2 3 true
+```
+
+## 9.9 有结果的任务：`task<T>` 与 `task_group<T>`
+
+`spawn -> T { ... }` 在默认执行器上运行函数体，立即得到一个 `task<T>`；函数体用 `return` 给出结果，捕获规则和 `spawn` 相同。也可以写 `spawn(on: ex, qos: q) -> T { ... }`。
+
+| 方法 | 说明 |
+|---|---|
+| `t.wait() -> T` | 等任务做完并返回结果；可以多次调用，每次返回同一个结果 |
+| `t.done() -> bool` | 是否已经做完 |
+
+结果是可变容器时，`wait()` 每次返回的是同一个容器，只应由一个地方使用。
+
+`task_group<T>` 收集一组任务：`g.add(t)` 加入一个任务，`g.next()` 返回最先做完、还没被取走的那个任务的结果（没有剩下的任务时 panic），`g.remaining()` 是还没被取走的个数，`g.all()` 按加入顺序返回全部结果，`g.len()` 是加入的任务数。`task_group` 对象被释放时会等它的任务全部做完，所以任务不会比它的组活得更久。
+
+```vlang
+import std;
+
+func main() {
+    let g = new task_group<int>();
+    for (let i = 0; i < 4; i += 1) {
+        g.add(spawn -> int { std.sleep_ms(40 - i * 10); return i * i; });
+    }
+    println(g.next(), g.remaining());
+    let all = g.all();
+    println(all[0], all[3], all.len());
+}
+```
+```text
+9 3
+0 9 4
 ```
 
 ## 9.7 原子类型

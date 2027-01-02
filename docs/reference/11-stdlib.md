@@ -302,6 +302,9 @@ import std;
 | `std.format_time(when: i64, fmt: string) -> string` | 按 `strftime` 格式把时间格式化为本地时间 |
 | `std.sleep_ms(ms: int)` | 休眠 |
 | `std.after(ms: i64) -> channel<bool>` | 经过 ms 毫秒后可以从返回的通道收到一个值，常用于 `select` 超时 |
+| `std.pool() -> Executor`、`std.threads() -> Executor` | 运行时的工作窃取线程池；每个任务一个新线程。见 [9.8](09-concurrency.md#98-执行器) |
+| `std.set_default_executor(ex: Executor)`、`std.default_executor() -> Executor` | 换掉、取得整个程序的默认执行器 |
+| `std.parallel_for(..., on: ex)` 等 | 并行循环的帮手任务交给 ex，见 [9.6](09-concurrency.md#96-数据并行) |
 | `std.rand() -> int`、`std.srand(seed: int)` | C 库的伪随机数 |
 | `std.counters_enabled() -> bool` | 是否已启用当前进程的按线程分配/引用计数统计（环境变量 `VLANG_COUNTERS=1` 启动时自动开启，默认关闭） |
 | `std.set_counters(on: bool)` | 开启或关闭按线程分配/引用计数统计 |

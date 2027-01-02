@@ -261,6 +261,14 @@ void SemanticAnalyzer::analyze(Program& program)
     for (auto* module : modules) resolveSignatures(*module);
     for (auto* module : modules) analyzeModule(*module);
     analyzeInstances();
+    // 执行器会被 spawn、job 和别的线程一起用：实现 Executor 的类必须可以共享
+    for (const auto& [cls, ifaces] : classInterfaces) {
+        if (std::find(ifaces.begin(), ifaces.end(), "Executor") == ifaces.end()) continue;
+        std::string why;
+        if (!isShareableClass(cls, why) && classDecls.count(cls)) {
+            reportError(*classDecls[cls], "实现 Executor 的类 " + cls + " 必须可以在线程间共享：" + why);
+        }
+    }
     resolveIndirectCaptures();
     markLastUses();
     for (const auto& use : functionUses) {
@@ -313,6 +321,18 @@ void SemanticAnalyzer::registerBuiltins()
                               const std::vector<std::string>& names = {}) {
         addBuiltin(*rootScope, name, llvmName, params, returnType, names);
     };
+    // job 与执行器（内建源码里的 std.pool()、std.threads()、std.set_default_executor 用）
+    {
+        TypeInfo jobType{ SymbolKind::Sync, {}, 0 };
+        jobType.className = "job";
+        TypeInfo executorType{ SymbolKind::Class, {}, 1 };
+        executorType.className = "Executor";
+        declareBuiltin("__job_submit", "vlang_job_submit", {jobType, intType}, voidType);
+        declareBuiltin("__job_thread", "vlang_job_thread", {jobType}, voidType);
+        declareBuiltin("__pool_workers", "vlang_pool_workers", {}, intType);
+        declareBuiltin("__set_default", "vlang_set_default_executor", {executorType}, voidType);
+        declareBuiltin("__default_executor_object", "vlang_default_executor_object", {}, executorType);
+    }
     // 内存监测与环回收（统计值为 i64，由代码生成截断）
     declareBuiltin("memory_stats",      "vlang_memory_stats",      {}, voidType);
     declareBuiltin("live_objects",      "vlang_live_objects",      {}, intType);
@@ -469,6 +489,11 @@ void SemanticAnalyzer::importBuiltinModule(const std::string& name)
             // parallel_chunks / parallel_reduce 是内建源码里的泛型函数
             if (SymbolInfo* f = moduleScope->lookup("__parallel_chunks")) moduleScope->alias("std.parallel_chunks", f);
             if (SymbolInfo* f = moduleScope->lookup("__parallel_reduce")) moduleScope->alias("std.parallel_reduce", f);
+            // 执行器：std.pool()、std.threads()、std.set_default_executor(ex)，以及 parallel_*(..., on: ex)
+            for (const char* n : { "parallel_for_on", "parallel_chunks_on", "parallel_reduce_on", "pool", "threads",
+                                   "set_default_executor", "default_executor" }) {
+                if (SymbolInfo* f = moduleScope->lookup(std::string("__") + n)) moduleScope->alias(std::string("std.") + n, f);
+            }
         }
     } else if (name == "cpu") {
         // cpu.has("v")：运行这个程序的 CPU 有没有这个扩展；字符串在语义分析时换成编号
@@ -797,7 +822,7 @@ void SemanticAnalyzer::resolveType(const ASTNode& node, TypeInfo& type, bool all
     if (type.kind == SymbolKind::Class) checkPub(node, type.className);
     // 不带类型参数的同步类型名（mutex、condvar、once 等）：没有同名的用户类型时是内建类型
     if (type.kind == SymbolKind::Class && type.typeParams.empty() && type.pointerLevel == 1) {
-        static const std::set<std::string> plainSync{ "mutex", "rwlock", "condvar", "once", "cancel_token", "atomic" };
+        static const std::set<std::string> plainSync{ "mutex", "rwlock", "condvar", "once", "cancel_token", "atomic", "job" };
         if (plainSync.count(type.className) && !moduleScope->lookup(type.className)) {
             if (type.className == "atomic") {
                 reportError(node, "atomic 需要类型参数，例如 atomic<int>");
@@ -2059,6 +2084,8 @@ bool SemanticAnalyzer::isShareable(const TypeInfo& type, std::string& why)
 {
     const std::string name = describeType(type);
     if (isSyncType(type)) return true;
+    // 实现 Executor 的类都检查过可以共享（analyze 的末尾），所以接口值也可以
+    if (type.kind == SymbolKind::Class && type.className == "Executor" && interfaceMethods.count("Executor")) return true;
     if (isSimdType(type)) return true;  // 按值存放的数
     if (isStringType(type)) return true; // 字符串不可变
     if (isFuncValueType(type)) {
@@ -2199,6 +2226,29 @@ bool SemanticAnalyzer::containsMutableContainer(const TypeInfo& type, std::strin
     return false;
 }
 
+void SemanticAnalyzer::analyzeJob(JobExpr& job)
+{
+    if (evalComptimeFlag("freestanding")) {
+        reportError(job, "--freestanding 模式下不可使用 job（无线程运行时）");
+    }
+    auto outerFeatures = std::exchange(funcFeatures, {});
+    auto outerGuards = std::exchange(guardFeatures, {});
+    analyzeBody(job.bodyScope, job.captures, false, nullptr, job.body.get(), ReturnKind::Plain, voidType);
+    funcFeatures = std::move(outerFeatures);
+    guardFeatures = std::move(outerGuards);
+    for (const SymbolInfo* capture : job.captures) {
+        const TypeInfo captureType = typeInfoFromSymbol(capture);
+        if (containsScalableSimd(captureType)) {
+            reportError(job, "job 不能捕获 " + capture->name + "：simd<T> 没有编译期大小");
+            continue;
+        }
+        std::string why;
+        if (unsafeDepth == 0 && !isShareable(captureType, why)) {
+            reportError(job, "job 不能捕获 " + capture->name + "（" + describeType(captureType) + "）：" + why);
+        }
+    }
+}
+
 void SemanticAnalyzer::analyzeLambda(LambdaExpr& lambda)
 {
     resolveParams(lambda.params.get());
@@ -2217,6 +2267,11 @@ void SemanticAnalyzer::analyzeLambda(LambdaExpr& lambda)
     for (const SymbolInfo* capture : lambda.captures) {
         if (containsScalableSimd(typeInfoFromSymbol(capture))) {
             reportError(lambda, "匿名函数不能捕获 " + capture->name + "：simd<T> 没有编译期大小");
+        }
+        // spawn -> T { ... } 的函数体在别的线程上运行：捕获和 spawn 一样必须可以共享
+        std::string why;
+        if (lambda.sendable && unsafeDepth == 0 && !isShareable(typeInfoFromSymbol(capture), why)) {
+            reportError(lambda, "spawn 不能捕获 " + capture->name + "（" + describeType(typeInfoFromSymbol(capture)) + "）：" + why);
         }
     }
 }
@@ -3951,6 +4006,7 @@ void SemanticAnalyzer::analyzeSyncMethod(MethodCallExpr& call, const TypeInfo& t
         { "once", { { "call", { 1, false } }, { "done", { 0, false } } } },
         { "cancel_token", { { "cancel", { 0, false } }, { "cancelled", { 0, false } }, { "done", { 0, false } },
                             { "cancel_after", { 1, false } } } },
+        { "job", { { "run", { 0, false } } } },
     };
     const auto& table = tables.at(kind);
     auto it = table.find(name);
@@ -4027,9 +4083,26 @@ void SemanticAnalyzer::analyzeSyncMethod(MethodCallExpr& call, const TypeInfo& t
 void SemanticAnalyzer::analyzeMethodCall(MethodCallExpr& call)
 {
     if (gToolRefs) gToolRefs->push_back(&call);
+    // std.parallel_*(..., on: ex)：换成 std.parallel_*_on(ex, ...)，帮手任务交给 ex
+    if (auto* module = dynamic_cast<IdentExpr*>(call.target.get()); module && module->ident == "std" && call.args
+        && (call.method->ident == "parallel_for" || call.method->ident == "parallel_chunks" || call.method->ident == "parallel_reduce")) {
+        auto& names = call.args->names;
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (names[i] != "on") continue;
+            std::unique_ptr<Expr> on = std::move(call.args->args[i]);
+            call.args->args.erase(call.args->args.begin() + static_cast<long>(i));
+            names.erase(names.begin() + static_cast<long>(i));
+            call.args->args.insert(call.args->args.begin(), std::move(on));
+            names.insert(names.begin(), "");
+            if (std::all_of(names.begin(), names.end(), [](const std::string& n) { return n.empty(); })) names.clear();
+            call.method->ident += "_on";
+            break;
+        }
+    }
     const std::string name = call.method->ident;
     if (unsafeDepth == 0 && call.args && !call.args->args.empty()
-        && (name == "parallel_for" || name == "parallel_chunks" || name == "parallel_reduce")) {
+        && (name == "parallel_for" || name == "parallel_chunks" || name == "parallel_reduce"
+            || name == "parallel_for_on" || name == "parallel_chunks_on" || name == "parallel_reduce_on")) {
         auto* module = dynamic_cast<IdentExpr*>(call.target.get());
         if (module && module->ident == "std") parallelLambda = dynamic_cast<LambdaExpr*>(call.args->args.back().get());
     }
@@ -4294,6 +4367,8 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         }
     } else if (auto tryExpr = dynamic_cast<TryExpr*>(&expr)) {
         analyzeTry(*tryExpr);
+    } else if (auto* jobExpr = dynamic_cast<JobExpr*>(&expr)) {
+        analyzeJob(*jobExpr);
     } else if (auto lambda = dynamic_cast<LambdaExpr*>(&expr)) {
         analyzeLambda(*lambda);
     } else if (auto valueCall = dynamic_cast<ValueCallExpr*>(&expr)) {

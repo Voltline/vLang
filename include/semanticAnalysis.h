@@ -66,6 +66,7 @@ private:
     void checkFeatureCall(const ASTNode& node, const Func& callee, const std::string& name);
     std::set<std::string> guardedFeatures(const BoolExpr& condition) const;
     void analyzeCpuHas(MethodCallExpr& call);
+    void analyzeJob(JobExpr& job);
     ReturnKind returnKind = ReturnKind::None;
     TypeInfo returnType; // 当前函数的返回类型，仅 ReturnKind::Value 时有意义
     std::vector<CaptureFrame> captureFrames;
