@@ -18,8 +18,9 @@
 #include <llvm/IR/MDBuilder.h>
 #include "comptime.h"
 #include <llvm/IR/Module.h>
-#include <llvm/Passes/PassBuilder.h>
-#include <llvm/Transforms/Utils/Mem2Reg.h>
+#include <llvm/Analysis/AssumptionCache.h>
+#include <llvm/IR/Dominators.h>
+#include <llvm/Transforms/Utils/PromoteMemToReg.h>
 
 bool isSimdType(const TypeInfo& type)
 {
@@ -185,20 +186,22 @@ void promoteFeatureLocals(llvm::Module& module)
     bool any = false;
     for (auto& f : module) any = any || (!f.isDeclaration() && f.hasFnAttribute("target-features"));
     if (!any) return;
-    llvm::PassBuilder pb;
-    llvm::LoopAnalysisManager lam;
-    llvm::FunctionAnalysisManager fam;
-    llvm::CGSCCAnalysisManager cam;
-    llvm::ModuleAnalysisManager mam;
-    pb.registerModuleAnalyses(mam);
-    pb.registerCGSCCAnalyses(cam);
-    pb.registerFunctionAnalyses(fam);
-    pb.registerLoopAnalyses(lam);
-    pb.crossRegisterProxies(lam, fam, cam, mam);
-    llvm::FunctionPassManager fpm;
-    fpm.addPass(llvm::PromotePass());
+    // mem2reg by hand (PromotePass without a PassBuilder): the native vOS vlangc links only
+    // LLVM's core libraries, not libLLVMPasses
     for (auto& f : module) {
-        if (!f.isDeclaration() && f.hasFnAttribute("target-features")) fpm.run(f, fam);
+        if (f.isDeclaration() || !f.hasFnAttribute("target-features")) continue;
+        llvm::DominatorTree dt(f);
+        llvm::AssumptionCache ac(f);
+        while (true) {
+            std::vector<llvm::AllocaInst*> allocas;
+            for (auto& inst : f.getEntryBlock()) {
+                if (auto* a = llvm::dyn_cast<llvm::AllocaInst>(&inst)) {
+                    if (llvm::isAllocaPromotable(a)) allocas.push_back(a);
+                }
+            }
+            if (allocas.empty()) break;
+            llvm::PromoteMemToReg(allocas, dt, &ac);
+        }
     }
 }
 
@@ -405,7 +408,7 @@ static llvm::Value* laneCount(const TypeInfo& type, CodeGenContext& ctx)
 {
     auto& b = ctx.builder;
     if (type.lanes > 0) return b.getInt64(static_cast<uint64_t>(type.lanes));
-    return b.CreateMul(b.CreateVScale(b.getInt64Ty()), b.getInt64(static_cast<uint64_t>(-type.lanes)), "simd.lanes");
+    return b.CreateMul(b.CreateIntrinsic(llvm::Intrinsic::vscale, {b.getInt64Ty()}, {}), b.getInt64(static_cast<uint64_t>(-type.lanes)), "simd.lanes");
 }
 
 // 通道下标：常量在编译期检查，变量在运行期检查
