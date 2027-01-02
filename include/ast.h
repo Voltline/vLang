@@ -388,6 +388,9 @@ struct Func: public Stmt
     bool isExportC = false;
     std::string sectionName;
     std::string linkName;
+    // @target_feature("v", ...)：函数使用的 CPU 扩展（调用处由语义分析检查 cpu.has 保护）
+    std::vector<std::string> targetFeatures;
+    int featureLine = 0, featureColumn = 0;
     // 泛型函数的类型参数：className 为参数名，typeParams[0]（若有）为约束；为空表示普通函数
     std::vector<TypeInfo> typeParams;
     int declEndLine = 0, declEndColumn = 0; // 整个声明的结束位置（泛型实例化时重新解析）

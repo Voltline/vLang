@@ -29,6 +29,7 @@
 
 #include "ast.h"
 #include "comptime.h"
+#include "codegen_utils.h"
 #include "debuginfo.h"
 #include "testrunner.h"
 #include "incremental.h"
@@ -323,7 +324,7 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
     for (size_t next = 0; next < queue.size(); ++next) {
         auto [program, directory] = queue[next];
         for (auto& import : program->imports) {
-            if (evalComptimeFlag("freestanding") && (import.path == "os" || import.path == "net" || import.path == "sys" ||
+            if (evalComptimeFlag("freestanding") && (import.path == "os" || import.path == "net" || import.path == "sys" || import.path == "cpu" ||
                                                        import.path == "tls" || import.path == "http" ||
                                                        import.path == "websocket")) {
                 currentFileId = program->fileId;
@@ -331,7 +332,7 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
                               "--freestanding 模式下不可导入宿主模块：" + import.path);
                 continue;
             }
-            if (import.path == "std" || import.path == "net") continue;
+            if (import.path == "std" || import.path == "net" || import.path == "cpu") continue;
             if (import.path == "os") {
                 if (!osModule) {
                     if (auto module = parseText("os", osModuleSource)) {
@@ -800,6 +801,7 @@ int main(int argc, const char* argv[])
         }
     }
     printDiagnosticSummary();
+    promoteFeatureLocals(module);
 
     if (emitIR || emitBC || (!emitObj && !emitAsm && !runMode &&
                              (outputFile.ends_with(".ll") || outputFile.ends_with(".bc")))) {

@@ -115,6 +115,7 @@ ident {letter}({letter}|[0-9])*
 "export"    { updateLocationAndColumn(); return EXPORT_KW; }
 "@section"  { updateLocationAndColumn(); return AT_SECTION; }
 "@link_name" { updateLocationAndColumn(); return AT_LINK_NAME; }
+"@target_feature" { updateLocationAndColumn(); return AT_TARGET_FEATURE; }
 "class"     { updateLocationAndColumn(); return CLASS; }
 "struct"    { updateLocationAndColumn(); return STRUCT_KW; }
 "union"     { updateLocationAndColumn(); return UNION_KW; }

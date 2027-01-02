@@ -1,0 +1,14 @@
+@if (arch == "x86_64") {
+    @target_feature("avx2")
+    func f() -> int { return 1; }
+} else @if (arch == "aarch64") {
+    @target_feature("sve")
+    func f() -> int { return 1; }
+} else {
+    @target_feature("v")
+    func f() -> int { return 1; }
+}
+
+func main() {
+    println(f());
+}

@@ -168,6 +168,8 @@ int32_t vlang_cancel_cancelled(void* c);
 void*   vlang_cancel_done(void* c);                    /* channel<bool> closed on cancel, one reference */
 void    vlang_cancel_after(void* c, int64_t ms);
 void*   vlang_after(int64_t ms);                       /* channel<bool>: true once after ms, then closed */
+int32_t vlang_cpu_has(int32_t id);                     /* cpu.has: 1 if this CPU has extension id (src/simd.cpp) */
+int32_t vlang_cpu_vector_bytes(void);                  /* cpu.vector_bytes: vector register width, 0 without one */
 
 void    vlang_thread_pool_init(void);
 void    vlang_thread_spawn(void (*fn)(void*), void* arg);

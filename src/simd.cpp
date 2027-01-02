@@ -16,6 +16,10 @@
 #include "errorReporter.h"
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/MDBuilder.h>
+#include "comptime.h"
+#include <llvm/IR/Module.h>
+#include <llvm/Passes/PassBuilder.h>
+#include <llvm/Transforms/Utils/Mem2Reg.h>
 
 bool isSimdType(const TypeInfo& type)
 {
@@ -57,11 +61,159 @@ static bool isScalar(const TypeInfo& t)
     return t.pointerLevel == 0 && t.dims.empty() && (t.kind == SymbolKind::Int || t.kind == SymbolKind::Float || t.isFloat);
 }
 
+bool isScalableSimd(const TypeInfo& type)
+{
+    return isSimdType(type) && type.lanes < 0;
+}
+
+bool containsScalableSimd(const TypeInfo& type)
+{
+    if (isScalableSimd(type)) return true;
+    for (const auto& p : type.typeParams) if (containsScalableSimd(p)) return true;
+    return false;
+}
+
+int scalableSimdLanes(const TypeInfo& elem)
+{
+    if (!isScalar(elem) || isBoolElem(elem)) return 0;
+    const int bits = isFloatElem(elem) ? (elem.floatBits == 64 ? 64 : 32) : elem.intBits;
+    if (bits != 8 && bits != 16 && bits != 32 && bits != 64) return 0;
+    return -(128 / bits);
+}
+
+llvm::ElementCount simdCount(const TypeInfo& type)
+{
+    return type.lanes < 0 ? llvm::ElementCount::getScalable(static_cast<unsigned>(-type.lanes))
+                          : llvm::ElementCount::getFixed(static_cast<unsigned>(type.lanes));
+}
+
+// ===== CPU 扩展 =====
+
+static const CpuFeature kCpuFeatures[] = {
+    { "v", "riscv64", 1, "+v", "", true },
+    { "neon", "aarch64", 16, "+neon", "", false },
+    { "sve", "aarch64", 17, "+sve", "", true },
+    { "sve2", "aarch64", 18, "+sve2", "sve", true },
+    { "dotprod", "aarch64", 19, "+dotprod", "", false },
+    { "avx2", "x86_64", 32, "+avx2", "", false },
+    { "fma", "x86_64", 33, "+fma", "", false },
+    { "avx512f", "x86_64", 34, "+avx512f", "avx2,fma", false },
+};
+
+const CpuFeature* findCpuFeature(const std::string& name)
+{
+    for (const auto& f : kCpuFeatures) if (name == f.name) return &f;
+    return nullptr;
+}
+
+const CpuFeature* findCpuFeatureById(int id)
+{
+    for (const auto& f : kCpuFeatures) if (id == f.id) return &f;
+    return nullptr;
+}
+
+std::string cpuFeatureNames()
+{
+    const std::string arch = getComptimeValue("arch");
+    std::string out;
+    for (const auto& f : kCpuFeatures) {
+        if (arch != f.arch) continue;
+        out += (out.empty() ? "" : "、") + std::string("\"") + f.name + "\"";
+    }
+    return out.empty() ? "（没有）" : out;
+}
+
+std::string cpuFeatureProblem(const std::string& name)
+{
+    const std::string arch = getComptimeValue("arch");
+    const CpuFeature* f = findCpuFeature(name);
+    if (!f) return "未知的 CPU 扩展 \"" + name + "\"；" + arch + " 上可用的有 " + cpuFeatureNames();
+    if (arch != f->arch) {
+        return "\"" + name + "\" 是 " + f->arch + " 的扩展，目标是 " + arch + "；请放进 @if (arch == \"" + f->arch + "\") { ... }";
+    }
+    return "";
+}
+
+std::set<std::string> cpuFeatureClosure(const std::vector<std::string>& names)
+{
+    std::set<std::string> out;
+    std::vector<std::string> work(names.begin(), names.end());
+    if (getComptimeValue("arch") == "aarch64") work.push_back("neon");
+    while (!work.empty()) {
+        const std::string n = work.back();
+        work.pop_back();
+        if (!out.insert(n).second) continue;
+        const CpuFeature* f = findCpuFeature(n);
+        if (!f || !*f->implies) continue;
+        std::string imp = f->implies;
+        size_t start = 0;
+        while (start <= imp.size()) {
+            size_t comma = imp.find(',', start);
+            if (comma == std::string::npos) comma = imp.size();
+            if (comma > start) work.push_back(imp.substr(start, comma - start));
+            start = comma + 1;
+        }
+    }
+    return out;
+}
+
+bool cpuFeaturesAllowScalable(const std::set<std::string>& features)
+{
+    for (const auto& n : features) {
+        if (const CpuFeature* f = findCpuFeature(n); f && f->scalable) return true;
+    }
+    return false;
+}
+
+// 函数的 target-features 取代目标机器的默认值，所以要带上目标的基线（RISC-V 的 rv64gc）
+std::string llvmTargetFeatures(const std::vector<std::string>& names)
+{
+    const std::string arch = getComptimeValue("arch");
+    std::string out = arch == "riscv64" ? "+m,+a,+f,+d,+c,+zicsr,+zifencei" : arch == "aarch64" ? "+neon" : "";
+    for (const auto& n : cpuFeatureClosure(names)) {
+        const CpuFeature* f = findCpuFeature(n);
+        if (!f) continue;
+        const std::string flag = f->llvm;
+        if (("," + out + ",").find("," + flag + ",") != std::string::npos) continue;
+        out += (out.empty() ? "" : ",") + flag;
+    }
+    return out;
+}
+
+void promoteFeatureLocals(llvm::Module& module)
+{
+    bool any = false;
+    for (auto& f : module) any = any || (!f.isDeclaration() && f.hasFnAttribute("target-features"));
+    if (!any) return;
+    llvm::PassBuilder pb;
+    llvm::LoopAnalysisManager lam;
+    llvm::FunctionAnalysisManager fam;
+    llvm::CGSCCAnalysisManager cam;
+    llvm::ModuleAnalysisManager mam;
+    pb.registerModuleAnalyses(mam);
+    pb.registerCGSCCAnalyses(cam);
+    pb.registerFunctionAnalyses(fam);
+    pb.registerLoopAnalyses(lam);
+    pb.crossRegisterProxies(lam, fam, cam, mam);
+    llvm::FunctionPassManager fpm;
+    fpm.addPass(llvm::PromotePass());
+    for (auto& f : module) {
+        if (!f.isDeclaration() && f.hasFnAttribute("target-features")) fpm.run(f, fam);
+    }
+}
+
 std::string simdTypeProblem(const TypeInfo& type)
 {
     if (type.typeParams.empty()) return "simd 需要元素类型和通道数，例如 simd<f32, 4>";
     const TypeInfo& e = type.typeParams[0];
     if (!isScalar(e)) return "simd 的元素只能是整数、浮点数或 bool，不能是 " + describeType(e);
+    if (type.lanes == -1 && isBoolElem(e)) {
+        return "可伸缩的掩码不能直接写成类型，它由比较或 simd<T>.active(i, n) 得到";
+    }
+    if (type.lanes < 0) {
+        if (scalableSimdLanes(e) == 0) return "simd<T> 的元素需要是 8、16、32 或 64 位的整数或浮点数，实际为 " + describeType(e);
+        return "";
+    }
     const int n = type.lanes;
     if (n < 2 || n > 64 || (n & (n - 1)) != 0) {
         return "simd 的通道数只能是 2、4、8、16、32 或 64，实际为 " + std::to_string(n);
@@ -76,7 +228,7 @@ TypeInfo simdResultType(const TypeInfo& lhs, const TypeInfo& rhs)
 
 static bool sameSimd(const TypeInfo& a, const TypeInfo& b)
 {
-    return describeType(plain(a)) == describeType(plain(b));
+    return a.lanes == b.lanes && describeType(plain(a)) == describeType(plain(b));
 }
 
 // 一侧是 simd、另一侧是同一个 simd 或可以铺满的标量时返回 ""，否则返回错误
@@ -101,7 +253,8 @@ std::string simdOperandProblem(const std::string& op, const TypeInfo& lhs, const
     } else if (isBoolElem(e) != (other.kind == SymbolKind::Int && other.intBits == 1 && !isFloatElem(other))) {
         return describeType(v) + " 不能和 " + describeType(other) + " 运算";
     } else if (!isFloatElem(e) && isFloatElem(other)) {
-        return "整数的 " + describeType(v) + " 不能和浮点数运算；可以用 simd<f32, " + std::to_string(v.lanes) + ">.from(x) 转换";
+        return "整数的 " + describeType(v) + " 不能和浮点数运算；可以用 "
+               + (v.lanes < 0 ? std::string("simd<f32>") : "simd<f32, " + std::to_string(v.lanes) + ">") + ".from(x) 转换";
     }
     if (compare) {
         if (isBoolElem(e) && op != "==" && op != "!=") return "simd<bool, N> 只能用 == 和 != 比较";
@@ -124,7 +277,7 @@ static llvm::Value* lanesOf(llvm::Value* v, const TypeInfo& from, const TypeInfo
     if (!v) return nullptr;
     if (isSimdType(from)) return v;
     llvm::Value* s = castTypedValue(v, from, simdElemType(simd), ctx);
-    return ctx.builder.CreateVectorSplat(static_cast<unsigned>(simd.lanes), s, "splat");
+    return ctx.builder.CreateVectorSplat(simdCount(simd), s, "splat");
 }
 
 static std::string where(const ASTNode& node)
@@ -156,7 +309,7 @@ llvm::Value* emitSimdBinary(const ASTNode& node, char op, llvm::Value* lhs, llvm
     const bool shift = op == 'l' || op == 'r';
     lhs = lanesOf(lhs, lhsType, v, ctx);
     if (shift && !isSimdType(rhsType)) {
-        rhs = b.CreateVectorSplat(static_cast<unsigned>(v.lanes), castTypedValue(rhs, rhsType, e, ctx), "splat");
+        rhs = b.CreateVectorSplat(simdCount(v), castTypedValue(rhs, rhsType, e, ctx), "splat");
     } else if (shift) {
         rhs = castTypedValue(rhs, rhsType, makeSimdType(e, v.lanes), ctx);
         if (rhs && rhs->getType() != lhs->getType()) {
@@ -176,7 +329,7 @@ llvm::Value* emitSimdBinary(const ASTNode& node, char op, llvm::Value* lhs, llvm
         node.reportError("浮点 simd 不支持这个运算符");
         return nullptr;
     }
-    auto* vecTy = llvm::cast<llvm::FixedVectorType>(lhs->getType());
+    auto* vecTy = llvm::cast<llvm::VectorType>(lhs->getType());
     const unsigned bits = vecTy->getElementType()->getIntegerBitWidth();
     const bool isUnsigned = e.isUnsigned;
     if (shift) {
@@ -247,29 +400,39 @@ llvm::Value* emitSimdUnary(const ASTNode& node, char op, llvm::Value* value, con
     return isFloatElem(e) ? b.CreateFNeg(value, "vfneg") : b.CreateNeg(value, "vneg");
 }
 
-// 通道下标：常量在编译期检查，变量在运行期检查
-static llvm::Value* laneIndex(const ASTNode& node, const Expr* index, int lanes, CodeGenContext& ctx)
+// 通道数（i64）：定长是常量，可伸缩是 vscale * k
+static llvm::Value* laneCount(const TypeInfo& type, CodeGenContext& ctx)
 {
+    auto& b = ctx.builder;
+    if (type.lanes > 0) return b.getInt64(static_cast<uint64_t>(type.lanes));
+    return b.CreateMul(b.CreateVScale(b.getInt64(1)), b.getInt64(static_cast<uint64_t>(-type.lanes)), "simd.lanes");
+}
+
+// 通道下标：常量在编译期检查，变量在运行期检查
+static llvm::Value* laneIndex(const ASTNode& node, const Expr* index, const TypeInfo& type, CodeGenContext& ctx)
+{
+    const int lanes = type.lanes;
     auto& b = ctx.builder;
     llvm::Value* i = index->codeGen(ctx);
     if (!i) return nullptr;
     i = castTypedValue(i, evaluateExprType(index), TypeInfo{ SymbolKind::Int, {}, 0 }, ctx);
     i = b.CreateSExtOrTrunc(i, b.getInt64Ty());
     if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(i)) {
-        if (c->getSExtValue() < 0 || c->getSExtValue() >= lanes) {
-            node.reportError("simd 通道下标 " + std::to_string(c->getSExtValue()) + " 超出范围 0.." + std::to_string(lanes - 1));
+        if (c->getSExtValue() < 0 || (lanes > 0 && c->getSExtValue() >= lanes)) {
+            node.reportError("simd 通道下标 " + std::to_string(c->getSExtValue()) + " 超出范围"
+                             + (lanes > 0 ? " 0.." + std::to_string(lanes - 1) : ""));
             return nullptr;
         }
-        return i;
+        if (lanes > 0) return i;
     }
-    panicIf(node, b.CreateICmpUGE(i, b.getInt64(static_cast<uint64_t>(lanes))), "simd 通道下标越界", ctx);
+    panicIf(node, b.CreateICmpUGE(i, laneCount(type, ctx)), "simd 通道下标越界", ctx);
     return i;
 }
 
 llvm::Value* emitSimdLane(const ASTNode& node, llvm::Value* vec, const TypeInfo& type, const Expr* index, CodeGenContext& ctx)
 {
     if (!vec) return nullptr;
-    llvm::Value* i = laneIndex(node, index, type.lanes, ctx);
+    llvm::Value* i = laneIndex(node, index, type, ctx);
     if (!i) return nullptr;
     return ctx.builder.CreateExtractElement(vec, i, "lane");
 }
@@ -303,9 +466,9 @@ static llvm::Value* laneMemory(const ASTNode& node, const Expr* src, const Expr*
     llvm::Value* i = index->codeGen(ctx);
     if (!i) return nullptr;
     i = b.CreateSExtOrTrunc(castTypedValue(i, evaluateExprType(index), TypeInfo{ SymbolKind::Int, {}, 0 }, ctx), b.getInt64Ty());
-    const uint64_t n = static_cast<uint64_t>(type.lanes);
+    llvm::Value* n = laneCount(type, ctx);
     // i 为负（按无符号很大）或 len - i < N 时越界
-    llvm::Value* bad = b.CreateOr(b.CreateICmpUGT(i, len), b.CreateICmpULT(b.CreateSub(len, i), b.getInt64(n)));
+    llvm::Value* bad = b.CreateOr(b.CreateICmpUGT(i, len), b.CreateICmpULT(b.CreateSub(len, i), n));
     panicIf(node, bad, "simd 读写越界", ctx);
     llvm::Type* elemTy = typeInfoToLLVMValueType(simdElemType(type), ctx.context);
     return b.CreateInBoundsGEP(elemTy, data, i, "simd.addr");
@@ -314,6 +477,38 @@ static llvm::Value* laneMemory(const ASTNode& node, const Expr* src, const Expr*
 static llvm::Align elemAlign(const TypeInfo& type, CodeGenContext& ctx)
 {
     return llvm::Align(std::max<uint64_t>(1, getTypeAllocSize(simdElemType(type), ctx)));
+}
+
+static llvm::Value* toI64(const Expr* e, llvm::Value* v, CodeGenContext& ctx)
+{
+    return ctx.builder.CreateSExtOrTrunc(castTypedValue(v, evaluateExprType(e), TypeInfo{ SymbolKind::Int, {}, 0 }, ctx),
+                                         ctx.builder.getInt64Ty());
+}
+
+// 带掩码读写 [i, i + N)：掩码为真的通道必须在内存范围内；i + N 不超出时不做逐通道检查
+static llvm::Value* maskedMemory(const ASTNode& node, const Expr* src, const Expr* index, llvm::Value* mask,
+                                 const TypeInfo& type, CodeGenContext& ctx)
+{
+    auto& b = ctx.builder;
+    llvm::Value *data = nullptr, *len = nullptr;
+    if (!memoryOf(src, ctx, data, len)) return nullptr;
+    llvm::Value* i = index->codeGen(ctx);
+    if (!i) return nullptr;
+    i = toI64(index, i, ctx);
+    panicIf(node, b.CreateICmpSLT(i, b.getInt64(0)), "simd 读写的起点为负", ctx);
+    llvm::Value* full = b.CreateAnd(b.CreateICmpULE(i, len), b.CreateICmpUGE(b.CreateSub(len, i), laneCount(type, ctx)));
+    llvm::Function* fn = b.GetInsertBlock()->getParent();
+    auto* slowBB = llvm::BasicBlock::Create(ctx.context, "simd.edge", fn);
+    auto* joinBB = llvm::BasicBlock::Create(ctx.context, "simd.in", fn);
+    b.CreateCondBr(full, joinBB, slowBB, llvm::MDBuilder(ctx.context).createBranchWeights(1 << 10, 1));
+    b.SetInsertPoint(slowBB);
+    llvm::Value* inside = b.CreateIntrinsic(llvm::Intrinsic::get_active_lane_mask, { mask->getType(), b.getInt64Ty() },
+                                            { b.CreateBinaryIntrinsic(llvm::Intrinsic::umin, i, len), len });
+    panicIf(node, b.CreateOrReduce(b.CreateAnd(mask, b.CreateNot(inside))), "simd 读写越界：掩码为真的通道超出了范围", ctx);
+    b.CreateBr(joinBB);
+    b.SetInsertPoint(joinBB);
+    llvm::Type* elemTy = typeInfoToLLVMValueType(simdElemType(type), ctx.context);
+    return b.CreateInBoundsGEP(elemTy, data, i, "simd.addr");
 }
 
 llvm::Value* SimdExpr::codeGen(CodeGenContext& ctx) const
@@ -333,11 +528,29 @@ llvm::Value* SimdExpr::codeGen(CodeGenContext& ctx) const
     }
     if (op == "splat") {
         llvm::Value* x = emitConvertedValue(*this, arg(0), e, ctx);
-        return x ? b.CreateVectorSplat(static_cast<unsigned>(type.lanes), x, "splat") : nullptr;
+        return x ? b.CreateVectorSplat(simdCount(type), x, "splat") : nullptr;
+    }
+    if (op == "load" && args->args.size() == 3) {
+        llvm::Value* m = arg(2)->codeGen(ctx);
+        llvm::Value* p = m ? maskedMemory(*this, arg(0), arg(1), m, type, ctx) : nullptr;
+        return p ? b.CreateMaskedLoad(vecTy, p, elemAlign(type, ctx), m, llvm::Constant::getNullValue(vecTy), "simd.mload") : nullptr;
     }
     if (op == "load") {
         llvm::Value* p = laneMemory(*this, arg(0), arg(1), type, ctx);
         return p ? b.CreateAlignedLoad(vecTy, p, elemAlign(type, ctx), "simd.load") : nullptr;
+    }
+    if (op == "lanes") return b.CreateTrunc(laneCount(type, ctx), b.getInt32Ty(), "lanes");
+    if (op == "active") {
+        // 第 j 个通道为真当且仅当 i + j < n
+        llvm::Value* i = arg(0)->codeGen(ctx);
+        llvm::Value* n = i ? arg(1)->codeGen(ctx) : nullptr;
+        if (!n) return nullptr;
+        i = toI64(arg(0), i, ctx);
+        n = toI64(arg(1), n, ctx);
+        panicIf(*this, b.CreateICmpSLT(i, b.getInt64(0)), "simd active 的起点为负", ctx);
+        n = b.CreateSelect(b.CreateICmpSLT(n, b.getInt64(0)), b.getInt64(0), n);
+        llvm::Type* maskTy = llvm::VectorType::get(b.getInt1Ty(), simdCount(type));
+        return b.CreateIntrinsic(llvm::Intrinsic::get_active_lane_mask, { maskTy, b.getInt64Ty() }, { i, n });
     }
     // from：逐通道换成 T
     const TypeInfo srcType = evaluateExprType(arg(0));
@@ -375,6 +588,7 @@ TypeInfo simdMethodType(const MethodCallExpr& call, const TypeInfo& type)
 {
     const std::string& name = call.method->ident;
     if (name == "sum" || name == "reduce_min" || name == "reduce_max") return simdElemType(type);
+    if (name == "count") return TypeInfo{ SymbolKind::Int, {}, 0 };
     if (name == "any" || name == "all") {
         TypeInfo b{ SymbolKind::Int, {}, 0 };
         b.intBits = 1;
@@ -420,6 +634,11 @@ llvm::Value* emitSimdMethod(const MethodCallExpr& call, const TypeInfo& type, Co
     if (name == "reduce_min") return flt ? b.CreateFPMinReduce(v) : b.CreateIntMinReduce(v, !u);
     if (name == "reduce_max") return flt ? b.CreateFPMaxReduce(v) : b.CreateIntMaxReduce(v, !u);
     if (name == "any") return b.CreateOrReduce(v);
+    if (name == "count") {
+        // 为真的通道数：RVV 上是 vcpop.m，SVE 上是 cntp
+        llvm::Type* wide = llvm::VectorType::get(b.getInt32Ty(), llvm::cast<llvm::VectorType>(v->getType())->getElementCount());
+        return b.CreateAddReduce(b.CreateZExt(v, wide));
+    }
     if (name == "all") return b.CreateAndReduce(v);
     if (name == "min" || name == "max") {
         llvm::Value* o = other(0, type);
@@ -445,7 +664,7 @@ llvm::Value* emitSimdMethod(const MethodCallExpr& call, const TypeInfo& type, Co
         return b.CreateIntrinsic(llvm::Intrinsic::fma, { v->getType() }, { v, m, a });
     }
     if (name == "with") {
-        llvm::Value* i = laneIndex(call, arg(0), type.lanes, ctx);
+        llvm::Value* i = laneIndex(call, arg(0), type, ctx);
         llvm::Value* x = i ? emitConvertedValue(call, arg(1), e, ctx) : nullptr;
         return x ? b.CreateInsertElement(v, x, i) : nullptr;
     }
@@ -454,6 +673,13 @@ llvm::Value* emitSimdMethod(const MethodCallExpr& call, const TypeInfo& type, Co
         llvm::Value* x = other(0, result);
         llvm::Value* y = x ? other(1, result) : nullptr;
         return y ? b.CreateSelect(v, x, y, "vselect") : nullptr;
+    }
+    if (name == "store" && call.args->args.size() == 3) {
+        llvm::Value* m = arg(2)->codeGen(ctx);
+        llvm::Value* p = m ? maskedMemory(call, arg(0), arg(1), m, type, ctx) : nullptr;
+        if (!p) return nullptr;
+        b.CreateMaskedStore(v, p, elemAlign(type, ctx), m);
+        return b.getInt32(0);
     }
     if (name == "store") {
         llvm::Value* p = laneMemory(call, arg(0), arg(1), type, ctx);

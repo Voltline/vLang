@@ -23,7 +23,8 @@ cond_term       = [ "!" ] ( IDENT [ ( "==" | "!=" ) STRING ] | "(" cond ")" ) ;
 ## 14.2 函数
 
 ```ebnf
-func_decl       = { "@section" "(" STRING ")" | "@link_name" "(" STRING ")" | "export" STRING }
+func_decl       = { "@section" "(" STRING ")" | "@link_name" "(" STRING ")" | "export" STRING
+                  | "@target_feature" "(" STRING { "," STRING } ")" }
                   "func" IDENT [ type_params ] "(" [ params ] ")" [ "->" return_type ] block ;
 extern_decl     = [ "@link_name" "(" STRING ")" ]
                   "extern" STRING "func" IDENT "(" [ params [ "," "..." ] ] ")" [ "->" return_type ] ";" ;
@@ -128,6 +129,7 @@ type            = scalar | "string" | "void"
                 | "[" INT { "," INT } "]" type                  (* 定长数组 *)
                 | "vector" "<" type ">" | "deque" "<" type ">" | "queue" "<" type ">"
                 | "map" "<" type "," type ">"
+                | "simd" "<" type [ "," INT ] ">"                (* 不写 INT 是可伸缩向量 simd<T> *)
                 | "channel" "<" type [ "," INT ] ">"
                 | "span" "<" [ "readonly" ] type ">"
                 | "rawptr" "<" type ">"

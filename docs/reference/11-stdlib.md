@@ -310,6 +310,19 @@ import std;
 | `std.thread_allocs() -> i64`、`std.thread_frees() -> i64` | 当前线程累计的堆对象分配与释放次数 |
 | `std.thread_retains() -> i64`、`std.thread_releases() -> i64` | 当前线程累计的 `vlang_retain` 与 `vlang_release` 调用次数 |
 
+### `cpu` 模块
+
+```vlang ignore
+import cpu;
+```
+
+| 签名 | 说明 |
+|---|---|
+| `cpu.has("扩展名") -> bool` | 运行这个程序的 CPU 有没有这个扩展；参数必须直接写扩展名，`if (cpu.has("v")) { ... }` 里可以调用标了 `@target_feature("v")` 的函数，见 [2.9.1](02-types.md#291-按-cpu-扩展编译target_feature-与-cpuhas) |
+| `cpu.vector_bytes() -> int` | 向量寄存器的字节数；没有向量单元时为 0 |
+
+`--freestanding` 时不能导入 `cpu`。
+
 ## 11.6 `os` 模块
 
 `os` 是宿主操作系统的接口（Linux、macOS 和 vOS），在 `--freestanding` 下不可用。返回 `error` 的函数在失败时给出 `os.Error`，它的 `kind()` 是 `os.Kind` 的成员，消息形如 `"open notes.txt: No such file or directory"`。

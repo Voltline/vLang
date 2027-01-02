@@ -252,6 +252,7 @@ static void addParam(ParamList* list, const std::string& name, const TypeInfo& t
 
 %type <func> func
 %type <externFunc> extern_func_decl
+%type <enumValues> feature_list
 %type <topLevel> top_level_list top_level_item top_level_opt_list top_level_at_if
 %type <stmtList> stmt_at_if
 %type <num> comptime_cond
@@ -317,7 +318,7 @@ static void addParam(ParamList* list, const std::string& name, const TypeInfo& t
 %token <ident> GENERIC_IDENT /* 紧跟类型实参的名字 */
 %token <ident> SYNC_KW /* atomic mutex rwlock condvar once cancel_token */
 
-%token FUNC EXTERN EXPORT_KW AT_SECTION AT_LINK_NAME ELLIPSIS LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT MATCH_KW CASE DEFAULT
+%token FUNC EXTERN EXPORT_KW AT_SECTION AT_LINK_NAME AT_TARGET_FEATURE ELLIPSIS LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT MATCH_KW CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE SIZEOF_KW ALIGNOF_KW OFFSETOF_KW
 %token INTERFACE IMPLEMENTS OPERATOR PUB
 %token VECTOR MAP DEQUE QUEUE CHANNEL SPAN_KW RAWPTR_KW UNSAFE_KW ASM_KW SPAWN IN WEAK SIMD_KW
@@ -973,6 +974,29 @@ func:
     {
         $$ = $5;
         $$->linkName = *$3;
+        delete $3;
+    }
+    | AT_TARGET_FEATURE LPAREN feature_list RPAREN func
+    {
+        /* @target_feature("v")、@target_feature("sve", "dotprod")：这个函数使用这些 CPU 扩展 */
+        $$ = $5;
+        $$->targetFeatures.insert($$->targetFeatures.begin(), $3->begin(), $3->end());
+        $$->featureLine = @1.first_line;
+        $$->featureColumn = @1.first_column;
+        delete $3;
+    }
+    ;
+
+feature_list:
+    STRING_LITERAL
+    {
+        $$ = new std::vector<std::string>{ *$1 };
+        delete $1;
+    }
+    | feature_list COMMA STRING_LITERAL
+    {
+        $$ = $1;
+        $$->push_back(*$3);
         delete $3;
     }
     ;
@@ -1909,6 +1933,14 @@ expr:
         ty->lanes = static_cast<int>($5);
         $$ = at(@$, new SimdExpr(*ty, "", std::unique_ptr<ArgList>($8)));
     }
+    | SIMD_KW LT type_info GT DOT IDENT LPAREN opt_args RPAREN
+    {
+        /* simd<f32>.splat(x)、.load(s, i)、.active(i, n)、.lanes()：可伸缩向量，通道数运行时才知道 */
+        std::unique_ptr<TypeInfo> ty(genericType(SymbolKind::Simd, $3));
+        ty->lanes = -1; /* 语义分析按元素的位宽换成 -(128 / 位宽) */
+        $$ = at(@$, new SimdExpr(*ty, *$6, std::unique_ptr<ArgList>($8)));
+        delete $6;
+    }
     | SIMD_KW LT type_info COMMA NUMBER GT DOT IDENT LPAREN opt_args RPAREN
     {
         /* simd<f32, 4>.splat(x)、.load(s, i)、.from(v) */
@@ -2230,6 +2262,11 @@ base_type:
     {
         $$ = genericType(SymbolKind::Simd, $3);
         $$->lanes = static_cast<int>($5);
+    }
+    | SIMD_KW LT type_info GT
+    {
+        $$ = genericType(SymbolKind::Simd, $3);
+        $$->lanes = -1;
     }
     ;
 

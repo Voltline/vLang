@@ -155,6 +155,8 @@
 { "vlang_cancel_done", 'p', "p" },
 { "vlang_cancel_after", 'v', "pl" },
 { "vlang_after", 'p', "l" },
+{ "vlang_cpu_has", 'i', "i" },
+{ "vlang_cpu_vector_bytes", 'i', "" },
 { "vlang_thread_pool_init", 'v', "" },
 { "vlang_thread_spawn", 'v', "pp" },
 { "vlang_parallel_for", 'v', "iiip" },

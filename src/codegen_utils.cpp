@@ -327,7 +327,10 @@ static llvm::Type* scalarLLVMType(const TypeInfo& typeInfo, llvm::LLVMContext& c
 
 llvm::Type* simdLLVMType(const TypeInfo& type, llvm::LLVMContext& ctx)
 {
-    if (type.typeParams.empty() || type.lanes < 1) return nullptr;
+    if (type.typeParams.empty() || type.lanes == 0 || type.lanes == -1) return nullptr;
+    if (type.lanes < 0) {
+        return llvm::ScalableVectorType::get(scalarLLVMType(type.typeParams[0], ctx), static_cast<unsigned>(-type.lanes));
+    }
     return llvm::FixedVectorType::get(scalarLLVMType(type.typeParams[0], ctx), static_cast<unsigned>(type.lanes));
 }
 
@@ -624,7 +627,11 @@ TypeInfo evaluateExprType(const Expr* expr)
     if (auto* cinit = dynamic_cast<const ContainerInitExpr*>(expr)) return cinit->type;
     if (auto* castExpr = dynamic_cast<const CastExpr*>(expr)) return castExpr->targetType;
     if (auto* sinit = dynamic_cast<const StructInitExpr*>(expr)) return sinit->resolvedType;
-    if (auto* sx = dynamic_cast<const SimdExpr*>(expr)) return sx->type;
+    if (auto* sx = dynamic_cast<const SimdExpr*>(expr)) {
+        if (sx->op == "active") return simdMaskType(sx->type.lanes);
+        if (sx->op == "lanes") return TypeInfo{ SymbolKind::Int, {}, 0 };
+        return sx->type;
+    }
     if (dynamic_cast<const LayoutQueryExpr*>(expr)) {
         TypeInfo usizeTy{ SymbolKind::Int, {}, 0 };
         usizeTy.intBits = 64;
@@ -2087,8 +2094,9 @@ std::string describeType(const TypeInfo& type)
         return "weak " + (type.typeParams.empty() ? std::string("?") : describeType(type.typeParams[0]));
     }
     if (type.kind == SymbolKind::Simd) {
-        return "simd<" + (type.typeParams.empty() ? std::string("?") : describeType(type.typeParams[0])) + ", "
-               + std::to_string(type.lanes) + ">";
+        const std::string elem = type.typeParams.empty() ? std::string("?") : describeType(type.typeParams[0]);
+        if (type.lanes < 0) return "simd<" + elem + ">";
+        return "simd<" + elem + ", " + std::to_string(type.lanes) + ">";
     }
     if (type.kind == SymbolKind::Span) {
         if (type.typeParams.empty()) return "span<?>";

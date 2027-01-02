@@ -252,6 +252,69 @@ func main() {
 
 `simd` 不能直接打印，打印它的通道。它可以作为字段、数组和容器的元素，也可以在线程间共享。
 
+### 2.9.1 按 CPU 扩展编译：`@target_feature` 与 `cpu.has`
+
+`@target_feature("...")` 写在函数前面，只让这个函数按给出的 CPU 扩展编译，其余代码不变。函数里的 `simd<T, N>` 会用上这些扩展的向量指令，例如不带 V 扩展的 RISC-V 上原来逐个通道计算的循环，标上 `"v"` 后就是 RVV 指令。
+
+| 目标 | 扩展名 |
+|---|---|
+| riscv64 | `"v"` |
+| aarch64 | `"neon"`（总是有）、`"sve"`、`"sve2"`（包含 `sve`）、`"dotprod"` |
+| x86_64 | `"avx2"`、`"fma"`、`"avx512f"`（包含 `avx2` 和 `fma`） |
+
+写另一个架构的扩展名是编译错误，需要放进 `@if (arch == "...")`。
+
+CPU 没有这个扩展时执行这样的函数会因非法指令退出，所以调用它只能在三种地方：
+
+- 标了同样（或更多）扩展的函数里；
+- `if (cpu.has("v")) { ... }` 的 then 分支里，条件可以用 `&&` 连接几个 `cpu.has`；
+- `unsafe` 块里。
+
+`import cpu;` 之后：`cpu.has("v")` 运行时判断 CPU 有没有这个扩展，参数必须直接写扩展名；`cpu.vector_bytes()` 返回向量寄存器的字节数（RISC-V 的 `vlenb`，SVE 的向量长度，NEON 为 16，没有向量单元时为 0）。
+
+```vlang ignore
+import cpu;
+
+@target_feature("v")
+func sum8_v(s: span<readonly f32>) -> f32 { return simd<f32, 8>.load(s, 0).sum(); }
+
+func sum8(s: span<readonly f32>) -> f32 {
+    if (cpu.has("v")) { return sum8_v(s); }
+    return simd<f32, 8>.load(s, 0).sum();   // 没有 V 扩展：逐个通道计算
+}
+```
+
+### 2.9.2 可伸缩向量 `simd<T>`
+
+不写通道数的 `simd<T>` 是可伸缩向量：一个向量寄存器（组）里能放几个 T 由 CPU 决定，运行时才知道。T 是 8、16、32 或 64 位的整数或浮点数。它对应 LLVM 的 `<vscale x k x T>`，k = 128 / T 的位宽：在 AArch64 SVE 上正好是一个 Z 寄存器，在 RISC-V V 上是 LMUL = 2 的寄存器组。
+
+`simd<T>` 只能出现在标了可伸缩向量扩展（riscv64 的 `"v"`，aarch64 的 `"sve"` 或 `"sve2"`）的函数里，而且只能做局部变量、参数和返回值：不能做字段、数组或容器的元素，不能被匿名函数或 `spawn` 捕获，也不能用 `sizeof`。x86-64 没有可伸缩向量。
+
+| 写法 | 说明 |
+|---|---|
+| `simd<T>.lanes()` | 通道数（`int`） |
+| `simd<T>.active(i, n)` | 掩码：第 j 个通道为真当且仅当 `i + j < n`，用来处理循环的最后一段 |
+| `simd<T>.load(s, i, m)`、`v.store(s, i, m)` | 只读写掩码为真的通道；为真的通道必须在 span/vector 的范围内，否则 panic。定长的 `simd<T, N>` 也可以这样用 |
+| `m.count()` | 掩码里为真的通道数（`int`） |
+
+其余的写法与 `simd<T, N>` 相同（`splat`、`load(s, i)`、`store(s, i)`、`from`、运算符、比较、`select`、归约和逐通道的方法），只是不能逐个给出通道。`v[i]` 和 `with` 的下标在运行时检查。掩码只能由比较或 `active` 得到，不能写成类型。
+
+```vlang ignore
+@target_feature("v")        // AArch64 上写 "sve"
+func axpy(a: f32, x: span<readonly f32>, y: span<f32>) {
+    let n = x.len();
+    let i = 0;
+    while (i < n) {
+        let m = simd<f32>.active(i, n);
+        let v = simd<f32>.load(x, i, m) * a + simd<f32>.load(y, i, m);
+        v.store(y, i, m);
+        i += m.count();
+    }
+}
+```
+
+这段代码在 128 位到 1024 位的向量上结果都一样，也没有单独处理末尾的循环。`test_cross.sh` 在 QEMU 里按几种向量宽度跑这些用例。
+
 ## 2.10 布局查询
 
 `sizeof(T)`、`alignof(T)` 和 `offsetof(T, 字段)` 在编译期求值，可以用来初始化 `const` 常量。引用类型（对象、字符串、容器）按一个指针的大小计算。`struct` 的布局规则与 C 相同，见 [6.2 struct](06-user-types.md#62-struct) 和 [ABI v1](../abi.md)。

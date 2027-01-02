@@ -1,0 +1,6 @@
+import cpu;
+
+func main() {
+    let name = "v";
+    println(cpu.has(name));
+}

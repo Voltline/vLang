@@ -151,7 +151,7 @@ CC := $(shell \
   else echo clang; fi)
 RT_CFLAGS = -O2 -std=c11 -Wall -Wextra -I$(RUNTIME_DIR)
 CORE_OBJS = vlang_rc.o vlang_string.o vlang_vector.o vlang_deque.o vlang_map.o
-HOSTED_OBJS = vlang_cycles.o vlang_fmt.o vlang_thread.o vlang_channel.o vlang_sync.o vlang_clock.o vlang_stdlib.o vlang_net.o vlang_os.o vlang_tls.o
+HOSTED_OBJS = vlang_cycles.o vlang_cpu.o vlang_fmt.o vlang_thread.o vlang_channel.o vlang_sync.o vlang_clock.o vlang_stdlib.o vlang_net.o vlang_os.o vlang_tls.o
 # OpenSSL 3's headers for vlang_tls.o (the tls and http modules); without them TLS reports itself unavailable
 OPENSSL_INC := $(firstword $(wildcard $(VLANG_OPENSSL_DIR)/include /opt/homebrew/opt/openssl@3/include /usr/local/opt/openssl@3/include))
 
