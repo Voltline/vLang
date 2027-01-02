@@ -70,6 +70,7 @@ struct SymbolInfo
     std::string name;                   // 对应ident节点的name
     std::vector<int> dimensions;        // 展平后的数组维度信息
     std::vector<TypeInfo> paramTypes;   // 函数参数类型信息
+    std::vector<std::string> paramNames; // 内置函数的参数名（补全和签名提示用）；其他函数的名字在 funcDef 里
     const ClassDecl* genericClass = nullptr; // 泛型 class/struct 的模板
     const ClassDecl* instanceOf = nullptr;   // 实例中注入的类名（不带类型实参时指实例本身）所属的模板
     const Func* funcDef = nullptr;      // 函数定义指针（用于闭包捕获）

@@ -294,11 +294,13 @@ static const TypeInfo i64Type = [] {
 }();
 
 static void addBuiltin(Scope& scope, const std::string& name, const std::string& llvmName,
-                       const std::vector<TypeInfo>& params, const TypeInfo& returnType)
+                       const std::vector<TypeInfo>& params, const TypeInfo& returnType,
+                       const std::vector<std::string>& paramNames = {})
 {
     SymbolInfo info(SymbolKind::Function, name);
     info.llvmName = llvmName;
     info.paramTypes = params;
+    if (paramNames.size() == params.size()) info.paramNames = paramNames;
     info.returnType = returnType;
     info.isBuiltin = true;
     scope.declare(name, info);
@@ -307,8 +309,9 @@ static void addBuiltin(Scope& scope, const std::string& name, const std::string&
 void SemanticAnalyzer::registerBuiltins()
 {
     auto declareBuiltin = [&](const std::string& name, const std::string& llvmName,
-                              const std::vector<TypeInfo>& params, const TypeInfo& returnType) {
-        addBuiltin(*rootScope, name, llvmName, params, returnType);
+                              const std::vector<TypeInfo>& params, const TypeInfo& returnType,
+                              const std::vector<std::string>& names = {}) {
+        addBuiltin(*rootScope, name, llvmName, params, returnType, names);
     };
     // 内存监测与环回收（统计值为 i64，由代码生成截断）
     declareBuiltin("memory_stats",      "vlang_memory_stats",      {}, voidType);
@@ -318,7 +321,7 @@ void SemanticAnalyzer::registerBuiltins()
     declareBuiltin("total_freed",       "vlang_total_freed",       {}, intType);
     declareBuiltin("total_collections", "vlang_total_collections", {}, intType);
     declareBuiltin("cycle_threshold",   "vlang_cycle_threshold",   {}, intType);
-    declareBuiltin("set_cycle_threshold", "vlang_set_cycle_threshold", {i64Type}, voidType);
+    declareBuiltin("set_cycle_threshold", "vlang_set_cycle_threshold", {i64Type}, voidType, {"candidates"});
     declareBuiltin("collect_cycles",    "vlang_collect_cycles",    {}, voidType);
     declareBuiltin("pause_cycles",      "vlang_pause_cycles",      {}, voidType);
     declareBuiltin("resume_cycles",     "vlang_resume_cycles",     {}, voidType);
@@ -431,14 +434,15 @@ void SemanticAnalyzer::registerBuiltins()
 void SemanticAnalyzer::importBuiltinModule(const std::string& name)
 {
     auto declareBuiltin = [&](const std::string& fnName, const std::string& llvmName,
-                              const std::vector<TypeInfo>& params, const TypeInfo& returnType) {
-        addBuiltin(*moduleScope, fnName, llvmName, params, returnType);
+                              const std::vector<TypeInfo>& params, const TypeInfo& returnType,
+                              const std::vector<std::string>& names = {}) {
+        addBuiltin(*moduleScope, fnName, llvmName, params, returnType, names);
     };
     if (name == "std") {
         declareBuiltin("std.clock_ms", "vlang_clock_ms", {}, floatType);
         declareBuiltin("std.time",     "vlang_time",     {}, i64Type);
-        declareBuiltin("std.format_time", "vlang_format_time", {i64Type, stringType}, stringType);
-        declareBuiltin("std.sleep_ms", "vlang_sleep_ms", {intType}, voidType);
+        declareBuiltin("std.format_time", "vlang_format_time", {i64Type, stringType}, stringType, {"when", "fmt"});
+        declareBuiltin("std.sleep_ms", "vlang_sleep_ms", {intType}, voidType, {"ms"});
         {
             // std.after(ms)：ms 毫秒后收到一个 true 的 channel，用于 select 的超时分支
             TypeInfo boolType{ SymbolKind::Int, {}, 0 };
@@ -446,10 +450,10 @@ void SemanticAnalyzer::importBuiltinModule(const std::string& name)
             boolType.isUnsigned = true;
             TypeInfo timerChannel{ SymbolKind::Channel, {} };
             timerChannel.typeParams.push_back(boolType);
-            declareBuiltin("std.after", "vlang_after", {i64Type}, timerChannel);
+            declareBuiltin("std.after", "vlang_after", {i64Type}, timerChannel, {"ms"});
         }
         declareBuiltin("std.rand",     "vlang_rand",     {},        intType);
-        declareBuiltin("std.srand",    "vlang_srand",    {intType}, voidType);
+        declareBuiltin("std.srand",    "vlang_srand",    {intType}, voidType, {"seed"});
         declareBuiltin("std.thread_allocs",   "vlang_thread_allocs",   {}, i64Type);
         declareBuiltin("std.thread_frees",    "vlang_thread_frees",    {}, i64Type);
         declareBuiltin("std.thread_retains",  "vlang_thread_retains",  {}, i64Type);
@@ -461,22 +465,22 @@ void SemanticAnalyzer::importBuiltinModule(const std::string& name)
         {
             // std.parallel_for(lo, hi, grain) func(a: int, b: int) { ... }：[lo, hi) 按 grain 切成块并行执行
             TypeInfo body = makeFuncType(voidType, { intType, intType });
-            declareBuiltin("std.parallel_for", "vlang_parallel_for", {intType, intType, intType, body}, voidType);
+            declareBuiltin("std.parallel_for", "vlang_parallel_for", {intType, intType, intType, body}, voidType, {"lo", "hi", "grain", "body"});
             // parallel_chunks / parallel_reduce 是内建源码里的泛型函数
             if (SymbolInfo* f = moduleScope->lookup("__parallel_chunks")) moduleScope->alias("std.parallel_chunks", f);
             if (SymbolInfo* f = moduleScope->lookup("__parallel_reduce")) moduleScope->alias("std.parallel_reduce", f);
         }
     } else if (name == "net") {
-        declareBuiltin("net.tcp_listen",  "vlang_net_tcp_listen",  {intType},               intType);
-        declareBuiltin("net.tcp_accept",  "vlang_net_tcp_accept",  {intType},               intType);
-        declareBuiltin("net.tcp_connect", "vlang_net_tcp_connect", {stringType, intType},    intType);
-        declareBuiltin("net.tcp_send",    "vlang_net_tcp_send",    {intType, stringType},    intType);
-        declareBuiltin("net.tcp_recv",    "vlang_net_tcp_recv",    {intType, intType},       stringType);
-        declareBuiltin("net.close",       "vlang_net_close",       {intType},               voidType);
+        declareBuiltin("net.tcp_listen",  "vlang_net_tcp_listen",  {intType},               intType, {"port"});
+        declareBuiltin("net.tcp_accept",  "vlang_net_tcp_accept",  {intType},               intType, {"fd"});
+        declareBuiltin("net.tcp_connect", "vlang_net_tcp_connect", {stringType, intType},    intType, {"host", "port"});
+        declareBuiltin("net.tcp_send",    "vlang_net_tcp_send",    {intType, stringType},    intType, {"fd", "data"});
+        declareBuiltin("net.tcp_recv",    "vlang_net_tcp_recv",    {intType, intType},       stringType, {"fd", "max"});
+        declareBuiltin("net.close",       "vlang_net_close",       {intType},               voidType, {"fd"});
         declareBuiltin("net.udp_socket",  "vlang_net_udp_socket",  {},                      intType);
-        declareBuiltin("net.udp_bind",    "vlang_net_udp_bind",    {intType, intType},       intType);
-        declareBuiltin("net.udp_sendto",  "vlang_net_udp_sendto",  {intType, stringType, intType, stringType}, intType);
-        declareBuiltin("net.udp_recvfrom","vlang_net_udp_recvfrom",{intType, intType},       stringType);
+        declareBuiltin("net.udp_bind",    "vlang_net_udp_bind",    {intType, intType},       intType, {"fd", "port"});
+        declareBuiltin("net.udp_sendto",  "vlang_net_udp_sendto",  {intType, stringType, intType, stringType}, intType, {"fd", "host", "port", "data"});
+        declareBuiltin("net.udp_recvfrom","vlang_net_udp_recvfrom",{intType, intType},       stringType, {"fd", "max"});
     }
 }
 
