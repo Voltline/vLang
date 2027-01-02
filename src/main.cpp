@@ -1057,6 +1057,8 @@ int main(int argc, const char* argv[])
         if (resolvedTriple.rfind("riscv64", 0) == 0) {
             llcArgs.push_back("-march=rv64imafdc");
             llcArgs.push_back("-mabi=lp64d");
+        } else {
+            llcArgs.push_back("-mno-outline-atomics"); // As llc: inline atomics, no __aarch64_* helpers
         }
         if (!optLevel.empty()) llcArgs.push_back(optLevel);
         llcArgs.push_back("-x");
