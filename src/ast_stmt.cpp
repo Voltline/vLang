@@ -40,7 +40,7 @@ llvm::Value* DeclareStmt::codeGen(CodeGenContext& ctx) const
     if (expr) {
         init = emitConvertedValue(*this, expr.get(), type, ctx);
         if (!init) return nullptr;
-        init = takeOwned(init, type, ctx);
+        init = takeOwnedFrom(expr.get(), init, type, ctx);
     }
     llvm::AllocaInst* alloca = createEntryAlloca(ctx, valueType, name->ident);
     if (init) ctx.builder.CreateStore(init, alloca);
@@ -102,8 +102,9 @@ llvm::Value* AssignStmt::codeGen(CodeGenContext& ctx) const
                                  type, evaluateExprType(expr.get()), ctx);
             if (!val) return nullptr;
         }
-        val = convertValue(*this, compoundOp.empty() && !toCFunc ? expr.get() : nullptr, val, type, ctx);
-        return takeOwned(val, type, ctx);
+        const Expr* source = compoundOp.empty() && !toCFunc ? expr.get() : nullptr;
+        val = convertValue(*this, source, val, type, ctx);
+        return source ? takeOwnedFrom(source, val, type, ctx) : takeOwned(val, type, ctx);
     };
 
     // 字符串 +=：把旧值交给 vlang_string_append，唯一持有时原地追加
@@ -861,7 +862,7 @@ llvm::Value* SelectStmt::codeGen(CodeGenContext& ctx) const
         if (c.kind == SelectCaseKind::Send) {
             llvm::Value* val = emitConvertedValue(*this, c.sendValue.get(), elem, ctx);
             if (!val) return nullptr;
-            val = takeOwned(val, elem, ctx);
+            val = takeOwnedFrom(c.sendValue.get(), val, elem, ctx);
             b.CreateStore(val, buffers[i]);
             bindVariable(buffers[i], elem, ctx); // 未发送的值随作用域释放
         }

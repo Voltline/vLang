@@ -928,6 +928,7 @@ struct IdentExpr: public Expr
     std::string ident;
     TypeInfo type;
     SymbolInfo* symbol = nullptr; // 语义分析时绑定的符号（按出现位置解析，不受后续同名声明影响）
+    bool lastUse = false;         // 局部变量在这里最后一次使用：交出所有权时可以直接移走，不做计数增减
     IdentExpr(const std::string& ident, TypeInfo type = TypeInfo());
 
     void print(int indent = 0) const override;

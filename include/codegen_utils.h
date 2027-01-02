@@ -254,6 +254,8 @@ void emitLeaveFunction(CodeGenContext& ctx, bool hasValue);
 void emitDefers(CodeGenContext& ctx);
 // 若 expr 是本函数拥有的局部变量，则把它移出（变量置空）；返回是否成功。存在 defer 时不移动
 bool moveLocal(const Expr* expr, llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx);
+// 取得 expr 的值 val 的所有权：expr 是最后一次使用的局部变量时直接移走，否则 takeOwned
+llvm::Value* takeOwnedFrom(const Expr* expr, llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx);
 
 // ===== 字符串 =====
 llvm::Value* stringLen(llvm::Value* str, CodeGenContext& ctx);

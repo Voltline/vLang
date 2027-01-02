@@ -1,0 +1,94 @@
+// 延迟分布：像一帧一帧处理请求的程序，每一帧建一批短命对象、更新一个长期缓存、
+// 拆一些成环的结构（只有环回收器能收回）。报告每帧用时的分位数，单位微秒。
+// 计数没有回收停顿，这里的最大值主要来自环回收器和分配器；跑多少帧由第一个参数决定。
+import os;
+import sys;
+
+class Node {
+    let id: int;
+    let next: Node;
+    let label: string;
+}
+
+class Ring {
+    let head: Node;
+}
+
+func make_ring(n: int, base: int) -> Ring {
+    let r = new Ring();
+    let first = new Node();
+    first.id = base;
+    let prev = first;
+    for (let i = 1; i < n; i += 1) {
+        let node = new Node();
+        node.id = base + i;
+        node.label = f"n{i}";
+        prev.next = node;
+        prev = node;
+    }
+    prev.next = first; // 成环：计数归不了零
+    r.head = first;
+    return r;
+}
+
+func frame(cache: map<string, vector<int>>, f: int) -> int {
+    let sum = 0;
+    // 短命对象：一批字符串和小容器
+    let batch: vector<string> = [];
+    for (let i = 0; i < 200; i += 1) {
+        let s = f"req-{f}-{i}";
+        batch.push(s);
+    }
+    for s in batch { sum += s.len(); }
+    // 长期缓存：换掉其中一项
+    let key = f"k{f % 512}";
+    let v: vector<int> = [];
+    for (let i = 0; i < 16; i += 1) { v.push(f + i); }
+    cache[key] = v;
+    // 每帧丢下一个 32 个节点的环
+    let r = make_ring(32, f);
+    sum += r.head.next.id;
+    return sum;
+}
+
+func main() {
+    let args = os.args();
+    let frames = 20000;
+    if (args.len() > 1) {
+        let n, err = parse_int(args[1]);
+        if (err == nil && n > 0) { frames = int(n); }
+    }
+    let cache: map<string, vector<int>>;
+    let times: vector<i64> = [];
+    let total = 0;
+    for (let f = 0; f < frames; f += 1) {
+        let t0 = sys.monotonic_ns();
+        total += frame(cache, f);
+        times.push(sys.monotonic_ns() - t0);
+    }
+    // 插入排序对两万个数太慢：按 1 微秒一格计数
+    let buckets: vector<int> = [];
+    buckets.resize(100001, 0);
+    let worst: i64 = 0;
+    let sum: i64 = 0;
+    for t in times {
+        let us = t / 1000;
+        if (us > worst) { worst = us; }
+        sum += us;
+        if (us > 100000) { us = 100000; }
+        buckets[int(us)] += 1;
+    }
+    // 分位数：千分之 500、900、990、999
+    let marks = [500, 900, 990, 999];
+    let names = ["p50", "p90", "p99", "p99.9"];
+    let out = f"frames {frames} mean_us {sum / i64(frames)}";
+    for (let k = 0; k < 4; k += 1) {
+        let need = frames * marks[k] / 1000;
+        let seen = 0;
+        let at = 0;
+        while (at < buckets.len() && seen < need) { seen += buckets[at]; at += 1; }
+        out += f" {names[k]}_us {at - 1}";
+    }
+    out += f" max_us {worst} check {total % 1000}";
+    println(out);
+}

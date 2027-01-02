@@ -262,6 +262,7 @@ void SemanticAnalyzer::analyze(Program& program)
     for (auto* module : modules) analyzeModule(*module);
     analyzeInstances();
     resolveIndirectCaptures();
+    markLastUses();
     for (const auto& use : functionUses) {
         if (!use.function->captures.empty()) {
             reportError(*use.node, "嵌套函数 " + use.function->name->ident + " 按引用使用了外层变量 "
@@ -1758,6 +1759,38 @@ void SemanticAnalyzer::declareVariable(const ASTNode& node, const std::string& n
     info.declCol = node.column;
     info.declEndCol = node.endColumn > 0 ? node.endColumn : node.column;
     declareSymbol(name, info);
+    recordLocalDecl(name);
+}
+
+void SemanticAnalyzer::recordLocalDecl(const std::string& name)
+{
+    if (captureFrames.empty()) return; // 全局变量
+    if (SymbolInfo* symbol = currentScope->lookupLocal(name)) localDecls[symbol] = { useLoopDepth, captureFrames.size() };
+}
+
+// 一次引用可以移走变量，需要同时满足：
+// - 它是源码里对这个变量的最后一次引用，而且和声明在同一层函数、同一层循环里：
+//   执行到它之后，控制流只会往后走，后面不再有人读这个变量；
+// - 它所在的语句，以及包住它的语句（if 条件、match 的对象、for-in 的容器）里没有别的引用：
+//   求值顺序不影响结果，也没有借用自这个变量、活得比这次引用更久的值；
+// - 变量没有被取地址，也没有被嵌套函数、匿名函数或 spawn 捕获。
+// 代码生成还要再看一遍：交出所有权的位置、类型不需要转换、作用域里没有 defer
+void SemanticAnalyzer::markLastUses()
+{
+    for (auto& [symbol, uses] : localUses) {
+        auto decl = localDecls.find(symbol);
+        if (decl == localDecls.end() || uses.empty()) continue;
+        if (symbol->escapes || capturedFrom.count(symbol)) continue;
+        const VarUse& last = uses.back();
+        if (last.loopDepth != decl->second.loopDepth || last.frameDepth != decl->second.frameDepth) continue;
+        bool shared = false;
+        for (size_t i = 0; i + 1 < uses.size() && !shared; ++i) {
+            const int stmt = uses[i].openStmts.empty() ? -1 : uses[i].openStmts.back();
+            shared = uses[i].ident == last.ident
+                || std::find(last.openStmts.begin(), last.openStmts.end(), stmt) != last.openStmts.end();
+        }
+        if (!shared) last.ident->lastUse = true;
+    }
 }
 
 void SemanticAnalyzer::declareParams(const ParamList* params)
@@ -2261,6 +2294,9 @@ static TypeInfo channelElemType(const TypeInfo& channel)
 void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
 {
     stmt.scope = currentScope;
+    struct CloseStmt { std::vector<int>& open; ~CloseStmt() { open.pop_back(); } };
+    openStmts.push_back(++stmtCounter);
+    CloseStmt closeStmt{ openStmts };
     if (auto decl = dynamic_cast<DeclareStmt*>(&stmt)) {
         // 先分析初值再声明：初值中的同名变量指向外层
         TypeInfo& type = decl->name->type;
@@ -2360,22 +2396,26 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
             exitScope();
         }
     } else if (auto whileStmt = dynamic_cast<WhileStmt*>(&stmt)) {
+        useLoopDepth++;
         analyzeBoolExpr(*whileStmt->condition);
         checkScalarCondition(*whileStmt->condition);
         whileStmt->loopBodyScope = enterScope();
         loopDepth++;
         analyzeStmts(whileStmt->loop_body.get());
         loopDepth--;
+        useLoopDepth--;
         exitScope();
     } else if (auto forStmt = dynamic_cast<ForStmt*>(&stmt)) {
         forStmt->loopBodyScope = enterScope();
         if (forStmt->init) analyzeStmt(*forStmt->init);
+        useLoopDepth++;
         analyzeBoolExpr(*forStmt->condition);
         checkScalarCondition(*forStmt->condition);
         if (forStmt->step) analyzeStmt(*forStmt->step);
         loopDepth++;
         analyzeStmts(forStmt->loop_body.get());
         loopDepth--;
+        useLoopDepth--;
         exitScope();
     } else if (auto funcDefStmt = dynamic_cast<Func*>(&stmt)) {
         const std::string& funcName = funcDefStmt->name->ident;
@@ -2468,10 +2508,12 @@ void SemanticAnalyzer::analyzeForIn(ForInStmt& stmt)
     stmt.elemType.isConst = false;
     stmt.elemType.isReadonly = false;
     stmt.loopBodyScope = enterScope();
+    useLoopDepth++; // 循环变量每一轮都是新的值
     declareVariable(stmt, stmt.valName, stmt.elemType);
     loopDepth++;
     analyzeStmts(stmt.body.get());
     loopDepth--;
+    useLoopDepth--;
     exitScope();
 }
 
@@ -2647,6 +2689,7 @@ void SemanticAnalyzer::analyzeMultiDeclare(MultiDeclareStmt& stmt)
             varType.isConst = false;
             varType.isReadonly = false;
             declareSymbol(name, SymbolInfo{ name, varType });
+            recordLocalDecl(name);
             anyNew = true;
         } else if (existing) {
             const TypeInfo type = typeInfoFromSymbol(existing);
@@ -2922,6 +2965,9 @@ void SemanticAnalyzer::analyzeIdent(IdentExpr& ident)
         }
         addCapture(captureFrames, ident.symbol, declScope);
         if (!parallelFrames.empty() && outsideParallel(declScope)) parallelFrames.back().uses[ident.symbol].first++;
+        if (localDecls.count(ident.symbol)) {
+            localUses[ident.symbol].push_back({ &ident, useLoopDepth, captureFrames.size(), openStmts });
+        }
     }
 }
 

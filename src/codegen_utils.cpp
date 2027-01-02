@@ -2845,6 +2845,16 @@ bool moveLocal(const Expr* expr, llvm::Value* val, const TypeInfo& type, CodeGen
     return false;
 }
 
+llvm::Value* takeOwnedFrom(const Expr* expr, llvm::Value* val, const TypeInfo& type, CodeGenContext& ctx)
+{
+    // 局部变量最后一次使用（语义分析标出）、不需要转换类型时，把变量里的引用直接交出去
+    auto* ident = dynamic_cast<const IdentExpr*>(expr);
+    if (ident && ident->lastUse && sameType(evaluateExprType(ident), type) && moveLocal(ident, val, type, ctx)) {
+        return val;
+    }
+    return takeOwned(val, type, ctx);
+}
+
 void emitLeaveFunction(CodeGenContext& ctx, bool hasValue)
 {
     (void)hasValue;

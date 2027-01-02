@@ -75,6 +75,17 @@ private:
     std::vector<CallSite> callSites;
     std::vector<FunctionUse> functionUses;
     std::unordered_map<SymbolInfo*, Scope*> capturedFrom; // 被捕获符号的声明作用域
+    // 局部变量的最后一次使用：记下声明和每次引用所在的循环层数、函数层数和外层语句，
+    // 全部分析完（捕获与取地址都已确定）后，标出可以直接移走的那一次引用
+    struct VarDecl { int loopDepth; size_t frameDepth; };
+    struct VarUse { IdentExpr* ident; int loopDepth; size_t frameDepth; std::vector<int> openStmts; };
+    std::unordered_map<SymbolInfo*, VarDecl> localDecls;
+    std::unordered_map<SymbolInfo*, std::vector<VarUse>> localUses;
+    std::vector<int> openStmts; // 正在分析的语句（由外到内）的编号
+    int stmtCounter = 0;
+    int useLoopDepth = 0;       // 循环层数：和 loopDepth 不同，条件、步进也算在循环里，函数体不清零
+    void recordLocalDecl(const std::string& name);
+    void markLastUses();
     std::unordered_map<std::string, ClassDecl*> classDecls; // 已注册的类声明
     std::unordered_map<std::string, InterfaceDecl*> interfaceDecls; // 接口唯一名称 → 声明
     // 类型参数的约束：T: Shape 要求类型实参实现接口 Shape
