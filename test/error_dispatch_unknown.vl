@@ -1,0 +1,3 @@
+@dispatch("avx9")
+func f() {}
+func main() {}

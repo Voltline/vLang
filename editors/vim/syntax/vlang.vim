@@ -10,7 +10,7 @@ set cpo&vim
 
 syn keyword vlangConditional  if else select match case default
 syn keyword vlangRepeat       while for in
-syn keyword vlangStatement    break continue return defer try spawn delete
+syn keyword vlangStatement    break continue return defer try spawn async await delete
 syn keyword vlangKeyword      func let import extern export extends implements override operator new weak asm unsafe
 syn keyword vlangStorage      pub const readonly
 syn keyword vlangStructure    class struct union enum interface nextgroup=vlangTypeName skipwhite

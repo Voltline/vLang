@@ -116,6 +116,7 @@ ident {letter}({letter}|[0-9])*
 "@section"  { updateLocationAndColumn(); return AT_SECTION; }
 "@link_name" { updateLocationAndColumn(); return AT_LINK_NAME; }
 "@target_feature" { updateLocationAndColumn(); return AT_TARGET_FEATURE; }
+"@dispatch" { updateLocationAndColumn(); return AT_DISPATCH; }
 "class"     { updateLocationAndColumn(); return CLASS; }
 "struct"    { updateLocationAndColumn(); return STRUCT_KW; }
 "union"     { updateLocationAndColumn(); return UNION_KW; }
@@ -187,6 +188,8 @@ ident {letter}({letter}|[0-9])*
 "pub"       { updateLocationAndColumn(); return PUB; }
 "asm"       { updateLocationAndColumn(); return ASM_KW; }
 "spawn"/[ \t]*("("|"->") { updateLocationAndColumn(); usesPrelude = true; return SPAWN; }
+"async"/[ \t\r\n]*("func"|"{"|"("|"->") { updateLocationAndColumn(); usesPrelude = true; return ASYNC; }
+"await"     { updateLocationAndColumn(); usesPrelude = true; return AWAIT; }
 "spawn"     { updateLocationAndColumn(); return SPAWN; }
 "job"/[ \t\r\n]*"{" { updateLocationAndColumn(); usesPrelude = true; return JOB_BLOCK; }
 "defer"     { updateLocationAndColumn(); return DEFER; }

@@ -1,0 +1,6 @@
+func main() {
+    let v = vector<int>();
+    for (i, m) in v {
+        println(i);
+    }
+}

@@ -1,0 +1,6 @@
+import arch.rvv;
+func main() {
+    @if (arch != "riscv64") {
+        let v = rvv.slide_down_u32(simd<u32, 4>.splat(0), 1);
+    }
+}

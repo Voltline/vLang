@@ -1,0 +1,33 @@
+func axpy(a: f32, x: span<readonly f32>, y: span<f32>) {
+    for (i, m) in simd<f32, 8>.steps(x.len()) {
+        let v = simd<f32, 8>.load(x, i, m) * a + simd<f32, 8>.load(y, i, m);
+        v.store(y, i, m);
+    }
+}
+
+func dot(x: span<readonly f32>, y: span<readonly f32>) -> f32 {
+    let acc = simd<f32, 8>.splat(0.0);
+    for (i, m) in simd<f32, 8>.steps(x.len()) {
+        acc = acc + simd<f32, 8>.load(x, i, m) * simd<f32, 8>.load(y, i, m);
+    }
+    return acc.sum();
+}
+
+func main() {
+    for n in [0, 1, 7, 8, 9, 20] {
+        let x = vector<f32>();
+        let y = vector<f32>();
+        for (let k = 0; k < n; k += 1) { x.push(k); y.push(1); }
+        axpy(2.0, x.span(), y.span());
+        let s: f32 = 0.0;
+        for v in y { s += v; }
+        let rounds = 0;
+        let last = -1;
+        for (i, m) in simd<i32, 8>.steps(n) {
+            rounds += 1;
+            last = m.count();
+            if (i > 100) { break; }
+        }
+        println(n, s, dot(x.span(), x.span()), rounds, last);
+    }
+}

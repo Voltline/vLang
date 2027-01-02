@@ -478,7 +478,7 @@ std::string analysisBundle(const std::string& path, const std::vector<fs::path>&
 const char* const kKeywords[] = { "func", "let", "const", "readonly", "pub", "import", "class", "struct", "union", "enum",
                                   "interface", "extends", "implements", "operator", "override", "if", "else", "while",
                                   "for", "in", "match", "case", "default", "select", "return", "break", "continue",
-                                  "defer", "try", "spawn", "new", "delete", "weak", "this", "super", "nil", "true",
+                                  "defer", "try", "spawn", "async", "await", "new", "delete", "weak", "this", "super", "nil", "true",
                                   "false", "unsafe", "extern", "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32",
                                   "u64", "isize", "usize", "bool", "byte", "float", "f32", "f64", "string", "void",
                                   "vector", "map", "deque", "queue", "channel", "span", "simd", "println", "print", "eprintln" };

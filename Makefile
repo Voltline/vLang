@@ -52,7 +52,7 @@ test: all
 	PATH="$(shell $(LLVM_CONFIG) --bindir):$$PATH" ./test.sh
 
 # AST 拆分后的目标文件
-AST_OBJS = codegen_utils.o debuginfo.o testrunner.o incremental.o lsp.o ast_node.o ast_class.o ast_func.o ast_stmt.o ast_expr.o ast_string.o ast_reflect.o ast_spawn.o simd.o
+AST_OBJS = codegen_utils.o debuginfo.o testrunner.o incremental.o lsp.o ast_node.o ast_class.o ast_func.o ast_stmt.o ast_expr.o ast_string.o ast_reflect.o ast_spawn.o simd.o arch_modules.o
 # 每个目标都依赖全部头文件：结构体布局变化时必须全部重编（例如 SemanticAnalyzer 在 main.cpp 中构造）
 AST_HEADERS = $(wildcard $(INCDIR)/*.h)
 
@@ -127,6 +127,9 @@ ast_spawn.o: $(SRCDIR)/ast_spawn.cpp $(AST_HEADERS)
 
 simd.o: $(SRCDIR)/simd.cpp $(AST_HEADERS)
 	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/simd.cpp
+
+arch_modules.o: $(SRCDIR)/arch_modules.cpp $(AST_HEADERS)
+	$(CXX) $(CXXFLAGS) -c $(SRCDIR)/arch_modules.cpp
 
 # 其他模块编译
 symbol.o: $(SRCDIR)/symbol.cpp $(AST_HEADERS) $(INCDIR)/symbol.h

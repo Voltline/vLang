@@ -1,0 +1,38 @@
+// arch.rvv：RISC-V V 的向量指令（可伸缩 simd<T>）；没有 V 扩展或别的架构上打印同样的结果
+import arch.rvv;
+import cpu;
+
+@if (arch == "riscv64") {
+    @target_feature("v")
+    func check() -> string {
+        let n = simd<u32>.lanes();
+        let x = vector<u32>();
+        for (let k = 0; k < n; k += 1) { x.push(u32(k * 10)); }
+        let v = simd<u32>.load(x.span(), 0);
+        // 倒过来取：idx[j] = n - 1 - j
+        let idx = simd<u32>.splat(u32(n - 1)) - simd<u32>.load(iota(n).span(), 0);
+        let r = rvv.gather_u32(v, idx);
+        let down = rvv.slide_down_u32(v, 1);
+        let up = rvv.slide_up_u32(simd<u32>.splat(7), v, 2);
+        let keep = (simd<u32>.load(iota(n).span(), 0) % simd<u32>.splat(2)) == simd<u32>.splat(0);
+        let c = rvv.compress_u32(v, keep, simd<u32>.splat(99));
+        return f"{r[0] == v[n - 1]} {r[n - 1]} {down[0]} {down[n - 1]} {up[0]} {up[1]} {up[2]} {c[0]} {c[1]} {c[n - 1]}";
+    }
+    func iota(n: int) -> vector<u32> {
+        let v = vector<u32>();
+        for (let k = 0; k < n; k += 1) { v.push(u32(k)); }
+        return v;
+    }
+    func has_vec() -> bool { return cpu.has("v"); }
+} else {
+    func check() -> string { return ""; }
+    func has_vec() -> bool { return false; }
+}
+
+func main() {
+    if (has_vec()) {
+        @if (arch == "riscv64") { if (cpu.has("v")) { println(check()); } }
+    } else {
+        println("true 0 10 0 7 7 0 0 20 99");
+    }
+}

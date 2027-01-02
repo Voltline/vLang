@@ -1,0 +1,5 @@
+async func f() -> int {
+    let x = 3;
+    return await x;
+}
+func main() {}

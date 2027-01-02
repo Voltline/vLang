@@ -4,6 +4,8 @@
 #include "errorReporter.h"
 #include <llvm/IR/Type.h>
 #include <llvm/IR/DerivedTypes.h>
+#include <llvm/IR/MDBuilder.h>
+#include <llvm/Transforms/Utils/Cloning.h>
 #include <algorithm>
 
 // ===== 函数节点 =====
@@ -87,14 +89,78 @@ llvm::Value* Func::codeGen(CodeGenContext& ctx) const
         }
         stmts->codeGen(ctx);
         emitReturn(*this, return_value.get(), ctx);
-    }, this, name->ident);
+    }, this, name->ident, isAsync);
 
     // 恢复捕获符号在外层函数中的地址
     for (size_t i = 0; i < captures.size(); ++i) {
         captures[i]->addr = outer[i].first;
         captures[i]->owner = outer[i].second;
     }
+    if (!dispatchVariants.empty()) emitDispatch(function, ctx);
     return function;
+}
+
+// @dispatch：函数体移到 <名字>.base，再按每种扩展克隆一份（只改 target-features，后端按它选指令）；
+// 原来的函数变成分派函数：第一次调用时按 cpu.has 的先后选定一份，之后直接跳转
+void Func::emitDispatch(llvm::Function* function, CodeGenContext& ctx) const
+{
+    auto& b = ctx.builder;
+    const std::string name = function->getName().str();
+    llvm::Function* base = llvm::Function::Create(function->getFunctionType(), llvm::Function::InternalLinkage,
+                                                  name + ".base", ctx.module);
+    base->copyAttributesFrom(function);
+    base->splice(base->begin(), function);
+    for (unsigned i = 0; i < function->arg_size(); ++i) {
+        base->getArg(i)->takeName(function->getArg(i));
+        function->getArg(i)->replaceAllUsesWith(base->getArg(i));
+    }
+    if (llvm::DISubprogram* sp = function->getSubprogram()) {
+        base->setSubprogram(sp);
+        function->setSubprogram(nullptr);
+    }
+    std::vector<std::pair<const CpuFeature*, llvm::Function*>> variants;
+    for (const auto& feature : dispatchVariants) {
+        llvm::ValueToValueMapTy map;
+        llvm::Function* copy = llvm::CloneFunction(base, map);
+        copy->setName(name + "." + feature);
+        copy->addFnAttr("target-features", llvmTargetFeatures({ feature }));
+        variants.emplace_back(findCpuFeature(feature), copy);
+    }
+
+    auto* slot = new llvm::GlobalVariable(ctx.module, b.getPtrTy(), false, llvm::GlobalValue::InternalLinkage,
+                                          llvm::ConstantPointerNull::get(b.getPtrTy()), name + ".chosen");
+    const llvm::IRBuilderBase::InsertPointGuard keep(b);
+    const llvm::DebugLoc noLoc;
+    b.SetCurrentDebugLocation(noLoc);
+    auto* entry = llvm::BasicBlock::Create(ctx.context, "entry", function);
+    auto* choose = llvm::BasicBlock::Create(ctx.context, "choose", function);
+    auto* call = llvm::BasicBlock::Create(ctx.context, "call", function);
+    b.SetInsertPoint(entry);
+    auto* chosen = b.CreateAlignedLoad(b.getPtrTy(), slot, llvm::Align(8), "chosen");
+    chosen->setAtomic(llvm::AtomicOrdering::Monotonic);
+    b.CreateCondBr(b.CreateIsNull(chosen), choose, call, llvm::MDBuilder(ctx.context).createBranchWeights(1, 1 << 10));
+
+    b.SetInsertPoint(choose);
+    llvm::FunctionCallee has = runtimeFn(ctx, "vlang_cpu_has", b.getInt32Ty(), { b.getInt32Ty() });
+    llvm::Value* pick = base;
+    for (auto it = variants.rbegin(); it != variants.rend(); ++it) {
+        llvm::Value* yes = b.CreateIsNotNull(b.CreateCall(has, { b.getInt32(static_cast<uint32_t>(it->first->id)) }));
+        pick = b.CreateSelect(yes, it->second, pick);
+    }
+    b.CreateAlignedStore(pick, slot, llvm::Align(8))->setAtomic(llvm::AtomicOrdering::Monotonic);
+    b.CreateBr(call);
+
+    b.SetInsertPoint(call);
+    auto* target = b.CreatePHI(b.getPtrTy(), 2, "target");
+    target->addIncoming(chosen, entry);
+    target->addIncoming(pick, choose);
+    std::vector<llvm::Value*> args;
+    for (auto& arg : function->args()) args.push_back(&arg);
+    auto* result = b.CreateCall(function->getFunctionType(), target, args);
+    result->setTailCall();
+    result->setAttributes(base->getAttributes());
+    if (function->getReturnType()->isVoidTy()) b.CreateRetVoid();
+    else b.CreateRet(result);
 }
 
 // ===== 表达式语句节点 =====

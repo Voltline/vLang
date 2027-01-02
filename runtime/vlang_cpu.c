@@ -83,6 +83,14 @@ int32_t vlang_cpu_has(int32_t id)
     return (int32_t)((__atomic_load_n(&cpu_bits, __ATOMIC_RELAXED) >> id) & 1);
 }
 
+/* async：恢复一个挂起的协程。帧按 LLVM 的 switch 协程布局，开头是恢复函数的地址
+ * （与 C++ 的 coroutine_handle::resume 相同） */
+void vlang_coro_resume(int64_t frame)
+{
+    void** f = (void**)(intptr_t)frame;
+    ((void (*)(void*))f[0])(f);
+}
+
 int32_t vlang_cpu_vector_bytes(void)
 {
     if (!__atomic_load_n(&cpu_ready, __ATOMIC_ACQUIRE)) detect();

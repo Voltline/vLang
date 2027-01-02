@@ -1,0 +1,5 @@
+func main() {
+    for (i, m) in simd<f32, 4>.steps(10) {
+        i = 3;
+    }
+}

@@ -113,7 +113,8 @@ extern std::map<const llvm::GlobalValue*, int> globalOwners;
 int nextFileCounter(const std::string& kind, int fileId);
 
 void emitFunctionBody(CodeGenContext& ctx, llvm::Function* function, const TypeInfo& returnType,
-                      const std::function<void()>& body, const ASTNode* origin = nullptr, const std::string& name = "");
+                      const std::function<void()>& body, const ASTNode* origin = nullptr, const std::string& name = "",
+                      bool coroutine = false);
 // 返回类型对应的 LLVM 类型；void 为 LLVM void
 llvm::Type* returnLLVMType(const TypeInfo& type, CodeGenContext& ctx);
 
@@ -166,6 +167,13 @@ std::string cpuFeatureNames();                           // 当前架构可用�
 // 加上隐含的扩展和目标架构总有的扩展（AArch64 的 neon）
 std::set<std::string> cpuFeatureClosure(const std::vector<std::string>& names);
 bool cpuFeaturesAllowScalable(const std::set<std::string>& features);
+
+// ===== arch.neon、arch.rvv（src/arch_modules.cpp） =====
+const char* archModuleArch(const std::string& module); // 模块所属的架构；不是这种模块时为空
+void forEachArchFn(const std::string& module, const std::function<void(const std::string& name, const std::string& llvmName,
+                                                                       const std::vector<TypeInfo>& params, const TypeInfo& result,
+                                                                       const std::string& feature)>& visit);
+llvm::Function* archWrapper(const std::string& llvmName, CodeGenContext& ctx); // 不是 arch 函数时为空
 std::string llvmTargetFeatures(const std::vector<std::string>& names);
 // 标了 @target_feature 的函数把局部变量提升为寄存器值：后端（比如 LLVM 18 的 SVE）不一定能把可伸缩掩码存进栈槽
 void promoteFeatureLocals(llvm::Module& module);
@@ -176,6 +184,9 @@ llvm::Value* emitSimdCompare(const ASTNode& node, const std::string& op, llvm::V
 llvm::Value* emitSimdUnary(const ASTNode& node, char op, llvm::Value* value, const TypeInfo& type, CodeGenContext& ctx);
 llvm::Value* emitSimdLane(const ASTNode& node, llvm::Value* vec, const TypeInfo& type, const Expr* index, CodeGenContext& ctx);
 llvm::Value* emitSimdMethod(const MethodCallExpr& call, const TypeInfo& type, CodeGenContext& ctx);
+// for (i, m) in simd<T>.steps(n) 一轮的掩码与通道数（i32）：[i, n) 里最多 lanes 个；evl 时通道数是 RVV 的 vl
+void simdStep(const TypeInfo& type, llvm::Value* i, llvm::Value* n, bool evl, CodeGenContext& ctx,
+              llvm::Value*& mask, llvm::Value*& len);
 // 接口类型的值是对象引用；类（含父类）声明了 implements 才实现接口
 bool isInterfaceType(const TypeInfo& type);
 llvm::Constant* interfaceId(const std::string& iface, CodeGenContext& ctx);

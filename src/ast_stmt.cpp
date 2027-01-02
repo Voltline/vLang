@@ -337,6 +337,12 @@ void ReturnStmt::print(int indent) const
 
 llvm::Value* ReturnStmt::codeGen(CodeGenContext& ctx) const
 {
+    if (asyncFinish) {
+        // async：先交出结果，再像没有返回值一样离开（清理局部变量、释放帧）
+        if (!asyncFinish->codeGen(ctx)) return nullptr;
+        emitReturn(*this, nullptr, ctx);
+        return nullptr;
+    }
     emitReturn(*this, value.get(), ctx);
     return nullptr;
 }
@@ -517,8 +523,60 @@ static bool isPureScalarConstExpr(const Expr* expr)
     return false;
 }
 
+// for (i, m) in simd<T>.steps(n)：i 从 0 起，每轮走这一轮的通道数，直到 n
+static llvm::Value* emitSimdSteps(const ForInStmt& s, CodeGenContext& ctx)
+{
+    auto& b = ctx.builder;
+    const auto* steps = static_cast<const SimdExpr*>(s.iterable.get());
+    llvm::Value* n = steps->args->args[0]->codeGen(ctx);
+    if (!n) return nullptr;
+    n = b.CreateSExtOrTrunc(n, b.getInt64Ty());
+    n = b.CreateSelect(b.CreateICmpSLT(n, b.getInt64(0)), b.getInt64(0), n, "steps.n");
+    flushTemps(ctx);
+    llvm::Function* function = b.GetInsertBlock()->getParent();
+    auto* condBlock = llvm::BasicBlock::Create(ctx.context, "steps.cond", function);
+    auto* bodyBlock = llvm::BasicBlock::Create(ctx.context, "steps.body", function);
+    auto* afterBlock = llvm::BasicBlock::Create(ctx.context, "steps.after", function);
+    ctx.pushCleanupScope();
+    SymbolInfo* iSym = s.loopBodyScope->lookupLocal(s.valName);
+    SymbolInfo* mSym = s.loopBodyScope->lookupLocal(s.maskName);
+    llvm::Type* maskTy = llvm::VectorType::get(b.getInt1Ty(), simdCount(steps->type));
+    TypeInfo iType{ SymbolKind::Int, {}, 0 };
+    iType.intBits = 64;
+    llvm::AllocaInst* iSlot = createEntryAlloca(ctx, b.getInt64Ty(), s.valName);
+    llvm::AllocaInst* mSlot = createEntryAlloca(ctx, maskTy, s.maskName);
+    iSym->addr = iSlot;
+    mSym->addr = mSlot;
+    debugDeclareVariable(ctx, s.valName, iSlot, iType, &s);
+    llvm::AllocaInst* position = createEntryAlloca(ctx, b.getInt64Ty(), "steps.pos");
+    b.CreateStore(b.getInt64(0), position);
+    b.CreateBr(condBlock);
+
+    b.SetInsertPoint(condBlock);
+    llvm::Value* i = b.CreateLoad(b.getInt64Ty(), position, "steps.i");
+    b.CreateCondBr(b.CreateICmpSLT(i, n), bodyBlock, afterBlock);
+
+    b.SetInsertPoint(bodyBlock);
+    emitLoopBody(s.body.get(), afterBlock, condBlock, ctx, [&] {
+        llvm::Value *mask = nullptr, *len = nullptr;
+        simdStep(steps->type, i, n, s.evl, ctx, mask, len);
+        b.CreateStore(i, iSlot);
+        b.CreateStore(mask, mSlot);
+        b.CreateStore(b.CreateAdd(i, b.CreateZExt(len, b.getInt64Ty())), position);
+        ctx.simdStepLen[mSym] = len;
+        ctx.simdStepEvl[mSym] = s.evl;
+    });
+    ctx.simdStepLen.erase(mSym);
+    ctx.simdStepEvl.erase(mSym);
+
+    b.SetInsertPoint(afterBlock);
+    emitScopeCleanup(ctx);
+    return nullptr;
+}
+
 llvm::Value* ForInStmt::codeGen(CodeGenContext& ctx) const
 {
+    if (!maskName.empty()) return emitSimdSteps(*this, ctx);
     ensureContainerRuntimeDeclared(ctx);
     auto& b = ctx.builder;
     llvm::Function* function = b.GetInsertBlock()->getParent();

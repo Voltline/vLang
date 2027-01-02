@@ -125,3 +125,69 @@ llvm::Value* JobExpr::codeGen(CodeGenContext& ctx) const
     type.className = "job";
     return trackOwned(job, type, ctx);
 }
+
+// ===== await =====
+AwaitExpr::AwaitExpr(std::unique_ptr<Expr> operand) : operand(std::move(operand)) {}
+
+void AwaitExpr::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "Await" << std::endl;
+    if (operand) operand->print(indent + 2);
+    if (start) start->print(indent + 2);
+    if (taskInit) taskInit->print(indent + 2);
+}
+
+// task 放进隐藏的局部变量（随作用域释放）；调用 async 函数时先启动它（一直执行到它第一次挂起或做完）。
+// 然后 coro.save，登记恢复点：task 已经做完时不挂起；否则挂起，由 task 做完时交给本协程的执行器恢复
+llvm::Value* AwaitExpr::codeGen(CodeGenContext& ctx) const
+{
+    auto& b = ctx.builder;
+    if (!ctx.coroHandle || !scopeAt) {
+        reportError("await 只能写在 async 函数里");
+        return nullptr;
+    }
+    SymbolInfo* slotSym = scopeAt->lookup(taskVar);
+    if (!slotSym) {
+        reportError("await 的内部变量丢失：" + taskVar);
+        return nullptr;
+    }
+    const TypeInfo taskType = evaluateExprType(taskInit.get());
+    llvm::AllocaInst* slot = createEntryAlloca(ctx, b.getPtrTy(), taskVar);
+    slotSym->addr = slot;
+    llvm::Value* t = taskInit->codeGen(ctx);
+    if (!t) return nullptr;
+    b.CreateStore(takeOwned(t, taskType, ctx), slot);
+    bindVariable(slot, taskType, ctx);
+    if (start && !start->codeGen(ctx)) return nullptr;
+
+    llvm::Function* fn = b.GetInsertBlock()->getParent();
+    auto* suspendBB = llvm::BasicBlock::Create(ctx.context, "await.suspend", fn);
+    auto* readyBB = llvm::BasicBlock::Create(ctx.context, "await.ready", fn);
+    llvm::Value* save = b.CreateIntrinsic(llvm::Intrinsic::coro_save, {}, { ctx.coroHandle }, {}, "await.save");
+    llvm::Value* done = registerCall->codeGen(ctx);
+    if (!done) return nullptr;
+    if (done->getType()->isIntegerTy() && done->getType()->getIntegerBitWidth() != 1) done = b.CreateIsNotNull(done);
+    b.CreateCondBr(done, readyBB, suspendBB);
+
+    b.SetInsertPoint(suspendBB);
+    llvm::Value* s = b.CreateIntrinsic(llvm::Intrinsic::coro_suspend, {}, { save, b.getFalse() }, {}, "await.state");
+    auto* sw = b.CreateSwitch(s, ctx.coroExit, 2);
+    sw->addCase(b.getInt8(0), readyBB);
+    sw->addCase(b.getInt8(1), ctx.coroDestroy);
+
+    b.SetInsertPoint(readyBB);
+    llvm::Value* result = waitCall->codeGen(ctx);
+    if (type.isVoid) return b.getInt32(0);
+    return result;
+}
+
+void CoroFrameExpr::print(int indent) const
+{
+    std::cout << std::string(indent, ' ') << "CoroFrame" << std::endl;
+}
+
+llvm::Value* CoroFrameExpr::codeGen(CodeGenContext& ctx) const
+{
+    if (!ctx.coroHandle) return ctx.builder.getInt64(0);
+    return ctx.builder.CreatePtrToInt(ctx.coroHandle, ctx.builder.getInt64Ty(), "coro.addr");
+}

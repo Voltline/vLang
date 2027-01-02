@@ -1,0 +1,1 @@
+f 是 async 函数，只能在 async 函数或 async { ... } 里用 await

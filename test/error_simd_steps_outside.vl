@@ -1,0 +1,3 @@
+func main() {
+    let s = simd<f32, 4>.steps(10);
+}

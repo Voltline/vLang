@@ -1,0 +1,4 @@
+@dispatch("sve")
+@target_feature("sve")
+func f() {}
+func main() {}

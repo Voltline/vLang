@@ -1,0 +1,4 @@
+async func f() -> int { return 1; }
+func main() {
+    let v = f();
+}

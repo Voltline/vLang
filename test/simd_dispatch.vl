@@ -1,0 +1,28 @@
+// @dispatch：同一个函数体按每种扩展各编译一份，第一次调用时按 CPU 选定；别的架构的扩展名被忽略
+@dispatch("v")
+@dispatch("sve", "dotprod", "neon")
+@dispatch("avx2")
+func dot(x: span<readonly i32>, y: span<readonly i32>) -> i64 {
+    let s: i64 = 0;
+    for (i, m) in simd<i32, 8>.steps(x.len()) {
+        let p = simd<i32, 8>.load(x, i, m) * simd<i32, 8>.load(y, i, m);
+        s += p.sum();
+    }
+    return s;
+}
+
+@dispatch("v", "sve", "avx2")
+func count_up(n: int) {
+    if (n > 0) {
+        count_up(n - 1);            // 递归调用回到分派函数
+        print(n, "");
+    }
+}
+
+func main() {
+    let x = vector<i32>();
+    for (let k = 0; k < 21; k += 1) { x.push(k); }
+    println(dot(x.span(), x.span()), dot(x.span(), x.span()));
+    count_up(5);
+    println();
+}

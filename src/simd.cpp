@@ -488,6 +488,27 @@ static llvm::Value* toI64(const Expr* e, llvm::Value* v, CodeGenContext& ctx)
                                          ctx.builder.getInt64Ty());
 }
 
+// 读写用的掩码是 steps 循环的掩码时，这一轮的 vl（按长度读写），否则为空
+static llvm::Value* stepEvl(const Expr* mask, CodeGenContext& ctx)
+{
+    auto* id = dynamic_cast<const IdentExpr*>(mask);
+    if (auto* ref = dynamic_cast<const ExprRef*>(mask)) id = dynamic_cast<const IdentExpr*>(ref->target);
+    const SymbolInfo* sym = id ? identSymbol(id) : nullptr;
+    if (!sym) return nullptr;
+    auto it = ctx.simdStepEvl.find(sym);
+    if (it == ctx.simdStepEvl.end() || !it->second) return nullptr;
+    return ctx.simdStepLen[sym];
+}
+
+static llvm::Value* stepLen(const Expr* mask, CodeGenContext& ctx)
+{
+    auto* id = dynamic_cast<const IdentExpr*>(mask);
+    if (auto* ref = dynamic_cast<const ExprRef*>(mask)) id = dynamic_cast<const IdentExpr*>(ref->target);
+    const SymbolInfo* sym = id ? identSymbol(id) : nullptr;
+    auto it = sym ? ctx.simdStepLen.find(sym) : ctx.simdStepLen.end();
+    return it == ctx.simdStepLen.end() ? nullptr : it->second;
+}
+
 // 带掩码读写 [i, i + N)：掩码为真的通道必须在内存范围内；i + N 不超出时不做逐通道检查
 static llvm::Value* maskedMemory(const ASTNode& node, const Expr* src, const Expr* index, llvm::Value* mask,
                                  const TypeInfo& type, CodeGenContext& ctx)
@@ -536,7 +557,17 @@ llvm::Value* SimdExpr::codeGen(CodeGenContext& ctx) const
     if (op == "load" && args->args.size() == 3) {
         llvm::Value* m = arg(2)->codeGen(ctx);
         llvm::Value* p = m ? maskedMemory(*this, arg(0), arg(1), m, type, ctx) : nullptr;
-        return p ? b.CreateMaskedLoad(vecTy, p, elemAlign(type, ctx), m, llvm::Constant::getNullValue(vecTy), "simd.mload") : nullptr;
+        if (!p) return nullptr;
+        if (llvm::Value* vl = stepEvl(arg(2), ctx)) {
+            // RVV：按 vl 读（vle），不用掩码寄存器
+            llvm::Value* all = llvm::Constant::getAllOnesValue(m->getType());
+            auto* ld = llvm::cast<llvm::CallInst>(b.CreateIntrinsic(llvm::Intrinsic::vp_load, { vecTy, p->getType() }, { p, all, vl }, {}, "simd.vpload"));
+            ld->addParamAttr(0, llvm::Attribute::getWithAlignment(ctx.context, elemAlign(type, ctx)));
+            // vl 之后的通道和按掩码读一样为 0（vp.merge 取 vl 之后的 on_false）
+            return b.CreateIntrinsic(llvm::Intrinsic::vp_merge, { vecTy },
+                                     { all, ld, llvm::Constant::getNullValue(vecTy), vl }, {}, "simd.vpload0");
+        }
+        return b.CreateMaskedLoad(vecTy, p, elemAlign(type, ctx), m, llvm::Constant::getNullValue(vecTy), "simd.mload");
     }
     if (op == "load") {
         llvm::Value* p = laneMemory(*this, arg(0), arg(1), type, ctx);
@@ -613,12 +644,34 @@ TypeInfo simdMethodType(const MethodCallExpr& call, const TypeInfo& type)
     return plain(type);
 }
 
+void simdStep(const TypeInfo& type, llvm::Value* i, llvm::Value* n, bool evl, CodeGenContext& ctx,
+              llvm::Value*& mask, llvm::Value*& len)
+{
+    auto& b = ctx.builder;
+    llvm::Value* left = b.CreateSub(n, i, "steps.left");
+    llvm::Type* maskTy = llvm::VectorType::get(b.getInt1Ty(), simdCount(type));
+    if (evl) {
+        // vsetvli：这一轮的 vl；掩码只给按掩码的运算（select、归约）用，读写按 vl
+        len = b.CreateIntrinsic(llvm::Intrinsic::experimental_get_vector_length, { b.getInt64Ty() },
+                                { left, b.getInt32(static_cast<uint32_t>(-type.lanes)), b.getTrue() }, {}, "steps.vl");
+        mask = b.CreateIntrinsic(llvm::Intrinsic::get_active_lane_mask, { maskTy, b.getInt32Ty() }, { b.getInt32(0), len });
+        return;
+    }
+    llvm::Value* lanes = laneCount(type, ctx);
+    len = b.CreateTrunc(b.CreateBinaryIntrinsic(llvm::Intrinsic::umin, left, lanes), b.getInt32Ty(), "steps.len");
+    mask = b.CreateIntrinsic(llvm::Intrinsic::get_active_lane_mask, { maskTy, b.getInt64Ty() }, { i, n });
+}
+
 llvm::Value* emitSimdMethod(const MethodCallExpr& call, const TypeInfo& type, CodeGenContext& ctx)
 {
     auto& b = ctx.builder;
     const std::string& name = call.method->ident;
     const TypeInfo e = simdElemType(type);
     const auto arg = [&](size_t i) { return call.args->args[i].get(); };
+    if (name == "count") {
+        // steps 循环的掩码：这一轮的通道数已经算好
+        if (llvm::Value* len = stepLen(call.target.get(), ctx)) return len;
+    }
     llvm::Value* v = call.target->codeGen(ctx);
     if (!v) return nullptr;
     const bool flt = isFloatElem(e);
@@ -681,6 +734,12 @@ llvm::Value* emitSimdMethod(const MethodCallExpr& call, const TypeInfo& type, Co
         llvm::Value* m = arg(2)->codeGen(ctx);
         llvm::Value* p = m ? maskedMemory(call, arg(0), arg(1), m, type, ctx) : nullptr;
         if (!p) return nullptr;
+        if (llvm::Value* vl = stepEvl(arg(2), ctx)) {
+            llvm::Value* all = llvm::Constant::getAllOnesValue(m->getType());
+            auto* st = llvm::cast<llvm::CallInst>(b.CreateIntrinsic(llvm::Intrinsic::vp_store, { v->getType(), p->getType() }, { v, p, all, vl }));
+            st->addParamAttr(1, llvm::Attribute::getWithAlignment(ctx.context, elemAlign(type, ctx)));
+            return b.getInt32(0);
+        }
         b.CreateMaskedStore(v, p, elemAlign(type, ctx), m);
         return b.getInt32(0);
     }

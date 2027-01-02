@@ -330,6 +330,49 @@ func main() {
 0 9 4
 ```
 
+## 9.10 `async` 与 `await`
+
+`spawn -> T` 的函数体占着一个线程，直到做完。要等的东西很多、每一步大多在等（网络、磁盘、另一个任务），就把函数写成 `async func`：`await` 等的东西还没好时，函数**挂起**，让出线程；好了以后，在原来的执行器上接着执行。
+
+```vlang
+import std;
+
+async func fetch(id: int) -> string {
+    let t = spawn -> string { std.sleep_ms(20); return f"item{id}"; };
+    return await t;
+}
+
+async func both() -> string {
+    let a = await fetch(1);
+    let b = await fetch(2);
+    return a + "," + b;
+}
+
+func main() {
+    let t = async -> string { return await both(); };
+    println(t.wait());
+}
+```
+```text
+item1,item2
+```
+
+规则：
+
+- `await e` 只能写在 `async func` 或 `async { ... }` 的函数体里（里面的普通嵌套函数和匿名函数不算）。`e` 是 `task<T>`，或者一个 async 函数的调用；结果是 `T`。`defer` 里不能 `await`。
+- async 函数只能用 `await f(...)` 调用。它同步地开始执行，直到第一次真正挂起；要等的已经做完时 `await` 不挂起，直接得到结果。
+- 普通代码用 `async` 块进入 async 的世界：
+
+| 写法 | 结果 |
+|---|---|
+| `async { ... }` | 在默认执行器上启动，不等它 |
+| `async -> T { ... }` | 得到 `task<T>`，函数体 `return` 给出结果；可以 `wait()`、放进 `task_group`，也可以在别的 async 函数里 `await` |
+| `async(on: ex, qos: q) ...` | 在执行器 `ex` 上启动，并且之后每次恢复都交给 `ex`；两个参数都可以省略 |
+
+- 捕获规则与 `spawn -> T` 相同。async 函数的参数由函数自己持有，挂起期间也不会失效。
+- 一个 async 函数恢复时在哪个线程上，由它所在的执行器决定：默认执行器的工作线程池里，可能每次不是同一个线程；单线程的执行器（例如界面线程的事件循环，实现 `submit` 时把任务放进自己的队列）上，每次都在那个线程上。
+- 实现：async 函数编成 LLVM 的无栈协程，每次调用分配一个帧（协程状态），执行到末尾时释放。没有 `await` 的时候，代价和普通调用差不多。
+
 ## 9.7 原子类型
 
 `atomic<T>`（T 为整数或 `bool`）提供不需要加锁的读写：

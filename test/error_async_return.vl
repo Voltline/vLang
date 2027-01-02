@@ -1,0 +1,4 @@
+async func f() {
+    return 3;
+}
+func main() {}

@@ -122,7 +122,7 @@
         },
         {
           "name": "keyword.control.vlang",
-          "match": "\\b(?:if|else|select|match|case|default|while|for|in|break|continue|return|defer|try|spawn|delete)\\b"
+          "match": "\\b(?:if|else|select|match|case|default|while|for|in|break|continue|return|defer|try|spawn|async|await|delete)\\b"
         },
         {
           "name": "storage.type.function.vlang",

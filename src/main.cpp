@@ -288,11 +288,25 @@ std::unique_ptr<Program> parsePrelude()
              "    let rang: readonly condvar;\n"
              "    func ring() { this.count.lock(); this.count.set(this.count.get() + 1); this.rang.notify_all(); this.count.unlock(); }\n"
              "}\n"
+             // async：一个协程在哪个执行器上恢复；等在 task 上的协程（帧地址）
+             "class __AsyncCtx {\n"
+             "    let ex: readonly Executor;\n"
+             "    let q: readonly qos;\n"
+             "    __AsyncCtx(ex: Executor, q: qos) { this.ex = ex; this.q = q; }\n"
+             "}\n"
+             "extern \"C\" func vlang_coro_resume(frame: i64);\n"
+             "class __Waiter {\n"
+             "    let c: readonly __AsyncCtx;\n"
+             "    let frame: readonly i64;\n"
+             "    __Waiter(c: __AsyncCtx, frame: i64) { this.c = c; this.frame = frame; }\n"
+             "    func resume() { let f = this.frame; unsafe { this.c.ex.submit(job { vlang_coro_resume(f); }, this.c.q); } }\n"
+             "}\n"
              "class task<T> {\n"
              "    let value: readonly mutex<T>;\n"
              "    let finished: readonly condvar;\n"
              "    let ready: readonly atomic<bool>;\n"
              "    let bells: readonly mutex<vector<__Bell>>;\n"
+             "    let waiters: readonly mutex<vector<__Waiter>>;\n"
              "    func __finish(v: T) {\n"
              "        this.value.lock();\n"
              "        this.value.set(v);\n"
@@ -302,6 +316,22 @@ std::unique_ptr<Program> parsePrelude()
              "        this.bells.lock();\n"
              "        for b in this.bells.get() { b.ring(); }\n"
              "        this.bells.unlock();\n"
+             "        this.waiters.lock();\n"
+             "        let ws: vector<__Waiter>;\n"
+             "        for w in this.waiters.get() { ws.push(w); }\n"
+             "        this.waiters.unlock();\n"
+             "        for w in ws { w.resume(); }\n"
+             "    }\n"
+             // await：已经做完时返回 true（不挂起）；否则登记，做完时在 c 的执行器上恢复 frame。
+             // 判断和登记都在 value 的锁里，__finish 先在锁里置 ready，不会漏掉
+             "    func __await(c: __AsyncCtx, frame: i64) -> bool {\n"
+             "        this.value.lock();\n"
+             "        if (this.ready.load()) { this.value.unlock(); return true; }\n"
+             "        this.waiters.lock();\n"
+             "        this.waiters.get().push(new __Waiter(c, frame));\n"
+             "        this.waiters.unlock();\n"
+             "        this.value.unlock();\n"
+             "        return false;\n"
              "    }\n"
              "    func __listen(b: __Bell) { this.bells.lock(); this.bells.get().push(b); this.bells.unlock(); }\n"
              "    func wait() -> T {\n"
@@ -312,6 +342,14 @@ std::unique_ptr<Program> parsePrelude()
              "        return v;\n"
              "    }\n"
              "    func done() -> bool { return this.ready.load(); }\n"
+             "}\n"
+             "func __task_new<T>() -> task<T> { return new task<T>(); }\n"
+             // async(on: ex, qos: q) -> T { ... }：在 ex 上启动协程（它一直执行到第一次挂起）
+             "func __async_task<T>(ex: Executor, q: qos, f: func(__AsyncCtx, task<T>)) -> task<T> {\n"
+             "    let t = new task<T>();\n"
+             "    let c = new __AsyncCtx(ex, q);\n"
+             "    unsafe { ex.submit(job { f(c, t); }, q); }\n"
+             "    return t;\n"
              "}\n"
              "func __spawn_task<T>(ex: Executor, q: qos, f: func() -> T) -> task<T> {\n"
              "    let t = new task<T>();\n"
@@ -502,7 +540,8 @@ void loadModules(Program& main, const std::string& mainFile, const std::vector<s
                               "--freestanding 模式下不可导入宿主模块：" + import.path);
                 continue;
             }
-            if (import.path == "std" || import.path == "net" || import.path == "cpu") continue;
+            if (import.path == "std" || import.path == "net" || import.path == "cpu" || import.path == "arch.neon"
+                || import.path == "arch.rvv") continue;
             if (import.path == "os") {
                 if (!osModule) {
                     if (auto module = parseText("os", osModuleSource)) {

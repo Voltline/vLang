@@ -5,6 +5,21 @@ import cpu;
     @target_feature("v")
     func axpy_vec(a: f32, x: span<readonly f32>, y: span<f32>) { axpy_body(a, x, y); }
     @target_feature("v")
+    func axpy_steps(a: f32, x: span<readonly f32>, y: span<f32>) {
+        for (i, m) in simd<f32>.steps(x.len()) {
+            let v = simd<f32>.load(x, i, m) * a + simd<f32>.load(y, i, m);
+            v.store(y, i, m);
+        }
+    }
+    @target_feature("v")
+    func dot_steps(x: span<readonly f32>, y: span<readonly f32>) -> f32 {
+        let acc = simd<f32>.splat(0.0);
+        for (i, m) in simd<f32>.steps(x.len()) {
+            acc = acc + simd<f32>.load(x, i, m) * simd<f32>.load(y, i, m);
+        }
+        return acc.sum();
+    }
+    @target_feature("v")
     func dot_vec(x: span<readonly f32>, y: span<readonly f32>) -> f32 { return dot_body(x, y); }
     @target_feature("v")
     func axpy_body(a: f32, x: span<readonly f32>, y: span<f32>) {
@@ -32,6 +47,21 @@ import cpu;
 } else @if (arch == "aarch64") {
     @target_feature("sve")
     func axpy_vec(a: f32, x: span<readonly f32>, y: span<f32>) { axpy_body(a, x, y); }
+    @target_feature("sve")
+    func axpy_steps(a: f32, x: span<readonly f32>, y: span<f32>) {
+        for (i, m) in simd<f32>.steps(x.len()) {
+            let v = simd<f32>.load(x, i, m) * a + simd<f32>.load(y, i, m);
+            v.store(y, i, m);
+        }
+    }
+    @target_feature("sve")
+    func dot_steps(x: span<readonly f32>, y: span<readonly f32>) -> f32 {
+        let acc = simd<f32>.splat(0.0);
+        for (i, m) in simd<f32>.steps(x.len()) {
+            acc = acc + simd<f32>.load(x, i, m) * simd<f32>.load(y, i, m);
+        }
+        return acc.sum();
+    }
     @target_feature("sve")
     func dot_vec(x: span<readonly f32>, y: span<readonly f32>) -> f32 { return dot_body(x, y); }
     @target_feature("sve")
@@ -77,9 +107,25 @@ func main() {
         let d: f32 = 0.0;
         if (has_vec()) {
             @if (arch == "riscv64") {
-                if (cpu.has("v")) { axpy_vec(2.0, x.span(), y.span()); d = dot_vec(x.span(), y.span()); }
+                if (cpu.has("v")) {
+                    axpy_vec(2.0, x.span(), y.span());
+                    d = dot_vec(x.span(), y.span());
+                    // for (i, m) in simd<f32>.steps(n)：和 while 循环结果相同（RVV 上按 vl 读写）
+                    let y2 = vector<f32>(n, 1.0);
+                    axpy_steps(2.0, x.span(), y2.span());
+                    for (let i = 0; i < n; i += 1) { if (y2[i] != y[i]) { println("steps axpy differs at", i); } }
+                    if (dot_steps(x.span(), x.span()) != dot_vec(x.span(), x.span())) { println("steps dot differs"); }
+                }
             } else @if (arch == "aarch64") {
-                if (cpu.has("sve")) { axpy_vec(2.0, x.span(), y.span()); d = dot_vec(x.span(), y.span()); }
+                if (cpu.has("sve")) {
+                    axpy_vec(2.0, x.span(), y.span());
+                    d = dot_vec(x.span(), y.span());
+                    // for (i, m) in simd<f32>.steps(n)：和 while 循环结果相同（RVV 上按 vl 读写）
+                    let y2 = vector<f32>(n, 1.0);
+                    axpy_steps(2.0, x.span(), y2.span());
+                    for (let i = 0; i < n; i += 1) { if (y2[i] != y[i]) { println("steps axpy differs at", i); } }
+                    if (dot_steps(x.span(), x.span()) != dot_vec(x.span(), x.span())) { println("steps dot differs"); }
+                }
             }
         } else {
             axpy_plain(2.0, x.span(), y.span());

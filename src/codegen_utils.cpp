@@ -684,6 +684,12 @@ TypeInfo evaluateExprType(const Expr* expr)
     }
     if (auto tuple = dynamic_cast<const TupleExpr*>(expr)) return tuple->type;
     if (auto tryExpr = dynamic_cast<const TryExpr*>(expr)) return tryExpr->type;
+    if (auto awaitExpr = dynamic_cast<const AwaitExpr*>(expr)) return awaitExpr->type;
+    if (dynamic_cast<const CoroFrameExpr*>(expr)) {
+        TypeInfo t{ SymbolKind::Int, {}, 0 };
+        t.intBits = 64;
+        return t;
+    }
     if (auto superCall = dynamic_cast<const SuperCallExpr*>(expr)) return superCall->returnType;
     if (auto lambda = dynamic_cast<const LambdaExpr*>(expr)) {
         std::vector<TypeInfo> params;
@@ -1049,7 +1055,8 @@ int nextFileCounter(const std::string& kind, int fileId)
 }
 
 void emitFunctionBody(CodeGenContext& ctx, llvm::Function* function, const TypeInfo& returnType,
-                      const std::function<void()>& body, const ASTNode* origin, const std::string& name)
+                      const std::function<void()>& body, const ASTNode* origin, const std::string& name,
+                      bool coroutine)
 {
     if (origin) globalOwners[function] = origin->fileId;
     FunctionScope scope(ctx);
@@ -1064,13 +1071,37 @@ void emitFunctionBody(CodeGenContext& ctx, llvm::Function* function, const TypeI
         ctx.builder.CreateStore(llvm::Constant::getNullValue(retTy), ctx.retAlloca);
     }
 
+    if (coroutine) {
+        // async：switch 型协程（LLVM 在 clang 的流水线里拆分）。帧用 malloc 分配；
+        // 执行到末尾时释放帧并结束，不留最后的挂起点；每次挂起都回到调用方或恢复它的执行器
+        auto& b = ctx.builder;
+        function->addFnAttr(llvm::Attribute::PresplitCoroutine);
+        llvm::Value* null = llvm::ConstantPointerNull::get(b.getPtrTy());
+        ctx.coroId = b.CreateIntrinsic(llvm::Intrinsic::coro_id, {}, { b.getInt32(16), null, null, null }, {}, "coro.id");
+        llvm::Value* size = b.CreateIntrinsic(llvm::Intrinsic::coro_size, { b.getInt64Ty() }, {}, {}, "coro.size");
+        llvm::Value* mem = b.CreateCall(runtimeFn(ctx, "malloc", b.getPtrTy(), { b.getInt64Ty() }), { size }, "coro.mem");
+        ctx.coroHandle = b.CreateIntrinsic(llvm::Intrinsic::coro_begin, {}, { ctx.coroId, mem }, {}, "coro.frame");
+        ctx.coroExit = llvm::BasicBlock::Create(ctx.context, "coro.exit", function);
+        ctx.coroDestroy = llvm::BasicBlock::Create(ctx.context, "coro.destroy", function);
+    }
     ctx.pushCleanupScope();
     body();
     ctx.builder.CreateUnreachable(); // emitReturn 之后的块
 
     ctx.returnBlock->insertInto(function);
     ctx.builder.SetInsertPoint(ctx.returnBlock);
-    if (ctx.retAlloca) ctx.builder.CreateRet(ctx.builder.CreateLoad(retTy, ctx.retAlloca, "retval.load"));
+    if (coroutine) {
+        auto& b = ctx.builder;
+        b.CreateBr(ctx.coroDestroy);
+        // 没有人销毁协程：只有执行到末尾时走这里
+        b.SetInsertPoint(ctx.coroDestroy);
+        llvm::Value* mem = b.CreateIntrinsic(llvm::Intrinsic::coro_free, {}, { ctx.coroId, ctx.coroHandle }, {}, "coro.free");
+        b.CreateCall(runtimeFn(ctx, "free", b.getVoidTy(), { b.getPtrTy() }), { mem });
+        b.CreateBr(ctx.coroExit);
+        b.SetInsertPoint(ctx.coroExit);
+        b.CreateIntrinsic(llvm::Intrinsic::coro_end, {}, { ctx.coroHandle, b.getFalse(), llvm::ConstantTokenNone::get(ctx.context) });
+        b.CreateRetVoid();
+    } else if (ctx.retAlloca) ctx.builder.CreateRet(ctx.builder.CreateLoad(retTy, ctx.retAlloca, "retval.load"));
     else ctx.builder.CreateRetVoid();
     debugEndFunction(ctx);
 }
@@ -2796,6 +2827,7 @@ llvm::Value* emitCall(const ASTNode& node, SymbolInfo* function, const ArgList* 
     // 内置的运行时函数直接收发字符串引用；extern C 函数以 char* 收发字符串
     declareRuntime(ctx);
     llvm::Function* callee = ctx.module.getFunction(function->llvmName);
+    if (!callee && function->isBuiltin) callee = archWrapper(function->llvmName, ctx);
     if (!callee && function->isBuiltin) {
         auto cType = [&](const TypeInfo& type) -> llvm::Type* {
             if (type.isVoid && type.pointerLevel == 0) return voidTy(ctx);
@@ -3170,6 +3202,13 @@ llvm::Value* emitClosure(const LambdaExpr& lambda, CodeGenContext& ctx)
         // 捕获对象由调用方保证在执行期间存活
         llvm::Argument* self = fn->getArg(0);
         self->setName("closure");
+        if (lambda.isAsync) {
+            // async 块挂起之后调用方不再持有它：协程自己持有一个引用，结束时释放
+            llvm::AllocaInst* keep = createEntryAlloca(ctx, ptrTy(ctx), "closure.keep");
+            b.CreateCall(runtimeFn(ctx, "vlang_retain", voidTy(ctx), { ptrTy(ctx) }), { self });
+            b.CreateStore(self, keep);
+            ctx.registerCleanup(keep, CleanupKind::Ref, type);
+        }
         for (size_t i = 0; i < lambda.captures.size(); ++i) {
             auto* symbol = lambda.captures[i];
             symbol->addr = b.CreateStructGEP(structTy, self, static_cast<unsigned>(i + 1), symbol->name + ".captured");
@@ -3188,7 +3227,7 @@ llvm::Value* emitClosure(const LambdaExpr& lambda, CodeGenContext& ctx)
         }
         lambda.body->codeGen(ctx);
         emitReturn(lambda, nullptr, ctx);
-    }, &lambda, "<lambda>");
+    }, &lambda, "<lambda>", lambda.isAsync);
     for (size_t i = 0; i < lambda.captures.size(); ++i) {
         std::tie(lambda.captures[i]->addr, lambda.captures[i]->owner) = outer[i];
     }

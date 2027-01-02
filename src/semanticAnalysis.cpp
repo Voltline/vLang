@@ -188,7 +188,7 @@ bool endsWithError(const TypeInfo& type)
 
 bool isBuiltinModule(const std::string& path)
 {
-    return path == "std" || path == "net" || path == "cpu";
+    return path == "std" || path == "net" || path == "cpu" || path == "arch.neon" || path == "arch.rvv";
 }
 
 // 已删除的旧写法与对应的新写法；没有时返回空串
@@ -451,7 +451,7 @@ void SemanticAnalyzer::registerBuiltins()
     }
 }
 
-void SemanticAnalyzer::importBuiltinModule(const std::string& name)
+void SemanticAnalyzer::importBuiltinModule(const std::string& name, const std::string& alias)
 {
     auto declareBuiltin = [&](const std::string& fnName, const std::string& llvmName,
                               const std::vector<TypeInfo>& params, const TypeInfo& returnType,
@@ -495,6 +495,14 @@ void SemanticAnalyzer::importBuiltinModule(const std::string& name)
                 if (SymbolInfo* f = moduleScope->lookup(std::string("__") + n)) moduleScope->alias(std::string("std.") + n, f);
             }
         }
+    } else if (name == "arch.neon" || name == "arch.rvv") {
+        // 任何架构上都可以导入（调用写在 @if (arch == ...) 里）；调用处检查架构和扩展
+        const std::string module = name.substr(5);
+        forEachArchFn(module, [&](const std::string& fn, const std::string& llvmName, const std::vector<TypeInfo>& params,
+                                  const TypeInfo& result, const std::string& feature) {
+            declareBuiltin(alias + "." + fn, llvmName, params, result);
+            archFnNeeds[llvmName] = { feature, archModuleArch(module) };
+        });
     } else if (name == "cpu") {
         // cpu.has("v")：运行这个程序的 CPU 有没有这个扩展；字符串在语义分析时换成编号
         declareBuiltin("cpu.has", "vlang_cpu_has", {intType}, boolType, {"feature"});
@@ -773,7 +781,7 @@ void SemanticAnalyzer::linkImports(Program& module)
             continue;
         }
         if (isBuiltinModule(import.path)) {
-            importBuiltinModule(import.path);
+            importBuiltinModule(import.path, alias);
             continue;
         }
         if (!import.module) continue; // 加载时已报告
@@ -1751,6 +1759,7 @@ void SemanticAnalyzer::analyzeModule(Program& module)
         if (known != classDecls.end() && known->second == cls.get()) analyzeClass(*cls);
     }
     for (auto& func : module.functions) {
+        checkDispatch(*func, true);
         if (func->typeParams.empty()) analyzeFunc(*func);
     }
 }
@@ -1920,6 +1929,7 @@ void SemanticAnalyzer::analyzeBody(Scope*& bodyScope, std::vector<SymbolInfo*>& 
                                    const ASTNode* owner)
 {
     bodyScope = enterScope();
+    const bool outerAsync = std::exchange(inAsync, std::exchange(nextBodyAsync, false));
     const bool parallel = std::exchange(parallelPending, false);
     if (parallel) parallelFrames.push_back({ bodyScope, owner, {} });
     captureFrames.push_back({ currentScope, &captures, shared });
@@ -1934,6 +1944,7 @@ void SemanticAnalyzer::analyzeBody(Scope*& bodyScope, std::vector<SymbolInfo*>& 
     returnType = outerReturnType;
     returnKind = outerReturnKind;
     loopDepth = outerLoopDepth;
+    inAsync = outerAsync;
     captureFrames.pop_back();
     if (parallel) {
         finishParallel(parallelFrames.back());
@@ -1955,8 +1966,15 @@ void SemanticAnalyzer::analyzeFunc(Func& func)
     auto outerFeatures = std::exchange(funcFeatures, func.targetFeatures);
     auto outerGuards = std::exchange(guardFeatures, {});
     checkTargetFeatures(func);
-    analyzeBody(func.body_scope, func.captures, true, func.params.get(), func.stmts.get(), ReturnKind::Value, func.returnType,
+    if (func.isAsync) {
+        resolveType(func, func.asyncResult, true);
+        if (isTupleType(func.asyncResult)) reportError(func, "async 函数只能返回一个值");
+        nextBodyAsync = true;
+    }
+    analyzeBody(func.body_scope, func.captures, true, func.params.get(), func.stmts.get(), ReturnKind::Value,
+                func.isAsync ? func.asyncResult : func.returnType,
                 func.lineno > 0 ? static_cast<const ASTNode*>(&func) : func.name.get());
+    if (func.isAsync) markAsyncParams(func.body_scope, func.params.get());
     funcFeatures = std::move(outerFeatures);
     guardFeatures = std::move(outerGuards);
 }
@@ -1974,6 +1992,32 @@ std::set<std::string> SemanticAnalyzer::availableFeatures() const
 bool SemanticAnalyzer::scalableAllowed() const
 {
     return cpuFeaturesAllowScalable(cpuFeatureClosure(funcFeatures));
+}
+
+// @dispatch：函数体按不带扩展的规则检查（每一份都要能编译），这里只决定另编哪几份
+void SemanticAnalyzer::checkDispatch(Func& func, bool topLevel)
+{
+    if (func.dispatchFeatures.empty()) return;
+    const ASTNode& where = func.lineno > 0 ? static_cast<const ASTNode&>(func) : static_cast<const ASTNode&>(*func.name);
+    if (!topLevel) { reportError(where, "@dispatch 只能用于顶层函数"); return; }
+    if (!func.typeParams.empty()) { reportError(where, "@dispatch 不能用于泛型函数"); return; }
+    if (!func.targetFeatures.empty()) {
+        reportError(where, "@dispatch 与 @target_feature 不能同时使用：@dispatch 的每一份已经按各自的扩展编译");
+        return;
+    }
+    if (func.isExportC || !func.linkName.empty()) { reportError(where, "@dispatch 不能用于 export 或 @link_name 函数"); return; }
+    const std::string arch = getComptimeValue("arch");
+    const std::set<std::string> base = cpuFeatureClosure({});
+    func.dispatchVariants.clear();
+    for (const auto& name : func.dispatchFeatures) {
+        const CpuFeature* f = findCpuFeature(name);
+        if (!f) { reportError(where, "@dispatch：未知的 CPU 扩展 \"" + name + "\""); continue; }
+        // 别的架构的扩展留给那个架构；目标架构总有的（AArch64 的 neon）就是不带扩展的那一份
+        if (f->arch != arch || base.count(name)) continue;
+        if (std::find(func.dispatchVariants.begin(), func.dispatchVariants.end(), name) == func.dispatchVariants.end()) {
+            func.dispatchVariants.push_back(name);
+        }
+    }
 }
 
 void SemanticAnalyzer::checkTargetFeatures(Func& func)
@@ -2249,6 +2293,110 @@ void SemanticAnalyzer::analyzeJob(JobExpr& job)
     }
 }
 
+// async 函数的参数由协程自己持有：函数可能在调用方的语句结束之后才继续执行
+void SemanticAnalyzer::markAsyncParams(Scope* bodyScope, const ParamList* params)
+{
+    if (!bodyScope || !params) return;
+    for (const auto& p : params->params) {
+        if (SymbolInfo* s = bodyScope->lookupLocal(p->ident)) s->escapes = true;
+    }
+}
+
+// await t / await f(x)
+void SemanticAnalyzer::analyzeAwait(AwaitExpr& expr)
+{
+    TypeInfo none{ SymbolKind::Invalid, {}, 0 };
+    none.isVoid = true;
+    expr.type = none;
+    if (!inAsync) {
+        analyzeExpr(*expr.operand);
+        reportError(expr, "await 只能写在 async 函数或 async { ... } 里");
+        return;
+    }
+    if (returnKind == ReturnKind::Defer) {
+        analyzeExpr(*expr.operand);
+        reportError(expr, "defer 里不能 await");
+        return;
+    }
+    // 操作数是 async 函数的调用：先建好结果的 task，再把 (__actx, task) 加到实参末尾
+    SymbolInfo* callee = nullptr;
+    ArgList** argsSlot = nullptr;
+    std::unique_ptr<ArgList>* argsOwner = nullptr;
+    if (auto* call = dynamic_cast<FuncCallExpr*>(expr.operand.get())) {
+        callee = currentScope->lookup(call->name->ident);
+        argsOwner = &call->args;
+    } else if (auto* mcall = dynamic_cast<MethodCallExpr*>(expr.operand.get())) {
+        callee = moduleMember(mcall->target.get(), mcall->method->ident);
+        argsOwner = &mcall->args;
+    }
+    (void)argsSlot;
+    const bool asyncCall = callee && callee->kind == SymbolKind::Function && callee->funcDef && callee->funcDef->isAsync;
+    expr.taskVar = "__await" + std::to_string(++awaitCounter);
+    TypeInfo taskType;
+    if (asyncCall) {
+        const TypeInfo result = callee->funcDef->asyncResult;
+        TypeInfo elem = result;
+        if (elem.isVoid) {
+            elem = TypeInfo{ SymbolKind::Int, {}, 0 };
+            elem.intBits = 1;
+            elem.isUnsigned = true;
+        }
+        auto init = std::make_unique<FuncCallExpr>(std::make_unique<IdentExpr>("__task_new"), nullptr);
+        init->typeArgs.push_back(elem);
+        init->lineno = expr.lineno;
+        init->column = expr.column;
+        init->fileId = expr.fileId;
+        expr.taskInit = std::move(init);
+        analyzeExpr(*expr.taskInit);
+        taskType = evaluateExprType(expr.taskInit.get());
+        declareVariable(expr, expr.taskVar, taskType);
+        auto& args = *argsOwner;
+        if (!args) args = std::make_unique<ArgList>(std::vector<std::unique_ptr<Expr>>{});
+        if (!args->names.empty()) { args->names.push_back(""); args->names.push_back(""); }
+        args->args.push_back(std::make_unique<IdentExpr>("__actx"));
+        args->args.push_back(std::make_unique<IdentExpr>(expr.taskVar));
+        for (size_t i = args->args.size() - 2; i < args->args.size(); ++i) {
+            args->args[i]->lineno = expr.lineno;
+            args->args[i]->column = expr.column;
+            args->args[i]->fileId = expr.fileId;
+        }
+        const bool outer = std::exchange(allowAsyncCall, true);
+        analyzeExpr(*expr.operand);
+        allowAsyncCall = outer;
+        expr.start = std::move(expr.operand);
+        if (!result.isVoid) expr.type = result;
+    } else {
+        analyzeExpr(*expr.operand);
+        taskType = evaluateExprType(expr.operand.get());
+        const std::string name = describeType(taskType);
+        if (taskType.kind != SymbolKind::Class || name.rfind("task<", 0) != 0) {
+            if (taskType.kind != SymbolKind::Invalid) {
+                reportError(*expr.operand, "await 只能等 task<T> 或 async 函数的调用，实际为 " + name);
+            }
+            return;
+        }
+        expr.taskInit = std::move(expr.operand);
+        declareVariable(expr, expr.taskVar, taskType);
+    }
+    expr.scopeAt = currentScope;
+    const auto member = [&](const char* method, std::vector<std::unique_ptr<Expr>> list) {
+        auto call = std::make_unique<MethodCallExpr>(std::make_unique<IdentExpr>(expr.taskVar), std::make_unique<IdentExpr>(method),
+                                                     list.empty() ? nullptr : std::make_unique<ArgList>(std::move(list)));
+        call->lineno = expr.lineno;
+        call->column = expr.column;
+        call->fileId = expr.fileId;
+        analyzeExpr(*call);
+        return call;
+    };
+    std::vector<std::unique_ptr<Expr>> reg;
+    reg.push_back(std::make_unique<IdentExpr>("__actx"));
+    reg.push_back(std::make_unique<CoroFrameExpr>());
+    for (auto& e : reg) { e->lineno = expr.lineno; e->column = expr.column; e->fileId = expr.fileId; }
+    expr.registerCall = member("__await", std::move(reg));
+    expr.waitCall = member("wait", {});
+    if (!asyncCall) expr.type = evaluateExprType(expr.waitCall.get());
+}
+
 void SemanticAnalyzer::analyzeLambda(LambdaExpr& lambda)
 {
     resolveParams(lambda.params.get());
@@ -2260,8 +2408,14 @@ void SemanticAnalyzer::analyzeLambda(LambdaExpr& lambda)
     }
     auto outerFeatures = std::exchange(funcFeatures, {});
     auto outerGuards = std::exchange(guardFeatures, {});
+    if (lambda.isAsync) {
+        resolveType(lambda, lambda.asyncResult, true);
+        if (isTupleType(lambda.asyncResult)) reportError(lambda, "async 块只能返回一个值");
+        nextBodyAsync = true;
+    }
     analyzeBody(lambda.bodyScope, lambda.captures, true, lambda.params.get(), lambda.body.get(),
-                ReturnKind::Value, lambda.returnType, &lambda);
+                ReturnKind::Value, lambda.isAsync ? lambda.asyncResult : lambda.returnType, &lambda);
+    if (lambda.isAsync) markAsyncParams(lambda.bodyScope, lambda.params.get());
     funcFeatures = std::move(outerFeatures);
     guardFeatures = std::move(outerGuards);
     for (const SymbolInfo* capture : lambda.captures) {
@@ -2621,6 +2775,7 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
         resolveDefaults(funcDefStmt->params.get());
         resolveType(*funcDefStmt, funcDefStmt->returnType, true);
         declareSymbol(funcName, SymbolInfo{ funcName, *funcDefStmt });
+        checkDispatch(*funcDefStmt, false);
         analyzeFunc(*funcDefStmt);
     } else if (auto exprStmt = dynamic_cast<ExprStmt*>(&stmt)) {
         analyzeExpr(*exprStmt->expr);
@@ -2666,6 +2821,35 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
 // for x in list：vector / deque 的元素、map 的键、string 的字节、channel 的消息
 void SemanticAnalyzer::analyzeForIn(ForInStmt& stmt)
 {
+    if (!stmt.maskName.empty()) {
+        // for (i, m) in simd<T>.steps(n)：i 是这一轮的起点，m 是 [i, n) 里的通道
+        auto* steps = dynamic_cast<SimdExpr*>(stmt.iterable.get());
+        if (!steps || steps->op != "steps") {
+            analyzeExpr(*stmt.iterable);
+            reportError(*stmt.iterable, "for (i, m) in 只能遍历 simd<T>.steps(n) 或 simd<T, N>.steps(n)");
+            return;
+        }
+        simdStepsHere = true;
+        analyzeExpr(*stmt.iterable);
+        simdStepsHere = false;
+        stmt.iterableType = steps->type;
+        stmt.elemType = i64Type;
+        // RVV 上可伸缩向量按 vl 读写（vsetvli），不用掩码
+        stmt.evl = steps->type.lanes < 0 && getComptimeValue("arch") == "riscv64" && scalableAllowed();
+        stmt.loopBodyScope = enterScope();
+        useLoopDepth++;
+        declareVariable(stmt, stmt.valName, i64Type);
+        declareVariable(stmt, stmt.maskName, simdMaskType(steps->type.lanes));
+        // 两个都不能改：掩码和长度一直对应，读写才能按长度
+        if (auto* s = currentScope->lookupLocal(stmt.valName)) s->isReadonly = true;
+        if (auto* s = currentScope->lookupLocal(stmt.maskName)) s->isReadonly = true;
+        loopDepth++;
+        analyzeStmts(stmt.body.get());
+        loopDepth--;
+        useLoopDepth--;
+        exitScope();
+        return;
+    }
     analyzeExpr(*stmt.iterable);
     // for x in [a, b, c] 用定长数组遍历，避免每轮在堆上分配 vector
     if (auto* list = dynamic_cast<ListExpr*>(stmt.iterable.get());
@@ -2802,6 +2986,31 @@ void SemanticAnalyzer::analyzeReturn(ReturnStmt& stmt)
         reportError(stmt, "defer 中不能使用 return");
     } else if (stmt.value && returnKind == ReturnKind::Plain) {
         reportError(stmt, "构造函数、析构函数与 spawn 块不能返回值");
+    }
+    if (inAsync && returnKind == ReturnKind::Value) {
+        // async：结果交给 __atask（等它的 await 由此恢复），然后结束协程
+        if (stmt.value && returnType.isVoid) {
+            analyzeExpr(*stmt.value);
+            reportError(stmt, "没有声明结果类型的 async 函数不能返回值");
+            return;
+        }
+        if (!stmt.value && !returnType.isVoid) {
+            reportError(stmt, "async 函数需要返回 " + describeType(returnType));
+            return;
+        }
+        std::vector<std::unique_ptr<Expr>> list;
+        if (stmt.value) list.push_back(std::move(stmt.value));
+        else list.push_back(std::make_unique<NumberExpr>(1, 1));
+        list.back()->lineno = stmt.lineno;
+        list.back()->column = stmt.column;
+        auto call = std::make_unique<MethodCallExpr>(std::make_unique<IdentExpr>("__atask"), std::make_unique<IdentExpr>("__finish"),
+                                                     std::make_unique<ArgList>(std::move(list)));
+        call->lineno = stmt.lineno;
+        call->column = stmt.column;
+        call->fileId = stmt.fileId;
+        analyzeExpr(*call);
+        stmt.asyncFinish = std::move(call);
+        return;
     }
     if (!stmt.value) return;
     analyzeExpr(*stmt.value);
@@ -3862,6 +4071,18 @@ void SemanticAnalyzer::analyzeFunctionCall(const ASTNode& node, SymbolInfo& func
     }
     if (function.funcDef) callSites.push_back({ captureFrames, function.funcDef });
     if (function.funcDef) checkFeatureCall(node, *function.funcDef, name);
+    if (function.funcDef && function.funcDef->isAsync && !allowAsyncCall) {
+        reportError(node, name + " 是 async 函数，只能在 async 函数或 async { ... } 里用 await " + name + "(...) 调用");
+    }
+    if (auto need = archFnNeeds.find(function.llvmName); need != archFnNeeds.end()) {
+        const auto& [feature, arch] = need->second;
+        if (getComptimeValue("arch") != arch) {
+            reportError(node, name + " 只能在 " + arch + " 上用；请放进 @if (arch == \"" + arch + "\") { ... }");
+        } else if (unsafeDepth == 0 && !availableFeatures().count(feature)) {
+            reportError(node, "调用 " + name + " 需要 CPU 支持 " + feature + "：请放进 if (cpu.has(\"" + feature
+                              + "\")) { ... }，或在标了 @target_feature(\"" + feature + "\") 的函数里调用");
+        }
+    }
 }
 
 void SemanticAnalyzer::analyzeValueCall(const ASTNode& node, const TypeInfo& type, const ArgList* args)
@@ -4367,6 +4588,10 @@ void SemanticAnalyzer::analyzeExpr(Expr& expr)
         }
     } else if (auto tryExpr = dynamic_cast<TryExpr*>(&expr)) {
         analyzeTry(*tryExpr);
+    } else if (auto* awaitExpr = dynamic_cast<AwaitExpr*>(&expr)) {
+        analyzeAwait(*awaitExpr);
+    } else if (dynamic_cast<CoroFrameExpr*>(&expr)) {
+        // 帧地址：只由 await 生成
     } else if (auto* jobExpr = dynamic_cast<JobExpr*>(&expr)) {
         analyzeJob(*jobExpr);
     } else if (auto lambda = dynamic_cast<LambdaExpr*>(&expr)) {
@@ -5148,6 +5373,15 @@ void SemanticAnalyzer::analyzeSimdExpr(SimdExpr& expr)
     }
     if (expr.op == "lanes") {
         count(0);
+        return;
+    }
+    if (expr.op == "steps") {
+        if (!std::exchange(simdStepsHere, false)) {
+            reportError(expr, name + ".steps(n) 只能写在 for (i, m) in " + name + ".steps(n) { ... } 里");
+            return;
+        }
+        if (!count(1)) return;
+        expectType(expr, i64Type, expr.args->args[0].get());
         return;
     }
     if (expr.op == "active") {

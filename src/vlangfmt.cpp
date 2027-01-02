@@ -197,7 +197,7 @@ bool is(const Token* t, const char* text) { return t && t->kind == Kind::Op && t
 bool isControlWord(const Token* t)
 {
     static const std::set<std::string> words{ "if", "while", "for", "match", "select", "return", "in", "case", "default",
-                                              "try", "defer", "spawn", "delete", "else", "unsafe" };
+                                              "try", "defer", "spawn", "async", "await", "delete", "else", "unsafe" };
     return t && t->kind == Kind::Word && words.count(t->text);
 }
 

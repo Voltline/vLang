@@ -138,6 +138,84 @@ static Expr* spawnTask(const Location& loc, ArgList* args, TypeInfo* result, Stm
     return at(loc, call);
 }
 
+// ===== async / await =====
+static TypeInfo makeType(SymbolKind kind, int intBits, bool isUnsigned, int floatBits);
+// async 的结果放进 task<T>；没有结果时是 task<bool>，结果不用
+static TypeInfo asyncElem(const TypeInfo& result)
+{
+    if (result.isVoid) return makeType(SymbolKind::Int, 1, true, 32);
+    return result;
+}
+
+// async 函数与 async 块的两个隐藏参数：执行上下文（在哪个执行器上恢复）和结果的 task
+static void addAsyncParams(ParamList*& params, const TypeInfo& result)
+{
+    if (!params) params = new ParamList({});
+    TypeInfo ctxType{ SymbolKind::Class, {}, 1, false, "__AsyncCtx" };
+    TypeInfo taskType{ SymbolKind::Class, {}, 1, false, "task" };
+    taskType.typeParams.push_back(asyncElem(result));
+    params->params.push_back(std::make_unique<IdentExpr>("__actx", ctxType));
+    params->params.push_back(std::make_unique<IdentExpr>("__atask", taskType));
+    if (!params->defaults.empty()) params->defaults.resize(params->params.size());
+}
+
+// 没有结果的 async 函数体执行到末尾时也要交出结果（return 由语义分析换成 __atask.__finish(true)）
+static void addTrailingReturn(StmtList* body, const TypeInfo& result)
+{
+    if (result.isVoid) body->stmts.push_back(std::make_unique<ReturnStmt>(nullptr));
+}
+
+template <typename Location>
+static Func* asyncFunc(const Location& loc, std::string* name, ParamList* params, TypeInfo* result, StmtList* body)
+{
+    addAsyncParams(params, *result);
+    addTrailingReturn(body, *result);
+    TypeInfo none = makeType(SymbolKind::Invalid, 32, false, 32);
+    none.isVoid = true;
+    auto* f = new Func(std::make_unique<IdentExpr>(*name), std::unique_ptr<ParamList>(params), std::unique_ptr<StmtList>(body), nullptr, none);
+    f->isAsync = true;
+    f->asyncResult = *result;
+    delete name;
+    delete result;
+    return at(loc, f);
+}
+
+// async(on: ex, qos: q) -> T { ... }：函数体编成协程，交给 __async_task 在执行器上启动，得到 task<T>
+template <typename Location>
+static Expr* asyncTask(const Location& loc, ArgList* args, TypeInfo* result, StmtList* body)
+{
+    std::unique_ptr<Expr> on, qos;
+    spawnOptions(loc, args, on, qos);
+    TypeInfo none = makeType(SymbolKind::Invalid, 32, false, 32);
+    none.isVoid = true;
+    const TypeInfo res = result ? *result : none;
+    ParamList* params = nullptr;
+    addAsyncParams(params, res);
+    addTrailingReturn(body, res);
+    auto* lambda = new LambdaExpr(std::unique_ptr<ParamList>(params), std::unique_ptr<StmtList>(body), none);
+    lambda->sendable = true;
+    lambda->isAsync = true;
+    lambda->asyncResult = res;
+    std::vector<std::unique_ptr<Expr>> list;
+    if (on) list.push_back(std::move(on));
+    else list.emplace_back(at(loc, new FuncCallExpr(std::make_unique<IdentExpr>("__default_executor"), nullptr)));
+    list.emplace_back(qos ? qos.release() : unspecifiedQos(loc));
+    list.emplace_back(at(loc, lambda));
+    auto* call = new FuncCallExpr(std::make_unique<IdentExpr>("__async_task"), std::make_unique<ArgList>(std::move(list)));
+    call->typeArgs.push_back(asyncElem(res));
+    delete result;
+    return at(loc, call);
+}
+
+template <typename Location>
+static Stmt* asyncStmt(const Location& loc, ArgList* args, StmtList* body)
+{
+    auto* stmt = new ExprStmt(std::unique_ptr<Expr>(asyncTask(loc, args, nullptr, body)));
+    stmt->lineno = loc.first_line;
+    stmt->column = loc.first_column;
+    return stmt;
+}
+
 // 作为条件使用的表达式：数值与指针为"非零即真"
 static std::unique_ptr<BoolExpr> toBool(Expr* expr)
 {
@@ -382,10 +460,10 @@ static void addParam(ParamList* list, const std::string& name, const TypeInfo& t
 %token <ident> GENERIC_IDENT /* 紧跟类型实参的名字 */
 %token <ident> SYNC_KW /* atomic mutex rwlock condvar once cancel_token */
 
-%token FUNC EXTERN EXPORT_KW AT_SECTION AT_LINK_NAME AT_TARGET_FEATURE ELLIPSIS LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT MATCH_KW CASE DEFAULT
+%token FUNC EXTERN EXPORT_KW AT_SECTION AT_LINK_NAME AT_TARGET_FEATURE AT_DISPATCH ELLIPSIS LET IF ELSE WHILE FOR RETURN NIL INTSIGN I8SIGN I16SIGN I32SIGN I64SIGN ISIZESIGN U8SIGN U16SIGN U32SIGN U64SIGN USIZESIGN BOOLSIGN BYTESIGN VOIDSIGN FLOATSIGN F32SIGN F64SIGN STRINGSIGN CONST_KW READONLY_KW AT_IF CLASS STRUCT_KW UNION_KW AT_PACKED AT_ALIGN EXTENDS THIS NEW DELETE BREAK CONTINUE TRUE_KW FALSE_KW ENUM IMPORT SELECT MATCH_KW CASE DEFAULT
 %token TYPENAME_KW FIELDCOUNT METHODCOUNT FIELDNAME METHODNAME INVOKE SIZEOF_KW ALIGNOF_KW OFFSETOF_KW
 %token INTERFACE IMPLEMENTS OPERATOR PUB
-%token VECTOR MAP DEQUE QUEUE CHANNEL SPAN_KW RAWPTR_KW UNSAFE_KW ASM_KW SPAWN IN WEAK SIMD_KW JOB_BLOCK
+%token VECTOR MAP DEQUE QUEUE CHANNEL SPAN_KW RAWPTR_KW UNSAFE_KW ASM_KW SPAWN IN WEAK SIMD_KW JOB_BLOCK ASYNC AWAIT
 %token FSTR_BEGIN FSTR_OPEN FSTR_CLOSE FSTR_END
 %token ARROW
 %token ASSIGN PLUS_ASSIGN MINUS_ASSIGN STAR_ASSIGN DIV_ASSIGN MOD_ASSIGN AND_ASSIGN OR_ASSIGN XOR_ASSIGN SHL_ASSIGN SHR_ASSIGN
@@ -403,7 +481,7 @@ static void addParam(ParamList* list, const std::string& name, const TypeInfo& t
 %left SHL SHR
 %left PLUS MINUS
 %left STAR DIVIDE MOD
-%right UNARY TILDE TRY
+%right UNARY TILDE TRY AWAIT
 %left DOT
 %right DEREF
 %left LPAREN LBRACKET
@@ -1049,6 +1127,15 @@ func:
         $$->featureColumn = @1.first_column;
         delete $3;
     }
+    | AT_DISPATCH LPAREN feature_list RPAREN func
+    {
+        /* @dispatch("sve", "neon")：同一个函数体按每种扩展各编译一份，第一次调用时按 CPU 选定 */
+        $$ = $5;
+        $$->dispatchFeatures.insert($$->dispatchFeatures.begin(), $3->begin(), $3->end());
+        $$->dispatchLine = @1.first_line;
+        $$->dispatchColumn = @1.first_column;
+        delete $3;
+    }
     ;
 
 feature_list:
@@ -1186,6 +1273,11 @@ nested_func_stmt:
         delete $2;
         delete $6;
     }
+    | ASYNC FUNC IDENT LPAREN opt_params RPAREN opt_return_type LBRACE stmt_list RBRACE
+    {
+        /* async func f(...) -> T { ... }：里面可以 await；只能用 await 调用 */
+        $$ = asyncFunc(@1, $3, $5, $7, $9);
+    }
     ;
 
 opt_return_type:
@@ -1285,6 +1377,15 @@ block_stmt:
     {
         $$ = at(@1, new DeferStmt(std::unique_ptr<StmtList>($3)));
     }
+    | ASYNC LBRACE stmt_list RBRACE
+    {
+        /* async { ... }：在默认执行器上启动，里面可以 await；没有结果 */
+        $$ = asyncStmt(@1, nullptr, $3);
+    }
+    | ASYNC LPAREN named_arg_list opt_comma RPAREN LBRACE stmt_list RBRACE
+    {
+        $$ = asyncStmt(@1, mixedArgs(nullptr, $3), $7);
+    }
     | UNSAFE_KW LBRACE stmt_list RBRACE
     {
         $$ = at(@1, new UnsafeStmt(std::unique_ptr<StmtList>($3)));
@@ -1302,7 +1403,7 @@ simple_stmt:
         const bool isCall = dynamic_cast<FuncCallExpr*>($1) || dynamic_cast<MethodCallExpr*>($1)
             || dynamic_cast<ValueCallExpr*>($1) || dynamic_cast<SuperCallExpr*>($1) || dynamic_cast<TryExpr*>($1)
             || dynamic_cast<InvokeExpr*>($1) || dynamic_cast<NewExpr*>($1) || dynamic_cast<ReadlnExpr*>($1)
-            || dynamic_cast<PrintExpr*>($1);
+            || dynamic_cast<PrintExpr*>($1) || dynamic_cast<AwaitExpr*>($1);
         if (!isCall) {
             reportErrorAt("语法分析", @1.first_line, @1.first_column, "表达式的结果没有被使用，不能单独作为语句");
         }
@@ -1590,6 +1691,21 @@ for_in_stmt:
     {
         $$ = at(@1, new ForInStmt(*$2, std::unique_ptr<Expr>($4), std::unique_ptr<StmtList>($6)));
         delete $2;
+    }
+    | FOR LPAREN expr COMMA expr RPAREN IN expr LBRACE stmt_list RBRACE
+    {
+        /* for (i, m) in simd<f32>.steps(n) { ... }：按向量宽度走完 [0, n)。
+           两个名字按表达式解析（与 for (a, b = ...; ...) 共用开头），这里检查它们是名字 */
+        auto* i = dynamic_cast<IdentExpr*>($3);
+        auto* m = dynamic_cast<IdentExpr*>($5);
+        auto* s = new ForInStmt(i ? i->ident : std::string("_"), std::unique_ptr<Expr>($8), std::unique_ptr<StmtList>($10));
+        s->maskName = m ? m->ident : std::string("_");
+        $$ = at(@1, s);
+        if (!i || !m) {
+            yyerror("for (i, m) in ... 的括号里需要两个名字");
+        }
+        delete $3;
+        delete $5;
     }
     ;
 
@@ -1956,6 +2072,16 @@ expr:
         /* job { ... }：只执行一次的任务，捕获规则和 spawn 相同 */
         $$ = at(@1, new JobExpr(std::unique_ptr<StmtList>($3)));
     }
+    | ASYNC ARROW type_info LBRACE stmt_list RBRACE
+    {
+        /* async -> T { ... }：得到 task<T>，里面可以 await */
+        $$ = asyncTask(@1, nullptr, $3, $5);
+    }
+    | ASYNC LPAREN named_arg_list opt_comma RPAREN ARROW type_info LBRACE stmt_list RBRACE
+    {
+        $$ = asyncTask(@1, mixedArgs(nullptr, $3), $7, $9);
+    }
+    | AWAIT expr %prec AWAIT    { $$ = at(@1, new AwaitExpr(std::unique_ptr<Expr>($2))); }
     | SPAWN ARROW type_info LBRACE stmt_list RBRACE
     {
         /* spawn -> T { ... }：在执行器上运行，得到 task<T> */

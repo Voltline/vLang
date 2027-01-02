@@ -284,6 +284,27 @@ func sum8(s: span<readonly f32>) -> f32 {
 }
 ```
 
+#### 按 CPU 选一份：`@dispatch`
+
+`@dispatch("...")` 写在顶层函数前面：同一个函数体按每个扩展各编译一份，再加一份不带扩展的；第一次调用时按写出的先后选 CPU 有的第一个（都没有时用不带扩展的那份），之后直接调用选定的那份。调用方不用写 `cpu.has`。
+
+```vlang ignore
+@dispatch("v")                  // riscv64
+@dispatch("sve", "dotprod")     // aarch64
+@dispatch("avx2")               // x86_64
+func dot(x: span<readonly i32>, y: span<readonly i32>) -> i64 {
+    let s: i64 = 0;
+    for (i, m) in simd<i32, 8>.steps(x.len()) {
+        s += (simd<i32, 8>.load(x, i, m) * simd<i32, 8>.load(y, i, m)).sum();
+    }
+    return s;
+}
+```
+
+- 可以写几个 `@dispatch`，也可以写别的架构的扩展名：它们只在那个架构上生效，所以不必放进 `@if`。目标架构总有的扩展（AArch64 的 `"neon"`）就是不带扩展的那份。
+- 函数体按不带扩展的规则检查（每一份都要能编译）：里面不能用可伸缩的 `simd<T>`，调用标了 `@target_feature` 的函数仍要 `cpu.has` 保护。定长的 `simd<T, N>` 和普通循环在每一份里按那个扩展的指令生成。
+- 不能和 `@target_feature`、`export`、`@link_name` 一起用，也不能用于泛型函数。
+
 ### 2.9.2 可伸缩向量 `simd<T>`
 
 不写通道数的 `simd<T>` 是可伸缩向量：一个向量寄存器（组）里能放几个 T 由 CPU 决定，运行时才知道。T 是 8、16、32 或 64 位的整数或浮点数。它对应 LLVM 的 `<vscale x k x T>`，k = 128 / T 的位宽：在 AArch64 SVE 上正好是一个 Z 寄存器，在 RISC-V V 上是 LMUL = 2 的寄存器组。
@@ -314,6 +335,50 @@ func axpy(a: f32, x: span<readonly f32>, y: span<f32>) {
 ```
 
 这段代码在 128 位到 1024 位的向量上结果都一样，也没有单独处理末尾的循环。`test_cross.sh` 在 QEMU 里按几种向量宽度跑这些用例。
+
+#### 按向量宽度遍历：`for (i, m) in simd<T>.steps(n)`
+
+上面的 `while` 循环可以直接写成 `for`：`i` 从 0 开始，每一轮是这一轮的起点，`m` 是 `[i, n)` 里最多一个向量的通道；下一轮的 `i` 是 `i + m.count()`，走完 `[0, n)` 为止。`i` 和 `m` 都不能赋值，循环体里可以 `break` 和 `continue`。定长的 `simd<T, N>.steps(n)` 也可以这样用，每轮 N 个通道。`steps` 只能写在这种 `for` 的 `in` 后面。
+
+```vlang ignore
+@target_feature("v")        // AArch64 上写 "sve"
+func axpy(a: f32, x: span<readonly f32>, y: span<f32>) {
+    for (i, m) in simd<f32>.steps(x.len()) {
+        let v = simd<f32>.load(x, i, m) * a + simd<f32>.load(y, i, m);
+        v.store(y, i, m);
+    }
+}
+```
+
+在 RISC-V V 上，这种循环里的 `simd<T>` 用这一轮的 `vl` 读写（`vsetvli` 之后不带掩码的 `vle`/`vse`），不再用掩码寄存器；`load(s, i, m)` 得到的 vl 之后的通道仍为 0。在 SVE 上它是 `whilelo` 给出的谓词。
+
+### 2.9.3 架构专用的指令：`arch.neon` 与 `arch.rvv`
+
+`simd<T, N>` 和 `simd<T>` 表达不了的几种指令放在这两个内建模块里，参数和返回值都是 simd 类型。两个模块在任何架构上都可以导入，调用要写在对应架构的 `@if (arch == "...")` 里；需要扩展的函数和 `@target_feature` 函数一样，要 `cpu.has` 保护或在标了这个扩展的函数里调用。每个函数都会内联成一条（或几条）指令。
+
+`import arch.neon;`（aarch64）
+
+| 函数 | 指令 | 说明 |
+|---|---|---|
+| `neon.tbl(t: simd<u8, 16>, i: simd<u8, 16>) -> simd<u8, 16>` | `tbl` | 查表：第 j 个通道是 `t[i[j]]`，`i[j] >= 16` 时为 0 |
+| `neon.tbl2(a, b, i)` | `tbl` | 两个表拼成 32 项 |
+| `neon.sdot(acc: simd<i32, 4>, a: simd<i8, 16>, b: simd<i8, 16>) -> simd<i32, 4>` | `sdot` | 每 4 个 i8 乘积之和加到 acc 的一个通道；需要 `"dotprod"` |
+| `neon.udot(acc: simd<u32, 4>, a: simd<u8, 16>, b: simd<u8, 16>)` | `udot` | 无符号版本；需要 `"dotprod"` |
+| `neon.addp_f32(a, b: simd<f32, 4>)`、`neon.addp_i32(a, b: simd<i32, 4>)` | `faddp`、`addp` | 相邻两个通道相加：前一半来自 a，后一半来自 b |
+| `neon.mull_u8(a, b: simd<u8, 8>) -> simd<u16, 8>`、`neon.mull_i16(a, b: simd<i16, 4>) -> simd<i32, 4>` | `umull`、`smull` | 乘法，结果位宽加倍 |
+| `neon.qrdmulh_i16(a, b: simd<i16, 8>) -> simd<i16, 8>` | `sqrdmulh` | 定点 Q15 乘法，取整并饱和 |
+| `neon.rbit(v: simd<u8, 16>)` | `rbit` | 每个字节按位倒序 |
+
+`import arch.rvv;`（riscv64，可伸缩 `simd<T>`，在标了 `"v"` 的函数里用）；T 为 `u8`、`u16`、`u32`、`i32`、`f32`、`u64`、`f64`，下标和 T 同宽
+
+| 函数 | 指令 | 说明 |
+|---|---|---|
+| `rvv.gather_T(v: simd<T>, idx: simd<uN>) -> simd<T>` | `vrgather.vv` | 第 j 个通道是 `v[idx[j]]`，越界时为 0 |
+| `rvv.slide_down_T(v: simd<T>, n: int) -> simd<T>` | `vslidedown` | 第 j 个通道是 `v[j + n]`，越界时为 0 |
+| `rvv.slide_up_T(low: simd<T>, v: simd<T>, n: int) -> simd<T>` | `vslideup` | 前 n 个通道取 low，其余是 `v[j - n]` |
+| `rvv.compress_T(v: simd<T>, m, fill: simd<T>) -> simd<T>` | `vcompress.vm` | 把掩码为真的通道依次排到前面，其余通道取 fill |
+
+SVE 的模块（`arch.sve`）还没有。
 
 ## 2.10 布局查询
 

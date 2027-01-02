@@ -104,6 +104,16 @@ struct FunctionState {
 
     // 当前语句的临时值，以产生它的 LLVM 值为键
     std::vector<std::pair<llvm::Value*, OwnedTemp>> ownedTemps;
+
+    // for (i, m) in simd<T>.steps(n) 的掩码变量（SymbolInfo*）→ 这一轮的通道数（i32）：
+    // 用这个掩码读写时按长度（RVV 的 vl）而不是按掩码
+    std::unordered_map<const void*, llvm::Value*> simdStepLen;
+    // 正在生成的 async 函数（协程）：帧、挂起时返回的块、不会走到的销毁块
+    llvm::Value* coroHandle = nullptr;
+    llvm::Value* coroId = nullptr;
+    llvm::BasicBlock* coroExit = nullptr;
+    llvm::BasicBlock* coroDestroy = nullptr;
+    std::unordered_map<const void*, bool> simdStepEvl;
 };
 
 struct CodeGenContext: public FunctionState
@@ -391,6 +401,12 @@ struct Func: public Stmt
     // @target_feature("v", ...)：函数使用的 CPU 扩展（调用处由语义分析检查 cpu.has 保护）
     std::vector<std::string> targetFeatures;
     int featureLine = 0, featureColumn = 0;
+    // @dispatch("sve", "neon")：写出的扩展（可以有别的架构的）；语义分析留下当前架构要另编一份的，按先后是优先次序
+    bool isAsync = false;   // async func：编成协程，最后两个参数是隐藏的 __actx 与 __atask，返回 void
+    TypeInfo asyncResult;   // isAsync 时 return 的类型，也是 await 调用的结果（没有结果时为 void）
+    std::vector<std::string> dispatchFeatures;
+    std::vector<std::string> dispatchVariants;
+    int dispatchLine = 0, dispatchColumn = 0;
     // 泛型函数的类型参数：className 为参数名，typeParams[0]（若有）为约束；为空表示普通函数
     std::vector<TypeInfo> typeParams;
     int declEndLine = 0, declEndColumn = 0; // 整个声明的结束位置（泛型实例化时重新解析）
@@ -402,6 +418,7 @@ struct Func: public Stmt
 
     // 创建函数原型；顶层函数在生成任何函数体之前统一声明，从而可以先使用后定义
     llvm::Function* declare(CodeGenContext& ctx) const;
+    void emitDispatch(llvm::Function* function, CodeGenContext& ctx) const;
 
     void print(int indent = 0) const override;
 
@@ -535,6 +552,7 @@ struct ContinueStmt: public Stmt
 struct ReturnStmt: public Stmt
 {
     std::unique_ptr<Expr> value; // Nullable (无表达式则返回默认值)
+    std::unique_ptr<Expr> asyncFinish; // async 函数体里：语义分析换成 __atask.__finish(值)
     explicit ReturnStmt(std::unique_ptr<Expr> value = nullptr);
     void print(int indent = 0) const override;
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
@@ -583,6 +601,8 @@ struct DeferStmt: public Stmt
 struct ForInStmt: public Stmt
 {
     std::string valName;              // 循环变量名
+    std::string maskName;             // for (i, m) in simd<T>.steps(n) 的掩码名，其余为空
+    bool evl = false;                 // steps 循环按 RVV 的 vl 读写（可伸缩，函数标了 "v"）
     std::unique_ptr<Expr> iterable;   // 容器、字符串或 channel
     std::unique_ptr<StmtList> body;   // 循环体
     TypeInfo iterableType;
@@ -1012,10 +1032,37 @@ struct LambdaExpr: public Expr
     std::vector<SymbolInfo*> captures;
 
     bool sendable = false;  // spawn -> T { ... } 的函数体：捕获按 spawn 的规则检查
+    bool isAsync = false;   // async -> T { ... } 的函数体：编成协程，参数是 (__actx, __atask)
+    TypeInfo asyncResult;   // isAsync 时 return 的类型（没有结果时为 void）
     LambdaExpr(std::unique_ptr<ParamList> params, std::unique_ptr<StmtList> body, TypeInfo returnType);
 
     void print(int indent = 0) const override;
 
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+// await t、await f(x)：在 async 函数里等一个 task，没做完时挂起（不占线程）
+struct AwaitExpr: public Expr
+{
+    std::unique_ptr<Expr> operand;      // task<T>，或者一个 async 函数的调用
+    // 语义分析填写：保存 task 的隐藏局部变量、它的初值、登记恢复点与取结果的调用
+    std::string taskVar;
+    std::unique_ptr<Expr> taskInit;     // operand 本身（task），或 __task_new<T>()（调用 async 函数时）
+    std::unique_ptr<Expr> start;        // 调用 async 函数：f(x, __actx, __awaitN)；等现成的 task 时为空
+    std::unique_ptr<Expr> registerCall; // __awaitN.__await(__actx, 帧)
+    std::unique_ptr<Expr> waitCall;     // __awaitN.wait()
+    TypeInfo type;                      // 结果类型（void 时没有值）
+    Scope* scopeAt = nullptr;
+
+    explicit AwaitExpr(std::unique_ptr<Expr> operand);
+    void print(int indent = 0) const override;
+    llvm::Value* codeGen(CodeGenContext& ctx) const override;
+};
+
+// 协程的帧地址（i64）：await 登记恢复点时用，只由语义分析生成
+struct CoroFrameExpr: public Expr
+{
+    void print(int indent = 0) const override;
     llvm::Value* codeGen(CodeGenContext& ctx) const override;
 };
 

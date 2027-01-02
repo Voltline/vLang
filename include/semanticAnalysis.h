@@ -58,11 +58,13 @@ private:
     int unsafeDepth = 0; // unsafe 块嵌套深度
     // @target_feature：当前函数编译时打开的 CPU 扩展（闭包、spawn 的函数体为空）
     std::vector<std::string> funcFeatures;
+    bool simdStepsHere = false; // 正在分析 for (i, m) in 的 iterable：允许 simd<T>.steps(n)
     // if (cpu.has("v")) { ... } 里可以调用需要这些扩展的函数
     std::vector<std::set<std::string>> guardFeatures;
     std::set<std::string> availableFeatures() const;
     bool scalableAllowed() const;
     void checkTargetFeatures(Func& func);
+    void checkDispatch(Func& func, bool topLevel);
     void checkFeatureCall(const ASTNode& node, const Func& callee, const std::string& name);
     std::set<std::string> guardedFeatures(const BoolExpr& condition) const;
     void analyzeCpuHas(MethodCallExpr& call);
@@ -187,7 +189,9 @@ private:
 
     // ===== 声明阶段：对全部源文件依次执行，之后才分析代码体 =====
     void registerBuiltins();
-    void importBuiltinModule(const std::string& name);
+    void importBuiltinModule(const std::string& name, const std::string& alias);
+    // arch.neon / arch.rvv 的函数（LLVM 名字）→ 需要的 CPU 扩展与所属架构
+    std::map<std::string, std::pair<std::string, std::string>> archFnNeeds;
     void declareModule(Program& module);
     void linkImports(Program& module);
     void registerClasses(const std::vector<Program*>& modules);
@@ -217,6 +221,12 @@ private:
     void analyzeFunc(Func& func);
     void analyzeSpawn(SpawnStmt& spawn);
     void analyzeLambda(LambdaExpr& lambda);
+    void analyzeAwait(AwaitExpr& expr);
+    void markAsyncParams(Scope* bodyScope, const ParamList* params);
+    bool inAsync = false;        // 正在分析 async 函数或 async 块的函数体（嵌套的普通函数里为 false）
+    bool nextBodyAsync = false;  // 下一个 analyzeBody 是 async 的
+    bool allowAsyncCall = false; // 正在分析 await 的操作数：可以调用 async 函数
+    int awaitCounter = 0;
     void analyzeDefer(DeferStmt& defer);
     // 在新的捕获环境中分析函数体
     void reportMissingReturn(const ASTNode& owner, const StmtList* body, const TypeInfo& type);
