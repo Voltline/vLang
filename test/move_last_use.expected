@@ -1,0 +1,26 @@
+push last use 0
+push then read 1 b
+outer var in loop 2
+loop local 0
+let and assign 0
+branch 0
+captured var true
+captured h
+literals 0
+twice 1
+param 1
+clear 10
+drop a
+drop d
+drop d
+drop k
+drop param
+end i1 1 e c
+drop j
+drop i1
+drop i2
+drop h
+drop g
+drop e
+drop c
+drop b

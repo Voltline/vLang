@@ -1,0 +1,81 @@
+// 局部变量在最后一次使用时移走：不做 retain，变量不再持有对象，容器清空时对象就释放
+import std;
+
+class Item {
+    let name: string;
+    Item(n: string) { this.name = n; }
+    ~Item() { println(f"drop {this.name}"); }
+}
+
+struct Pair { let a: Item; let b: Item; }
+
+func retains() -> int {
+    let _, _, r, _ = std.alloc_counters();
+    std.reset_counters();
+    return r;
+}
+
+func keep_param(v: vector<Item>, x: Item) {
+    let y = x; // 形参是借用的，不能移走
+    v.push(y);
+}
+
+func main() {
+    std.set_counters(true);
+    let v: vector<Item> = [];
+    std.reset_counters();
+
+    let a = new Item("a");
+    v.push(a);
+    println("push last use", retains());
+
+    let b = new Item("b");
+    v.push(b);
+    println("push then read", retains(), b.name);
+
+    let c = new Item("c");
+    for (let i = 0; i < 2; i += 1) { v.push(c); }
+    println("outer var in loop", retains());
+
+    for (let i = 0; i < 2; i += 1) {
+        let d = new Item("d");
+        v.push(d);
+    }
+    println("loop local", retains());
+
+    let e = new Item("e");
+    let e2 = e;
+    let f: Item = nil;
+    f = e2;
+    println("let and assign", retains());
+
+    let g = new Item("g");
+    if (v.len() > 100) { v.push(g); }
+    println("branch", retains());
+
+    let h = new Item("h");
+    let show = func() { println("captured", h.name); };
+    v.push(h);
+    println("captured var", retains() > 0);
+    show();
+    let _ = retains();
+
+    let i1 = new Item("i1");
+    let i2 = new Item("i2");
+    let p = Pair(a: i1, b: i2);
+    let j = new Item("j");
+    let w = [j];
+    println("literals", retains());
+
+    let k = new Item("k");
+    v.push(k);
+    v.push(k);
+    println("twice", retains());
+
+    keep_param(v, new Item("param"));
+    println("param", retains());
+
+    println("clear", v.len());
+    v.clear();
+    println("end", p.a.name, w.len(), f.name, c.name);
+}

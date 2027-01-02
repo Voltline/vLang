@@ -262,6 +262,7 @@ void SemanticAnalyzer::analyze(Program& program)
     for (auto* module : modules) analyzeModule(*module);
     analyzeInstances();
     resolveIndirectCaptures();
+    markLastUses();
     for (const auto& use : functionUses) {
         if (!use.function->captures.empty()) {
             reportError(*use.node, "嵌套函数 " + use.function->name->ident + " 按引用使用了外层变量 "
@@ -293,11 +294,13 @@ static const TypeInfo i64Type = [] {
 }();
 
 static void addBuiltin(Scope& scope, const std::string& name, const std::string& llvmName,
-                       const std::vector<TypeInfo>& params, const TypeInfo& returnType)
+                       const std::vector<TypeInfo>& params, const TypeInfo& returnType,
+                       const std::vector<std::string>& paramNames = {})
 {
     SymbolInfo info(SymbolKind::Function, name);
     info.llvmName = llvmName;
     info.paramTypes = params;
+    if (paramNames.size() == params.size()) info.paramNames = paramNames;
     info.returnType = returnType;
     info.isBuiltin = true;
     scope.declare(name, info);
@@ -306,8 +309,9 @@ static void addBuiltin(Scope& scope, const std::string& name, const std::string&
 void SemanticAnalyzer::registerBuiltins()
 {
     auto declareBuiltin = [&](const std::string& name, const std::string& llvmName,
-                              const std::vector<TypeInfo>& params, const TypeInfo& returnType) {
-        addBuiltin(*rootScope, name, llvmName, params, returnType);
+                              const std::vector<TypeInfo>& params, const TypeInfo& returnType,
+                              const std::vector<std::string>& names = {}) {
+        addBuiltin(*rootScope, name, llvmName, params, returnType, names);
     };
     // 内存监测与环回收（统计值为 i64，由代码生成截断）
     declareBuiltin("memory_stats",      "vlang_memory_stats",      {}, voidType);
@@ -317,7 +321,7 @@ void SemanticAnalyzer::registerBuiltins()
     declareBuiltin("total_freed",       "vlang_total_freed",       {}, intType);
     declareBuiltin("total_collections", "vlang_total_collections", {}, intType);
     declareBuiltin("cycle_threshold",   "vlang_cycle_threshold",   {}, intType);
-    declareBuiltin("set_cycle_threshold", "vlang_set_cycle_threshold", {i64Type}, voidType);
+    declareBuiltin("set_cycle_threshold", "vlang_set_cycle_threshold", {i64Type}, voidType, {"candidates"});
     declareBuiltin("collect_cycles",    "vlang_collect_cycles",    {}, voidType);
     declareBuiltin("pause_cycles",      "vlang_pause_cycles",      {}, voidType);
     declareBuiltin("resume_cycles",     "vlang_resume_cycles",     {}, voidType);
@@ -430,14 +434,15 @@ void SemanticAnalyzer::registerBuiltins()
 void SemanticAnalyzer::importBuiltinModule(const std::string& name)
 {
     auto declareBuiltin = [&](const std::string& fnName, const std::string& llvmName,
-                              const std::vector<TypeInfo>& params, const TypeInfo& returnType) {
-        addBuiltin(*moduleScope, fnName, llvmName, params, returnType);
+                              const std::vector<TypeInfo>& params, const TypeInfo& returnType,
+                              const std::vector<std::string>& names = {}) {
+        addBuiltin(*moduleScope, fnName, llvmName, params, returnType, names);
     };
     if (name == "std") {
         declareBuiltin("std.clock_ms", "vlang_clock_ms", {}, floatType);
         declareBuiltin("std.time",     "vlang_time",     {}, i64Type);
-        declareBuiltin("std.format_time", "vlang_format_time", {i64Type, stringType}, stringType);
-        declareBuiltin("std.sleep_ms", "vlang_sleep_ms", {intType}, voidType);
+        declareBuiltin("std.format_time", "vlang_format_time", {i64Type, stringType}, stringType, {"when", "fmt"});
+        declareBuiltin("std.sleep_ms", "vlang_sleep_ms", {intType}, voidType, {"ms"});
         {
             // std.after(ms)：ms 毫秒后收到一个 true 的 channel，用于 select 的超时分支
             TypeInfo boolType{ SymbolKind::Int, {}, 0 };
@@ -445,10 +450,10 @@ void SemanticAnalyzer::importBuiltinModule(const std::string& name)
             boolType.isUnsigned = true;
             TypeInfo timerChannel{ SymbolKind::Channel, {} };
             timerChannel.typeParams.push_back(boolType);
-            declareBuiltin("std.after", "vlang_after", {i64Type}, timerChannel);
+            declareBuiltin("std.after", "vlang_after", {i64Type}, timerChannel, {"ms"});
         }
         declareBuiltin("std.rand",     "vlang_rand",     {},        intType);
-        declareBuiltin("std.srand",    "vlang_srand",    {intType}, voidType);
+        declareBuiltin("std.srand",    "vlang_srand",    {intType}, voidType, {"seed"});
         declareBuiltin("std.thread_allocs",   "vlang_thread_allocs",   {}, i64Type);
         declareBuiltin("std.thread_frees",    "vlang_thread_frees",    {}, i64Type);
         declareBuiltin("std.thread_retains",  "vlang_thread_retains",  {}, i64Type);
@@ -460,22 +465,22 @@ void SemanticAnalyzer::importBuiltinModule(const std::string& name)
         {
             // std.parallel_for(lo, hi, grain) func(a: int, b: int) { ... }：[lo, hi) 按 grain 切成块并行执行
             TypeInfo body = makeFuncType(voidType, { intType, intType });
-            declareBuiltin("std.parallel_for", "vlang_parallel_for", {intType, intType, intType, body}, voidType);
+            declareBuiltin("std.parallel_for", "vlang_parallel_for", {intType, intType, intType, body}, voidType, {"lo", "hi", "grain", "body"});
             // parallel_chunks / parallel_reduce 是内建源码里的泛型函数
             if (SymbolInfo* f = moduleScope->lookup("__parallel_chunks")) moduleScope->alias("std.parallel_chunks", f);
             if (SymbolInfo* f = moduleScope->lookup("__parallel_reduce")) moduleScope->alias("std.parallel_reduce", f);
         }
     } else if (name == "net") {
-        declareBuiltin("net.tcp_listen",  "vlang_net_tcp_listen",  {intType},               intType);
-        declareBuiltin("net.tcp_accept",  "vlang_net_tcp_accept",  {intType},               intType);
-        declareBuiltin("net.tcp_connect", "vlang_net_tcp_connect", {stringType, intType},    intType);
-        declareBuiltin("net.tcp_send",    "vlang_net_tcp_send",    {intType, stringType},    intType);
-        declareBuiltin("net.tcp_recv",    "vlang_net_tcp_recv",    {intType, intType},       stringType);
-        declareBuiltin("net.close",       "vlang_net_close",       {intType},               voidType);
+        declareBuiltin("net.tcp_listen",  "vlang_net_tcp_listen",  {intType},               intType, {"port"});
+        declareBuiltin("net.tcp_accept",  "vlang_net_tcp_accept",  {intType},               intType, {"fd"});
+        declareBuiltin("net.tcp_connect", "vlang_net_tcp_connect", {stringType, intType},    intType, {"host", "port"});
+        declareBuiltin("net.tcp_send",    "vlang_net_tcp_send",    {intType, stringType},    intType, {"fd", "data"});
+        declareBuiltin("net.tcp_recv",    "vlang_net_tcp_recv",    {intType, intType},       stringType, {"fd", "max"});
+        declareBuiltin("net.close",       "vlang_net_close",       {intType},               voidType, {"fd"});
         declareBuiltin("net.udp_socket",  "vlang_net_udp_socket",  {},                      intType);
-        declareBuiltin("net.udp_bind",    "vlang_net_udp_bind",    {intType, intType},       intType);
-        declareBuiltin("net.udp_sendto",  "vlang_net_udp_sendto",  {intType, stringType, intType, stringType}, intType);
-        declareBuiltin("net.udp_recvfrom","vlang_net_udp_recvfrom",{intType, intType},       stringType);
+        declareBuiltin("net.udp_bind",    "vlang_net_udp_bind",    {intType, intType},       intType, {"fd", "port"});
+        declareBuiltin("net.udp_sendto",  "vlang_net_udp_sendto",  {intType, stringType, intType, stringType}, intType, {"fd", "host", "port", "data"});
+        declareBuiltin("net.udp_recvfrom","vlang_net_udp_recvfrom",{intType, intType},       stringType, {"fd", "max"});
     }
 }
 
@@ -1758,6 +1763,38 @@ void SemanticAnalyzer::declareVariable(const ASTNode& node, const std::string& n
     info.declCol = node.column;
     info.declEndCol = node.endColumn > 0 ? node.endColumn : node.column;
     declareSymbol(name, info);
+    recordLocalDecl(name);
+}
+
+void SemanticAnalyzer::recordLocalDecl(const std::string& name)
+{
+    if (captureFrames.empty()) return; // 全局变量
+    if (SymbolInfo* symbol = currentScope->lookupLocal(name)) localDecls[symbol] = { useLoopDepth, captureFrames.size() };
+}
+
+// 一次引用可以移走变量，需要同时满足：
+// - 它是源码里对这个变量的最后一次引用，而且和声明在同一层函数、同一层循环里：
+//   执行到它之后，控制流只会往后走，后面不再有人读这个变量；
+// - 它所在的语句，以及包住它的语句（if 条件、match 的对象、for-in 的容器）里没有别的引用：
+//   求值顺序不影响结果，也没有借用自这个变量、活得比这次引用更久的值；
+// - 变量没有被取地址，也没有被嵌套函数、匿名函数或 spawn 捕获。
+// 代码生成还要再看一遍：交出所有权的位置、类型不需要转换、作用域里没有 defer
+void SemanticAnalyzer::markLastUses()
+{
+    for (auto& [symbol, uses] : localUses) {
+        auto decl = localDecls.find(symbol);
+        if (decl == localDecls.end() || uses.empty()) continue;
+        if (symbol->escapes || capturedFrom.count(symbol)) continue;
+        const VarUse& last = uses.back();
+        if (last.loopDepth != decl->second.loopDepth || last.frameDepth != decl->second.frameDepth) continue;
+        bool shared = false;
+        for (size_t i = 0; i + 1 < uses.size() && !shared; ++i) {
+            const int stmt = uses[i].openStmts.empty() ? -1 : uses[i].openStmts.back();
+            shared = uses[i].ident == last.ident
+                || std::find(last.openStmts.begin(), last.openStmts.end(), stmt) != last.openStmts.end();
+        }
+        if (!shared) last.ident->lastUse = true;
+    }
 }
 
 void SemanticAnalyzer::declareParams(const ParamList* params)
@@ -2261,6 +2298,9 @@ static TypeInfo channelElemType(const TypeInfo& channel)
 void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
 {
     stmt.scope = currentScope;
+    struct CloseStmt { std::vector<int>& open; ~CloseStmt() { open.pop_back(); } };
+    openStmts.push_back(++stmtCounter);
+    CloseStmt closeStmt{ openStmts };
     if (auto decl = dynamic_cast<DeclareStmt*>(&stmt)) {
         // 先分析初值再声明：初值中的同名变量指向外层
         TypeInfo& type = decl->name->type;
@@ -2360,22 +2400,26 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt)
             exitScope();
         }
     } else if (auto whileStmt = dynamic_cast<WhileStmt*>(&stmt)) {
+        useLoopDepth++;
         analyzeBoolExpr(*whileStmt->condition);
         checkScalarCondition(*whileStmt->condition);
         whileStmt->loopBodyScope = enterScope();
         loopDepth++;
         analyzeStmts(whileStmt->loop_body.get());
         loopDepth--;
+        useLoopDepth--;
         exitScope();
     } else if (auto forStmt = dynamic_cast<ForStmt*>(&stmt)) {
         forStmt->loopBodyScope = enterScope();
         if (forStmt->init) analyzeStmt(*forStmt->init);
+        useLoopDepth++;
         analyzeBoolExpr(*forStmt->condition);
         checkScalarCondition(*forStmt->condition);
         if (forStmt->step) analyzeStmt(*forStmt->step);
         loopDepth++;
         analyzeStmts(forStmt->loop_body.get());
         loopDepth--;
+        useLoopDepth--;
         exitScope();
     } else if (auto funcDefStmt = dynamic_cast<Func*>(&stmt)) {
         const std::string& funcName = funcDefStmt->name->ident;
@@ -2468,10 +2512,12 @@ void SemanticAnalyzer::analyzeForIn(ForInStmt& stmt)
     stmt.elemType.isConst = false;
     stmt.elemType.isReadonly = false;
     stmt.loopBodyScope = enterScope();
+    useLoopDepth++; // 循环变量每一轮都是新的值
     declareVariable(stmt, stmt.valName, stmt.elemType);
     loopDepth++;
     analyzeStmts(stmt.body.get());
     loopDepth--;
+    useLoopDepth--;
     exitScope();
 }
 
@@ -2647,6 +2693,7 @@ void SemanticAnalyzer::analyzeMultiDeclare(MultiDeclareStmt& stmt)
             varType.isConst = false;
             varType.isReadonly = false;
             declareSymbol(name, SymbolInfo{ name, varType });
+            recordLocalDecl(name);
             anyNew = true;
         } else if (existing) {
             const TypeInfo type = typeInfoFromSymbol(existing);
@@ -2922,6 +2969,9 @@ void SemanticAnalyzer::analyzeIdent(IdentExpr& ident)
         }
         addCapture(captureFrames, ident.symbol, declScope);
         if (!parallelFrames.empty() && outsideParallel(declScope)) parallelFrames.back().uses[ident.symbol].first++;
+        if (localDecls.count(ident.symbol)) {
+            localUses[ident.symbol].push_back({ &ident, useLoopDepth, captureFrames.size(), openStmts });
+        }
     }
 }
 

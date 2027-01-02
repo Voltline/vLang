@@ -232,3 +232,128 @@ void vlang_string_bytes(void* s, VlangSpan* out) {
     out->len = n;
     out->owner = s;
 }
+
+/* ===== Formatting buffer (f-strings): a string the buffer owns alone, grown in place =====
+ * Part of the core runtime, so freestanding code (a kernel module) can use f-strings; only
+ * floats and printing (vlang_fmt.c) need libc. */
+
+void* vlang_fmt_new(void)
+{
+    VlangFmt* f = (VlangFmt*)vlang__mem_alloc_raw(sizeof(VlangFmt));
+    f->str = (VlangString*)vlang__string_with_capacity(16); /* most results are short; grows by doubling */
+    return f;
+}
+
+static char* fmt_reserve(VlangFmt* f, size_t extra)
+{
+    f->str = (VlangString*)vlang__string_reserve(f->str, extra);
+    char* at = f->str->data + f->str->len;
+    f->str->len += extra;
+    return at;
+}
+
+void vlang_fmt_text(void* fmt, const char* data, int32_t len)
+{
+    __builtin_memcpy(fmt_reserve((VlangFmt*)fmt, (size_t)len), data, (size_t)len);
+}
+
+/* Write text padded to width; with zero, the zeros go after the sign */
+void vlang__fmt_pad(VlangFmt* f, const char* text, size_t len, int right, int zero, int32_t width)
+{
+    size_t pad = width > 0 && (size_t)width > len ? (size_t)width - len : 0;
+    char* at = fmt_reserve(f, len + pad);
+    if (zero && right) {
+        size_t sign = len > 0 && (*text == '-' || *text == '+');
+        __builtin_memcpy(at, text, sign);
+        __builtin_memset(at + sign, '0', pad);
+        __builtin_memcpy(at + sign + pad, text + sign, len - sign);
+        return;
+    }
+    if (right) { __builtin_memset(at, ' ', pad); at += pad; }
+    __builtin_memcpy(at, text, len);
+    if (!right) __builtin_memset(at + len, ' ', pad);
+}
+
+void vlang_fmt_str(void* fmt, const void* str, int32_t align, int32_t width, int32_t precision)
+{
+    size_t len = (size_t)vlang_string_len(str);
+    if (precision >= 0 && (size_t)precision < len) len = (size_t)precision;
+    vlang__fmt_pad((VlangFmt*)fmt, vlang_string_cstr(str), len, align == '>', 0, width);
+}
+
+void vlang_fmt_bool(void* fmt, int32_t value, int32_t align, int32_t width)
+{
+    vlang__fmt_pad((VlangFmt*)fmt, value ? "true" : "false", value ? 4 : 5, align == '>', 0, width);
+}
+
+void vlang_fmt_int(void* fmt, int64_t value, int32_t bits, int32_t type, int32_t align, int32_t zero, int32_t width)
+{
+    char buf[72];
+    if (type == 'c') {
+        buf[0] = (char)value;
+        vlang__fmt_pad((VlangFmt*)fmt, buf, 1, align == '>', 0, width);
+        return;
+    }
+    int is_signed = type == 0 || type == 'd';
+    uint64_t rest = (uint64_t)value;
+    if (is_signed && value < 0) rest = 0 - rest;
+    if (!is_signed && bits < 64) rest &= ((uint64_t)1 << bits) - 1;  /* negative values in their own width */
+    unsigned base = type == 'x' || type == 'X' ? 16 : type == 'o' ? 8 : type == 'b' ? 2 : 10;
+    const char* digits = type == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+    char* p = buf + sizeof(buf);
+    do { *--p = digits[rest % base]; rest /= base; } while (rest);
+    if (is_signed && value < 0) *--p = '-';
+    vlang__fmt_pad((VlangFmt*)fmt, p, (size_t)(buf + sizeof(buf) - p), align != '<', zero, width);
+}
+
+void vlang_fmt_uint(void* fmt, uint64_t value, int32_t bits, int32_t type, int32_t align, int32_t zero, int32_t width)
+{
+    char buf[72];
+    if (type == 'c') {
+        buf[0] = (char)value;
+        vlang__fmt_pad((VlangFmt*)fmt, buf, 1, align == '>', 0, width);
+        return;
+    }
+    uint64_t rest = value;
+    if (bits < 64) rest &= ((uint64_t)1 << bits) - 1;
+    unsigned base = type == 'x' || type == 'X' ? 16 : type == 'o' ? 8 : type == 'b' ? 2 : 10;
+    const char* digits = type == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+    char* p = buf + sizeof(buf);
+    do { *--p = digits[rest % base]; rest /= base; } while (rest);
+    vlang__fmt_pad((VlangFmt*)fmt, p, (size_t)(buf + sizeof(buf) - p), align != '<', zero, width);
+}
+
+void vlang_fmt_ptr(void* fmt, const void* value, int32_t align, int32_t width)
+{
+    char buf[20];
+    char* p = buf + sizeof(buf);
+    uint64_t rest = (uint64_t)(uintptr_t)value;
+    if (!value) {
+        vlang__fmt_pad((VlangFmt*)fmt, "nil", 3, align == '>', 0, width);
+        return;
+    }
+    do { *--p = "0123456789abcdef"[rest % 16]; rest /= 16; } while (rest);
+    *--p = 'x';
+    *--p = '0';
+    vlang__fmt_pad((VlangFmt*)fmt, p, (size_t)(buf + sizeof(buf) - p), align == '>', 0, width);
+}
+
+/* The formatted string, with one reference; frees the buffer */
+void* vlang_fmt_end(void* fmt)
+{
+    VlangFmt* f = (VlangFmt*)fmt;
+    VlangString* s = f->str;
+    vlang__mem_free(f, sizeof(VlangFmt));
+    s->data[s->len] = '\0';
+    if (s->len == 0) {
+        vlang_release(s);
+        return NULL;
+    }
+    if (s->cap - s->len > 16 + s->len) {
+        /* more than half empty: results often live on (map keys, fields), so trim the slack */
+        void* exact = vlang_string_new(s->data, s->len);
+        vlang_release(s);
+        return exact;
+    }
+    return s;
+}

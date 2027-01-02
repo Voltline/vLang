@@ -565,7 +565,10 @@ CompletionItem symbolItem(const Analysis& a, const std::string& label, const Sym
             it.detail = "func " + label + joinParams(it.params) + returnText(s->funcDef->returnType);
             it.doc = leadingComment(s->funcDef->fileId, s->funcDef->lineno);
         } else {
-            for (const auto& t : s->paramTypes) it.params.push_back(describeType(t));
+            for (size_t i = 0; i < s->paramTypes.size(); ++i) {
+                const std::string type = describeType(s->paramTypes[i]);
+                it.params.push_back(i < s->paramNames.size() ? s->paramNames[i] + ": " + type : type);
+            }
             it.detail = "func " + label + joinParams(it.params) + (s->isVariadic ? " ..." : "") + returnText(s->returnType);
         }
         return it;

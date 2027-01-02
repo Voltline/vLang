@@ -144,16 +144,23 @@ def complete_at(source, marker, extra=0):
     return {i["label"]: i for i in (comp or {}).get("items", [])}, at
 
 
-head = text.split("func main()")[0].replace("import modules.vis.a.shapes;", "import modules.vis.a.shapes;\nimport std;\nimport net;")
+head = text.split("func main()")[0].replace("import modules.vis.a.shapes;", "import modules.vis.a.shapes;\nimport std;\nimport net;\nimport os;")
 unfinished = head + "func main() {\n    let c = new Counter();\n    net."
 items, _ = complete_at(unfinished, "    net.")
 check("module members, unclosed body", {"tcp_listen", "tcp_accept"} <= set(items), sorted(items))
-check("module member signature", items.get("tcp_listen", {}).get("detail", "").startswith("func tcp_listen(int)"), items.get("tcp_listen"))
+check("module member signature", items.get("tcp_listen", {}).get("detail", "") == "func tcp_listen(port: int) -> int", items.get("tcp_listen"))
+check("builtin parameter names", items.get("udp_sendto", {}).get("detail") == "func udp_sendto(fd: int, host: string, port: int, data: string) -> int", items.get("udp_sendto"))
 items, _ = complete_at(head + "func main() {\n    let c = new Counter();\n    println(c.\n    let x = 1;\n}\n", "println(c.")
 check("member, unclosed call", {"count", "bump"} <= set(items), sorted(items))
 check("method signature", items.get("bump", {}).get("detail") == "func Counter.bump(by: int) -> int", items.get("bump"))
 items, _ = complete_at(head + "func main() {\n    let counter = new Counter();\n    let total = 3\n    std.sl\n}\n", "std.sl")
 check("std members, missing semicolon above", "sleep_ms" in items and "parallel_for" in items, sorted(items))
+items, _ = complete_at(head + "func main() {\n    std.\n}\n", "    std.")
+check("std parameter names", items.get("format_time", {}).get("detail") == "func format_time(when: i64, fmt: string) -> string"
+      and items.get("parallel_for", {}).get("detail", "").startswith("func parallel_for(lo: int, hi: int, grain: int, body: "),
+      (items.get("format_time"), items.get("parallel_for")))
+items, _ = complete_at(head + "func main() {\n    os.\n}\n", "    os.")
+check("os parameter names", items.get("set_env", {}).get("detail") == "func set_env(name: string, value: string) -> error", items.get("set_env"))
 items, _ = complete_at(head + "func main() {\n    let counter = new Counter();\n    if (counter.count > 0) {\n        cou", "        cou")
 check("locals in scope", {"counter", "twice", "Counter", "let"} <= set(items), sorted(items))
 check("local detail", items.get("counter", {}).get("detail") == "let counter: Counter", items.get("counter"))
@@ -175,7 +182,8 @@ send({"jsonrpc": "2.0", "method": "textDocument/didChange",
       "params": {"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": sig_src}]}})
 sl = sig_src.split("\n")
 sig = request("textDocument/signatureHelp", {"textDocument": doc, "position": {"line": len(sl) - 2, "character": len(sl[-2])}})
-check("module signature help", sig and sig["signatures"][0]["label"].startswith("func tcp_listen(int)") and sig["activeParameter"] == 0, sig)
+check("module signature help", sig and sig["signatures"][0]["label"] == "func tcp_listen(port: int) -> int"
+      and sig["signatures"][0]["parameters"] == [{"label": "port: int"}] and sig["activeParameter"] == 0, sig)
 
 # 语法错误的文件：服务器照常报告诊断，不会退出
 send({"jsonrpc": "2.0", "method": "textDocument/didChange",

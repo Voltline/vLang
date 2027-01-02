@@ -591,7 +591,8 @@ static llvm::Value* emitContainerMethod(const MethodCallExpr& call, const TypeIn
     // 求值元素并取得其所有权，交给容器
     auto ownedElement = [&](size_t i) -> llvm::Value* {
         llvm::Value* val = emitConvertedValue(call, arg(i), elem, ctx, true);
-        return val ? takeOwned(val, elem, ctx) : nullptr;
+        // 元素是最后一个要求值的参数：移走变量之后不会再从中途返回
+        return val ? (i + 1 == argCount ? takeOwnedFrom(arg(i), val, elem, ctx) : takeOwned(val, elem, ctx)) : nullptr;
     };
     auto spill = [&](llvm::Value* val) {
         llvm::AllocaInst* tmp = createEntryAlloca(ctx, val->getType(), "arg.tmp");
@@ -790,7 +791,7 @@ static llvm::Value* emitSyncMethod(const MethodCallExpr& call, const TypeInfo& t
             if (name == "get") return loadValue(slot, valueType, ctx);
             llvm::Value* v = emitConvertedValue(call, arg(0), valueType, ctx);
             if (!v) return nullptr;
-            v = takeOwned(v, valueType, ctx);
+            v = takeOwnedFrom(arg(0), v, valueType, ctx);
             if (!v) return nullptr;
             emitReplace(slot, v, valueType, nullptr, ctx);
             return b.getInt32(0);
@@ -1227,6 +1228,11 @@ void StructInitExpr::print(int indent) const
 llvm::Value* StructInitExpr::codeGen(CodeGenContext& ctx) const
 {
     if (asCall) return asCall->codeGen(ctx);
+    // 后面的字段可能从中途返回（try）：那时已经写进这里的值不会被释放，所以只在其后不再运行代码时移走变量
+    auto laterFieldsRun = [&](size_t i) {
+        for (size_t j = i + 1; j < fields.size(); ++j) if (mayRunCode(fields[j].second.get())) return true;
+        return false;
+    };
     if (resolvedVariantTag >= 0 && isTaggedEnumType(resolvedType)) {
         const auto& info = taggedEnumLayouts[resolvedType.className];
         llvm::StructType* enumTy = getTaggedEnumStructType(resolvedType.className, ctx.context);
@@ -1236,12 +1242,13 @@ llvm::Value* StructInitExpr::codeGen(CodeGenContext& ctx) const
                                  ctx.module.getDataLayout().getTypeAllocSize(enumTy), llvm::MaybeAlign());
         ctx.builder.CreateStore(ctx.builder.getInt32(variant.tag), ctx.builder.CreateStructGEP(enumTy, slot, 0, "tag.ptr"));
         llvm::Value* payloadPtr = ctx.builder.CreateStructGEP(enumTy, slot, 1, "payload.ptr");
-        for (const auto& [fn, fexpr] : fields) {
+        for (size_t fi = 0; fi < fields.size(); ++fi) {
+            const auto& [fn, fexpr] = fields[fi];
             auto fit = std::find_if(variant.fields.begin(), variant.fields.end(), [&](const auto& f) { return f.first == fn; });
             if (fit == variant.fields.end()) { reportError("枚举变体不存在字段：" + fn); return nullptr; }
             llvm::Value* raw = emitConvertedValue(*fexpr, fexpr.get(), fit->second, ctx);
             if (!raw) return nullptr;
-            llvm::Value* val = takeOwned(raw, fit->second, ctx);
+            llvm::Value* val = laterFieldsRun(fi) ? takeOwned(raw, fit->second, ctx) : takeOwnedFrom(fexpr.get(), raw, fit->second, ctx);
             if (!val) return nullptr;
             llvm::Value* fptr = ctx.builder.CreateStructGEP(variant.payloadStructTy, payloadPtr,
                                                             static_cast<unsigned>(fit - variant.fields.begin()), fn + ".ptr");
@@ -1263,7 +1270,8 @@ llvm::Value* StructInitExpr::codeGen(CodeGenContext& ctx) const
     emitDefaultInit(slot, resolvedType, ctx, true);
     const bool isUnion = unionTypeNames.count(sname) > 0;
     const auto& layout = layoutIt->second;
-    for (const auto& [fn, fexpr] : fields) {
+    for (size_t fi = 0; fi < fields.size(); ++fi) {
+        const auto& [fn, fexpr] = fields[fi];
         auto fit = std::find_if(layout.begin(), layout.end(), [&](const auto& f) { return f.first == fn; });
         if (fit == layout.end()) {
             reportError("结构体 " + sname + " 中不存在字段：" + fn);
@@ -1271,7 +1279,7 @@ llvm::Value* StructInitExpr::codeGen(CodeGenContext& ctx) const
         }
         llvm::Value* raw = emitConvertedValue(*fexpr, fexpr.get(), fit->second, ctx);
         if (!raw) return nullptr;
-        llvm::Value* val = takeOwned(raw, fit->second, ctx);
+        llvm::Value* val = laterFieldsRun(fi) ? takeOwned(raw, fit->second, ctx) : takeOwnedFrom(fexpr.get(), raw, fit->second, ctx);
         if (!val) return nullptr;
         llvm::Value* fptr = isUnion
             ? static_cast<llvm::Value*>(slot)

@@ -204,7 +204,10 @@ llvm::Value* ListExpr::codeGen(CodeGenContext& ctx) const
         for (size_t i = 0; i < elements.size(); ++i) {
             llvm::Value* val = emitConvertedValue(*elements[i], elements[i].get(), elem, ctx);
             if (!val) return nullptr;
-            val = takeOwned(val, elem, ctx);
+            // 数组槽位不会在中途返回时释放：其后还会运行代码时不移走变量
+            bool laterRun = false;
+            for (size_t j = i + 1; j < elements.size(); ++j) laterRun = laterRun || mayRunCode(elements[j].get());
+            val = laterRun ? takeOwned(val, elem, ctx) : takeOwnedFrom(elements[i].get(), val, elem, ctx);
             llvm::Value* elemPtr = ctx.builder.CreateGEP(arrTy, arrSlot,
                 { ctx.builder.getInt64(0), ctx.builder.getInt64(static_cast<uint64_t>(i)) }, "arr.lit.elem");
             ctx.builder.CreateStore(val, elemPtr);
@@ -220,7 +223,7 @@ llvm::Value* ListExpr::codeGen(CodeGenContext& ctx) const
     for (const auto& element : elements) {
         llvm::Value* val = emitConvertedValue(*element, element.get(), elem, ctx);
         if (!val) return nullptr;
-        val = takeOwned(val, elem, ctx);
+        val = takeOwnedFrom(element.get(), val, elem, ctx); // list 是临时值，中途返回时连同元素一起释放
         llvm::AllocaInst* slot = createEntryAlloca(ctx, val->getType(), "list.elem");
         ctx.builder.CreateStore(val, slot);
         ctx.builder.CreateCall(ctx.module.getFunction("vlang_vector_push"), { list, slot });

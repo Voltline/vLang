@@ -1,0 +1,15 @@
+// freestanding 模块里的 f 字符串：格式化缓冲区在 libvlangrt-core.a 中，不需要 libc
+export "C" func vl_format(buf: rawptr<u8>, cap: u64, n: i64) -> u64 {
+    let word = "ok";
+    let text = f"n={n} hex={n:x} pad=[{n:>6}] {word} {n > 0}";
+    let len = u64(text.len());
+    if (len > cap) { len = cap; }
+    unsafe {
+        let i: u64 = 0;
+        while (i < len) {
+            buf.offset(i64(i)).write(u8(text[int(i)]));
+            i += 1;
+        }
+    }
+    return len;
+}
